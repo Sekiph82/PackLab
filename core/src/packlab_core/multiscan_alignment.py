@@ -74,7 +74,6 @@ class MultiScanAlignmentError(ValueError):
     heights_mm: dict[str, float] | None = None
     override_disagreements: tuple[dict[str, Any], ...] | None = None
     override_refusal: str | None = None  # why an agreement refusal offers no override
-    override_tier: str | None = None  # "A" small differences, "B" large local differences
 
 
 @dataclass(frozen=True)
@@ -148,7 +147,6 @@ class MultiScanAlignment:
     metric_status: str = METRIC_STATUS
     verification: str = GATE_PASSED  # or OWNER_CONFIRMED_UNVERIFIED (see align_part_pair)
     disagreements: tuple[dict[str, Any], ...] = ()  # measured, for an owner-confirmed merge
-    override_tier: str = ""  # owner-confirmed merge: "A" small, "B" large local differences
 
 
 @dataclass(frozen=True)
@@ -727,19 +725,11 @@ def _miss_patch(
     query: Query,
     limits: AlignmentThresholds,
     where: bool = False,
-    zone: tuple[float, float] | None = None,
-    kept_below: float | None = None,
-    deep: bool = False,
 ) -> Any:
     """Largest connected patch (true area, mm^2) of either scan's wall that has the other
     scan's wall nearby (3 x the coverage distance) but not within the coverage distance. Noise
     misses scatter; a feature one scan lacks (lug, rim, bump) misses as a patch, which the slice
-    share hides when it fills under 10 % of every slice.
-
-    Owner-confirmed offer only: ``zone`` (z low, z high) counts misses there only;
-    ``deep`` counts instead the points standing out beyond the other scan's wall by more than
-    ``OVERRIDE_MAX_DEVIATION_MM``; ``kept_below`` (the blend band top) also keeps only the scan an override
-    merge keeps there (``source`` below, ``target`` above)."""
+    share hides when it fills under 10 % of every slice. ``where``: also its height range."""
 
     import open3d as o3d
 
@@ -749,25 +739,14 @@ def _miss_patch(
     lo = max(np.percentile(moved[:, 2], 1), np.percentile(tgt[:, 2], 1)) + 1.0
     hi = min(np.percentile(moved[:, 2], 99), np.percentile(tgt[:, 2], 99)) - 1.0
     step = max(limits.spacing_mm, limits.voxel_mm)
-    largest, at, depth = 0.0, [float("nan"), float("nan")], 0.0
-    centre = _centre(tgt)
-    for points, distance, other_points, is_source in (
-        (moved, dist_ab, tgt, True),
-        (tgt, dist_ba, moved, False),
-    ):
-        standing = deep or kept_below is not None
+    largest, at = 0.0, [float("nan"), float("nan")]
+    for points, distance in ((moved, dist_ab), (tgt, dist_ba)):
         miss = (
             (distance[:, 2] < 3 * limits.max_distance_mm)
-            & ((distance[:, 0] >= limits.max_distance_mm) | standing)
+            & (distance[:, 0] >= limits.max_distance_mm)
             & (points[:, 2] >= lo)
             & (points[:, 2] <= hi)
         )
-        if zone is not None:
-            miss &= (points[:, 2] >= zone[0]) & (points[:, 2] <= zone[1])
-        if kept_below is not None:
-            miss &= points[:, 2] <= kept_below if is_source else points[:, 2] >= kept_below
-        if standing:
-            miss &= _outward_excess(points, other_points, centre) > OVERRIDE_MAX_DEVIATION_MM
         if miss.sum() < 2:
             continue
         area = _point_area(points, step)[miss]
@@ -776,14 +755,8 @@ def _miss_patch(
         sums = np.bincount(labels, weights=area)
         if sums.max() > largest:
             largest = float(sums.max())
-            members = labels == int(np.argmax(sums))
-            z = points[miss][members, 2]
+            z = points[miss][labels == int(np.argmax(sums)), 2]
             at = [float(z.min()), float(z.max())]
-            if standing:
-                excess = _outward_excess(points[miss][members], other_points, centre)
-                depth = float(np.median(excess))
-    if where and standing:
-        return largest, at, depth
     return (largest, at) if where else largest
 
 
@@ -1731,16 +1704,12 @@ def align_part_pair(
         if isinstance(offer, str):
             error.override_refusal = offer
             raise
-        pose, details, band, tier = offer
+        pose, details, band = offer
         if not owner_confirmed:
             error.override_disagreements = tuple(details)
-            error.override_tier = tier
             raise
         reference, other, _, query, adapted = context
-        merged = _owner_confirmed_merge(
-            reference, other, pose, query, adapted, tuple(details), band, tier
-        )
-        return replace(merged, override_tier=tier)
+        return _owner_confirmed_merge(reference, other, pose, query, adapted, tuple(details), band)
 
 
 def disagreement_text(item: dict[str, Any]) -> str:
@@ -1773,17 +1742,24 @@ def disagreement_text(item: dict[str, Any]) -> str:
             f"a {item['area_mm2']:.0f} mm^2 patch of wall at {z[0]:.0f}-{z[1]:.0f} mm height has "
             "no counterpart in the other scan"
         )
-    if kind == "deep_patch":
-        z = item.get("z_mm") or [float("nan")] * 2
+    if kind == "difference":
+        z = item["z_mm"]
+        where = "stands" if item["direction"] == "proud" else "lies"
+        side = "proud of" if item["direction"] == "proud" else "inside"
         return (
-            f"a {item['area_mm2']:.0f} mm^2 wall area at {z[0]:.0f}-{z[1]:.0f} mm height stands "
-            f"{item['depth_mm']:.1f} mm proud of the other scan's wall ({item['region']}): "
-            "larger than scan errors explain - possibly a different part"
+            f"the {item['scan']} scan's wall {where} up to {item['depth_mm']:.1f} mm {side} the other "
+            f"scan's over {item['area_mm2']:.0f} mm^2 at {z[0]:.0f}-{z[1]:.0f} mm height"
+        )
+    if kind == "height":
+        return (
+            f"heights differ: upright {item['reference_mm']:.1f} mm, upside-down "
+            f"{item['other_mm']:.1f} mm"
         )
     if kind == "scale":
+        bigger = "larger" if item["ratio"] > 1 else "smaller"
         return (
-            f"the shared walls differ in size by {100 * (item['ratio'] - 1):+.2f} % "
-            f"(limit {100 * item['limit']:.2f} %)"
+            f"the upside-down scan is {100 * abs(item['ratio'] - 1):.1f} % {bigger} than the "
+            f"upright scan on the shared walls (agreement limit {100 * item['limit']:.1f} %)"
         )
     return str(kind)
 
@@ -1891,12 +1867,79 @@ def _outward_excess(
     return np.asarray(np.where(has, radius - outer[slot], 0.0))
 
 
+def _surface_offset(points: np.ndarray, against: np.ndarray, centre: np.ndarray) -> np.ndarray:
+    """Distance (mm) of ``points`` to ``against`` where the coverage gate counts a miss: the
+    nearest ``against`` point over ``OVERRIDE_MAX_DEVIATION_MM`` away while ``against`` has
+    data nearby (its third nearest point within 3 x that, as the gates compare); 0 elsewhere.
+    Signed by the side of ``against``'s surface (outward normal at the nearest point): positive
+    proud of it, negative inside it."""
+
+    found, distance = _nearest(against)(points, min(3, len(against)))
+    nearest = found[:, 0]
+    used = np.unique(nearest)
+    normal = np.zeros((len(against), 3))
+    neighbours = against[_nearest(against)(against[used], min(10, len(against)))[0]]
+    centred = neighbours - neighbours.mean(axis=1, keepdims=True)
+    normal[used] = np.linalg.eigh(np.einsum("nki,nkj->nij", centred, centred))[1][:, :, 0]
+    outward = np.einsum("ni,ni->n", normal[used, :2], against[used, :2] - centre)
+    normal[used] *= np.where(outward < 0, -1.0, 1.0)[:, None]
+    offset = np.einsum("ni,ni->n", points - against[nearest], normal[nearest])
+    seen = distance[:, -1] < 3 * OVERRIDE_MAX_DEVIATION_MM
+    far = distance[:, 0] > OVERRIDE_MAX_DEVIATION_MM
+    return np.asarray(np.where(seen & far, np.where(offset < 0, -1.0, 1.0) * distance[:, 0], 0.0))
+
+
+def _wall_differences(
+    reference: _Part, other: _Part, pose: _Pose, limits: AlignmentThresholds
+) -> list[dict[str, Any]]:
+    """Every wall area, in either scan, lying more than ``OVERRIDE_MAX_DEVIATION_MM`` proud of or
+    inside the other scan's wall (``_surface_offset``), over the automatic patch area limit:
+    scan, direction, height range, area (mm^2), depth (p90, mm)."""
+
+    import open3d as o3d
+
+    moved = _apply(pose.matrix, other.shell)
+    centre = _centre(reference.shell)
+    step = max(limits.spacing_mm, limits.voxel_mm)
+    limit = max(MISS_PATCH_MM2, 40 * step * step)
+    found: list[dict[str, Any]] = []
+    for name, points, against in (
+        ("upright", reference.shell, moved),
+        ("upside-down", moved, reference.shell),
+    ):
+        offset = _surface_offset(points, against, centre)
+        area = _point_area(points, step)
+        for direction, mask in (
+            ("proud", offset > OVERRIDE_MAX_DEVIATION_MM),
+            ("recessed", offset < -OVERRIDE_MAX_DEVIATION_MM),
+        ):
+            if mask.sum() < 2:
+                continue
+            cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points[mask]))
+            labels = np.asarray(cloud.cluster_dbscan(eps=max(3.0, 2.5 * step), min_points=1))
+            sums = np.bincount(labels, weights=area[mask])
+            for label in np.flatnonzero(sums > limit):
+                members = labels == label
+                z = points[mask][members, 2]
+                found.append(
+                    {
+                        "kind": "difference",
+                        "scan": name,
+                        "direction": direction,
+                        "z_mm": [float(z.min()), float(z.max())],
+                        "area_mm2": float(sums[label]),
+                        "depth_mm": float(np.percentile(np.abs(offset[mask][members]), 90)),
+                    }
+                )
+    return sorted(found, key=lambda item: -item["area_mm2"])
+
+
 def _override_offer(
     reference: _Part, other: _Part, pose: _Pose, query: Query, limits: AlignmentThresholds
-) -> tuple[_Pose, list[dict[str, Any]], tuple[float, float], str] | str:
-    """(pose, measured disagreements, blend band, tier) when the owner may override the refusal,
-    else the reason in plain words. The owner is the authority on "same part"; the tool only
-    blocks gross mismatches and grades the rest.
+) -> tuple[_Pose, list[dict[str, Any]], tuple[float, float]] | str:
+    """(pose, complete list of measured differences, blend band) when the owner may override
+    the refusal, else the reason in plain words. The owner is the authority on "same part"; the
+    tool only blocks gross mismatches and lists every difference for the owner's check.
 
     Hard blocks (no offer): any failed gate that is not an agreement gate (height / missing or
     completed end, overlap, free-space conflict, RMSE, yaw neither the wall nor the label pins),
@@ -1905,11 +1948,10 @@ def _override_offer(
     adjacent slices inside ``OVERRIDE_MID_BODY`` whose sections each agree within
     ``OVERRIDE_MAX_DEVIATION_MM`` (the best-covered such window is the band).
 
-    Tier "A" (small differences): every disagreement within the physics bounds - sections
-    within ``OVERRIDE_MAX_DEVIATION_MM``, no wall patch standing out more than that beyond the
-    automatic patch limit in the mid-body or in the scan the merge keeps outside the band.
-    Tier "B" (large local differences, possibly different parts): otherwise; each such patch is
-    added as a ``deep_patch`` disagreement (where, mm^2, depth).
+    The list: the failed agreement gates (sections with their offsets, scale, coverage,
+    uncovered patch), a height difference over ``height_tolerance_mm``, and every wall area in
+    either scan - kept or dropped by the merge - proud of or inside the other scan's wall by
+    more than ``OVERRIDE_MAX_DEVIATION_MM`` (``_wall_differences``).
     """
 
     details: list[dict[str, Any]] = []
@@ -1929,7 +1971,6 @@ def _override_offer(
     if not kinds <= OVERRIDABLE:
         return "the refusal includes " + ", ".join(sorted(kinds - OVERRIDABLE))
     gross = 2 * OVERRIDE_MAX_DEVIATION_MM
-    tier = "A"
     for item in details:
         if item["kind"] == "scale" and abs(item["ratio"] - 1) > OVERRIDE_MAX_SCALE:
             return f"the sizes differ by {100 * (item['ratio'] - 1):+.1f} %"
@@ -1938,8 +1979,6 @@ def _override_offer(
                 f"a section differs by {abs(item['offset_mm']):.1f} mm in radius at "
                 f"{item['z_mm']:.0f} mm (over {gross:.0f} mm: a different neck or closure)"
             )
-        if item["kind"] == "section" and abs(item["offset_mm"]) > OVERRIDE_MAX_DEVIATION_MM:
-            tier = "B"
     moved = _apply(pose.matrix, other.shell)
 
     def sections_agree(lo: float, hi: float) -> bool:
@@ -1954,26 +1993,12 @@ def _override_offer(
     band = _mid_band(profile, reference.height, sections_agree)
     if band is None:
         return "no mid-body band where both scans' sections agree"
-    step = max(limits.spacing_mm, limits.voxel_mm)
-    limit = max(MISS_PATCH_MM2, 40 * step * step)
-    lo, hi = OVERRIDE_MID_BODY[0] * reference.height, OVERRIDE_MID_BODY[1] * reference.height
-    for region, kwargs in (
-        ("mid-body, kept from both scans", {"zone": (lo, hi), "deep": True}),
-        ("kept by the merge from one scan", {"kept_below": band[1]}),
-    ):
-        area, z, depth = _miss_patch(other, pose.matrix, reference, query, limits, True, **kwargs)
-        if area > limit:
-            tier = "B"
-            details.append(
-                {
-                    "kind": "deep_patch",
-                    "area_mm2": area,
-                    "z_mm": z,
-                    "depth_mm": depth,
-                    "region": region,
-                }
-            )
-    return pose, details, (band[0], band[1]), tier
+    if abs(reference.height - other.height) > limits.height_tolerance_mm:
+        details.append(
+            {"kind": "height", "reference_mm": reference.height, "other_mm": other.height}
+        )
+    details.extend(_wall_differences(reference, other, pose, limits))
+    return pose, details, (band[0], band[1])
 
 
 def _owner_confirmed_merge(
@@ -1984,7 +2009,6 @@ def _owner_confirmed_merge(
     limits: AlignmentThresholds,
     details: tuple[dict[str, Any], ...],
     band: tuple[float, float],
-    tier: str = "A",
 ) -> MultiScanAlignment:
     """Merge for an owner-confirmed pair: each scan only away from its own mat contact. The
     upright ``reference`` gives everything above the mid-body ``band`` (``_override_offer``),
@@ -2001,11 +2025,13 @@ def _owner_confirmed_merge(
     def one_scan(points: np.ndarray, kept: np.ndarray) -> np.ndarray:
         """Alone: no kept point of the same surface class (near-horizontal / steep normal)
         within the coverage distance; near-horizontal ones weigh height twice, so the two faces
-        of a thin ledge (a few mm apart) are not each other's counterpart."""
+        of a thin ledge (a few mm apart) are not each other's counterpart. Steep points over
+        ``OVERRIDE_MAX_DEVIATION_MM`` inside the kept steep wall (``_surface_offset``) are a
+        duplicate inner layer (the shrunk flipped closure), not a surface: dropped."""
         alone = np.ones(len(points), dtype=bool)
-        if not len(points) or len(kept) < 10:
+        if len(points) < 10 or len(kept) < 10:
             return alone
-        flat_p = np.abs(_normals(points)[:, 2]) > 0.7 if len(points) >= 10 else np.zeros(0, bool)
+        flat_p = np.abs(_normals(points)[:, 2]) > 0.7
         flat_k = np.abs(_normals(kept)[:, 2]) > 0.7
         for flat in (True, False):
             mine, theirs = flat_p == flat, kept[flat_k == flat]
@@ -2014,6 +2040,9 @@ def _owner_confirmed_merge(
             weight = np.array([1.0, 1.0, 2.0 if flat else 1.0])
             near = _nearest(theirs * weight)(points[mine] * weight, 1)[1][:, 0]
             alone[mine] = near >= limits.max_distance_mm
+        if (~flat_k).sum() >= 10:  # steep points well inside the kept steep wall
+            wall = _surface_offset(points, kept[~flat_k], centre)
+            alone &= flat_p | (wall >= -OVERRIDE_MAX_DEVIATION_MM)
         return np.asarray(alone & (_outward_excess(points, kept, centre) <= 0.0))
 
     low_ref, high_other = reference.points[:, 2] < z0, moved[:, 2] > z1
@@ -2041,9 +2070,8 @@ def _owner_confirmed_merge(
     ]
     agree = float(np.mean(profile)) if profile else float("nan")
     limitations = (
-        f"{OWNER_CONFIRMED_UNVERIFIED} (tier {tier}: "
-        + ("large local differences" if tier == "B" else "small differences")
-        + "): the owner confirmed both scans are the same part; "
+        f"{OWNER_CONFIRMED_UNVERIFIED} ({len(details)} differences): the owner checked the "
+        "physical part and confirmed both scans show it; "
         "the scans disagree (" + "; ".join(disagreement_text(d) for d in details) + ")",
         f"above {z0:.0f} mm from upright scan {reference.scan_id}, below {z1:.0f} mm from "
         f"upside-down scan {other.scan_id} (blended where the walls agree best, "

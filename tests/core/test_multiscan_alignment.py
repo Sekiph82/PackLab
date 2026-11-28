@@ -1032,23 +1032,90 @@ def lug_curtained(rng):
     return height, faces
 
 
-def test_override_tiers_small_and_large_differences():
-    """Tier A: differences within the physics bounds (real-like shrunken top + curtain). Tier B:
-    a local feature over 2 mm deep in kept data - offered, described, never silently."""
-    up = scan(oval, False, 1, paint=label)[0]
-    small = _offer_error(up, scan(curtained, True, 2, paint=label)[0])
-    assert small.override_disagreements and small.override_tier == "A"
-    assert all(item["kind"] != "deep_patch" for item in small.override_disagreements)
-    large = _offer_error(up, scan(lug_curtained, True, 2, paint=label)[0])
-    assert large.override_disagreements and large.override_tier == "B"
-    deep = [item for item in large.override_disagreements if item["kind"] == "deep_patch"]
-    assert deep and all(item["depth_mm"] > 2.0 and item["area_mm2"] > 40 for item in deep)
+def recessed_flat(rng):
+    """Labelled oval, a 3 mm deep 20 x 12 mm recess in its flat side at 74-86 mm: in the
+    upright scan only, which the owner-confirmed merge keeps there."""
+    height, faces = oval(rng)
+    side = faces["side"]
+    at = (side[:, 1] > 12) & (np.abs(side[:, 0]) < 10) & (side[:, 2] > 74) & (side[:, 2] < 86)
+    side[at, 1] -= 3.0
+    return height, faces
+
+
+def base_lug(rng):
+    """Labelled oval, a 12 x 12 x 4 mm lug on its flat side at 3-15 mm: in the upright scan
+    only, where the merge drops it (the base comes from the upside-down scan)."""
+    height, faces = oval(rng)
+    x0, w = 16.0, 6.0
+    box = np.r_[
+        _rect(rng, 21.0, -w, w, 3, 15),
+        _wall(rng, -w, x0, 21.0, 3, 15),
+        _wall(rng, w, x0, 21.0, 3, 15),
+        _cap(rng, x0, 21.0, -w, w, 3),
+        _cap(rng, x0, 21.0, -w, w, 15),
+    ]
+    faces["lug"] = box[:, [1, 0, 2]]
+    return height, faces
+
+
+def _difference(details, scan_name, direction, z0, z1):
+    return [
+        item
+        for item in details
+        if item["kind"] == "difference"
+        and item["scan"] == scan_name
+        and item["direction"] == direction
+        and item["z_mm"][0] <= z1
+        and item["z_mm"][1] >= z0
+    ]
+
+
+@pytest.mark.parametrize("case", ["curtain", "lug", "recess", "dropped_lug", "scale", "neck"])
+def test_override_lists_every_difference(case):
+    """Every override goes through one strict confirmation, so the list must be complete:
+    outward (curtain, lug) and inward (recess) differences in either scan - kept or dropped
+    by the merge - with height range, area and depth; the size ratio; section offsets."""
     from packlab_core.multiscan_alignment import disagreement_text
 
-    assert "possibly a different part" in disagreement_text(deep[0])
-    merged = align_part_pair(up, scan(lug_curtained, True, 2, paint=label)[0], owner_confirmed=True)
-    assert merged.override_tier == "B" and merged.verification == "OWNER_CONFIRMED_UNVERIFIED"
-    assert "tier B" in merged.alignments[1].limitations[0]
+    up = scan(oval, False, 1, paint=label)[0]
+    flipped = {
+        "curtain": curtained,
+        "lug": lug_curtained,
+        "scale": curtained,
+        "neck": lambda rng: curtained(rng, neck=1.8),
+    }.get(case, curtained)
+    if case == "recess":
+        up = scan(recessed_flat, False, 1, paint=label)[0]
+    if case == "dropped_lug":
+        up = scan(base_lug, False, 1, paint=label)[0]
+    extra = {"scale_error": 1.012} if case == "scale" else {}
+    details = _override_offer(up, scan(flipped, True, 2, paint=label, **extra)[0])
+    assert details, "a same-part-shaped pair refused on agreement must be offered"
+    texts = [disagreement_text(item) for item in details]
+    if case == "curtain":  # the MVS curtain flaring 4 mm out below the upside-down top
+        found = _difference(details, "upside-down", "proud", 82, 88)
+        assert found and all(item["depth_mm"] > 2.0 for item in found)
+    if case == "lug":  # mid-body, upside-down scan only
+        (found,) = _difference(details, "upside-down", "proud", 40, 55)[:1]
+        assert 2.5 < found["depth_mm"] < 4.5 and found["area_mm2"] > 150
+    if case == "recess":  # kept upright data
+        (found,) = _difference(details, "upright", "recessed", 74, 86)[:1]
+        assert 2.0 < found["depth_mm"] < 4.0 and found["area_mm2"] > 120
+    if case == "dropped_lug":  # in the part of the upright scan the merge discards
+        (found,) = _difference(details, "upright", "proud", 3, 15)[:1]
+        assert found["depth_mm"] > 3.0 and found["area_mm2"] > 150
+    if case == "scale":
+        (found,) = [item for item in details if item["kind"] == "scale"]
+        assert found["ratio"] > 1.0
+        assert any("% larger than the upright scan" in text for text in texts)
+    if case == "neck":
+        sections = [item for item in details if item["kind"] == "section"]
+        assert sections and all(item["z_mm"] > 85 for item in sections)
+        assert any(1.2 < item["offset_mm"] < 2.6 for item in sections)
+        assert any("mm outside the upright scan's" in text for text in texts)
+    for item, text in zip(details, texts, strict=True):  # plain words with location and size
+        if item["kind"] == "difference":
+            assert "mm^2" in text and "mm height" in text and item["scan"] in text
 
 
 def curtained(rng, neck=-1.5):
@@ -1070,6 +1137,41 @@ def curtained(rng, neck=-1.5):
     u, w = rng.uniform(0, 2 * np.pi, m), np.sqrt(rng.uniform(0.6, 0.8, m))
     faces["ledge"] = np.c_[31.5 * w * np.cos(u), 17.0 * w * np.sin(u), np.full(m, height - 6)]
     return height, faces
+
+
+def layered(rng):
+    """``curtained`` plus an MVS duplicate layer: a second copy of the top wall (84-96 mm),
+    2.8 mm inside it, as the real upside-down closure shows under its mat contact."""
+    height, faces = curtained(rng)
+    side = faces["side"]
+    copy = side[(side[:, 2] > height - 16) & (side[:, 2] < height - 4)].copy()
+    rad = np.hypot(copy[:, 0] / 31.5, copy[:, 1] / 17.0)  # 1 on the (shrunk) oval
+    scale = 1 - 2.8 / np.linalg.norm(copy[:, :2] / rad[:, None], axis=1)
+    copy[:, :2] *= scale[:, None]
+    faces["layer"] = copy
+    return height, faces
+
+
+def test_override_merge_drops_the_duplicate_inner_layer():
+    """A duplicate layer 2.8 mm inside the upside-down top has no counterpart within 2 mm in
+    the upright top, yet it is not a surface: the merge drops steep points over 2 mm inside
+    the kept upright wall; the one-scan ledge underside (flat, inside the wall) stays."""
+    from packlab_core.multiscan_alignment import _centre
+
+    up = scan(oval, False, 1, paint=label)[0]
+    result = align_part_pair(up, scan(layered, True, 2, paint=label)[0], owner_confirmed=True)
+    p, src = result.points, result.source_index
+    centre = _centre(p[(p[:, 2] > 30) & (p[:, 2] < 60)])
+    rel = p[:, :2] - centre
+    angle = np.arctan2(rel[:, 1] / 17.0, rel[:, 0] / 31.5)
+    inside = np.linalg.norm(rel, axis=1) - np.hypot(31.5 * np.cos(angle), 17.0 * np.sin(angle))
+    top = (p[:, 2] > 86) & (p[:, 2] < 96) & (np.abs(p[:, 2] - 94) > 1.0)  # not the ledge
+    layer = top & (src == 1) & (inside < -3.0)  # the copy: 2.8 mm inside the shrunk wall
+    # without the rule ~84 % of the upright top's count stays; edges of the layer may remain
+    assert layer.sum() < 0.15 * (top & (src == 0)).sum(), layer.sum()
+    ring = np.hypot(p[:, 0] / 31.5, p[:, 1] / 17.0)
+    ledge = (src == 1) & (np.abs(p[:, 2] - 94) < 0.6) & (ring > 0.76) & (ring < 0.9)
+    assert ledge.sum() > 30  # the ledge underside stays
 
 
 def test_owner_confirmed_merge_takes_the_top_from_the_upright_scan():

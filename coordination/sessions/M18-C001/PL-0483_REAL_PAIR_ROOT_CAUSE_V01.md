@@ -371,7 +371,7 @@ The ordering holds at excess thresholds of 2.0, 2.25, 2.5 and 3.0 mm (real 57/53
 
 So a size-based bound cannot both offer this pair and refuse a 10x12x3 mm lug. Offering it would need a bound fitted to this pair (for example mid-body 35-65 % or a patch limit of about 60 mm^2). That is an owner/product decision and is not taken here.
 
-## 3e. Tiered offer (product decision: the owner is the authority on "same part")
+## 3e. Tiered offer (product decision: the owner is the authority on "same part"; superseded by 3f, tiers removed)
 
 The tool cannot separate the real pair from the 10x12x3 lug probes, so it grades the differences instead of fitting a bound to the pair.
 
@@ -449,6 +449,119 @@ Calipers of the merged part (mm):
 - **Special, all no offer:** missing end, height, RMSE, yaw.
 - **Genuine tier A:** the real-like "top 1.5 mm in" pairs.
 
+## 3f. One strict confirmation, complete difference list (review V04)
+
+The tiers are gone. Every override goes through the same dialog: a red warning, the full difference list, and the checkbox "I have checked the physical part; these differences are scan errors". The confirm button stays disabled until the box is ticked. The hard blocks are unchanged (section 3e).
+
+**The list is complete.** `_override_offer` returns every measured disagreement:
+- the failed agreement gates: sections with their offset in mm, the size ratio ("the upside-down scan is 1.1 % larger than the upright scan on the shared walls (agreement limit 1.0 %)"), coverage per height range, and the largest uncovered patch;
+- a height difference over `height_tolerance_mm`;
+- every wall area, in either scan, that the coverage gate counts as a miss (`_wall_differences`). This includes the part of a scan that the merge drops.
+
+How `_wall_differences` measures a wall area:
+- For each point it takes the distance to the other scan, measured the way the gate measures it: the nearest point more than 2 mm away, while the other scan has data nearby (its third-nearest point within 6 mm).
+- The sign comes from the other scan's outward normal at that point: "proud" if positive, "recessed" if negative.
+- It clusters the points as the patch gate does (DBSCAN) and lists each cluster larger than max(40 mm^2, 40 step^2).
+- Each entry gives the scan, the direction, the height range, the true area and the depth (p90 distance).
+
+The text reads, for example, "the upright scan's wall lies up to 3.4 mm inside the other scan's over 209 mm^2 at 74-85 mm height".
+
+The V04 per-cell radius comparison was replaced. Its 10 degree cells span several mm of radius on an oval, which produced mirrored false entries.
+
+**Synthetic completeness checks.** Each case is a labelled oval paired with `curtained`. Every planted difference is listed:
+
+| case | planted | listed entry |
+|---|---|---|
+| curtain | upside-down 4 mm flare at 80-88 | upside-down proud, up to 3.5 mm, 115 + 112 mm^2 at 84-88 |
+| mid-body lug | upside-down 3 mm, 40-55 | upside-down proud, up to 3.5 mm, 252 mm^2 at 40-55 |
+| recess, kept scan | upright 3 mm, 74-86 | upright recessed, up to 3.4 mm, 209 mm^2 at 74-85 |
+| base lug, dropped scan | upright 4 mm, 3-15 | upright proud, up to 4.4 mm, 239 mm^2 at 4-15 |
+| scale 1.012 | upside-down +1.2 % | "1.1 % larger ... (agreement limit 1.0 %)" and heights 100.0 / 101.2 |
+| neck +1.8 | upside-down top +1.8 mm | section at 93 mm: 1.9 mm outside |
+
+**Merge, duplicate inner layer (MEDIUM 1).** Beyond the band, a point of the discarded scan is dropped when all three hold:
+- it is steep;
+- the coverage gate would count it as a miss against the kept scan's steep wall;
+- it lies inside that wall.
+
+That is more than 2 mm from the kept wall, on its inner side, with kept data within 6 mm.
+
+Flat points stay, so the ring underside and the ledge stay.
+
+Synthetic results (seeds 1 and 3, density 0.5). The duplicate layer is a copy of the top wall 2.8 mm inside it:
+
+| | without the rule | with the rule |
+|---|---|---|
+| layer points left | 402 / 169 | 47 / 36 |
+| ring underside points (V03 probe) | 52 / 22 | 52 / 22 |
+| narrow ledge (oval, 2-4 mm wide) | 132 / 18 | 111 / 16 |
+
+PCA normals of points on a narrow ledge mix with the wall beside it. About 15 % of the ledge then reads steep and is dropped.
+
+**Studio.**
+- The badge reads "combined - owner-confirmed, UNVERIFIED (N differences)" in the scene tree, in Measure & Design (Isolate result and scale details) and in the Scan Master limitation.
+- The placement and interior sources record `verification` and `difference_count`.
+- `override_tier` and `verification_tier` are removed. The configuration digest carries `difference_count`.
+
+### Real upF + dnH (read in place)
+
+Still offered (hard blocks pass), with 36 listed differences. In order:
+- section at 166 mm: the upside-down wall lies 1.6 mm inside (29.1 x 43.2 vs 31.8 x 44.4 mm);
+- coverage at 6-36, 46-51 and 142-167 mm (worst 51 %);
+- the 429 mm^2 uncovered patch at 110-167 mm;
+- 33 wall areas in both scans, 42-483 mm^2, up to 2.5-5.4 mm proud or recessed. They include:
+  - the closure and shoulder (upright recessed up to 5.2 mm at 146-160 mm; upside-down proud up to 4.0 mm at 146-164 mm, the curtain);
+  - the mid-body area V04 called deep (upright proud up to 4.3 mm, 63 mm^2 at 47-62 mm);
+  - the base region the merge takes from the upside-down scan (upright proud up to 5.4 mm at 8-16 mm).
+
+Heights agree (173.2 / 173.2 mm). At the label-picked pose the size ratio is within the automatic limit, so it is not listed. The automatic pose read +1.06 % (section 4).
+
+**Merge after confirmation:**
+- Upright above 71 mm, upside-down below 86 mm.
+- 41,128 points (20,189 from upF, 20,939 from dnH).
+- Heights 173.2 / 173.2 mm; RMSE 0.697 mm; yaw +-2.5 deg.
+
+Calipers of the merged part (mm):
+
+| z | 10 | 40 | 80 | 120 | 145 | 150 | 155 (neck) | 160 | 165 (closure) | 169 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| caliper | 34.0 x 52.5 | 34.5 x 57.5 | 33.6 x 64.2 | 34.8 x 63.6 | 32.4 x 62.0 | 29.1 x 42.0 | 27.9 x 39.1 | 29.7 x 42.8 | 31.7 x 42.9 | 30.7 x 43.9 |
+
+**Points from the upside-down scan above the band at z 160-170:**
+- 309 in V04, 187 now (out of 1,588 merged points there; 1,401 come from upF).
+- Of the 187, 25 lie more than 2 mm radially inside the nearest upright wall point; in V04 it was about 70.
+- 49 are gate misses on the inner side of the upright wall. These are near-horizontal points (normal |z| > 0.7) on the closure's top and shoulder edges, which the rule keeps by design.
+- 76 more lie 1-2 mm inside: the 1.4-1.6 mm closure shrink, below the 2 mm bound.
+
+### V04 review probes, fresh (seeds 1 and 3, d 0.5/0.2, noise 0/0.35)
+
+The offer decisions match V04 head exactly: same offers, refusals and automatic accepts per file. The changes are in the list, the dialog and the merge.
+
+| probe set | count | automatic accept | no offer | offered | offered without the planted difference listed |
+|---|---|---|---|---|---|
+| wrong part | 88 | 12 | 39 | 37 | 0 |
+| hard | 64 | 0 | 56 | 8 | 0 |
+| genuine | 32 | 0 | 20 | 12 | n/a |
+
+- **Wrong part, automatic accept:** all 12 are the petaloid-foot probes. They are identical to main and V04 (automatic path, out of scope here).
+- **Wrong part, offered.** Each offer lists its planted difference as a located entry; this is checked by script, not by eye:
+  - lugs 15x12x4: top flipped-only 7, base flipped-only 6, base upright-only 4 (the dropped scan);
+  - recesses 3 mm: upright 4, flipped 4 (kept scans);
+  - emboss 1.8 mm: 6, via coverage, patch or difference entries at 30-50 mm;
+  - neck r31.8: 5; neck r33.5: 1. Each has a section entry with mm, e.g. "lies 3.5 mm outside".
+- **Wrong part, no offer:** yaw; a section over 4 mm (r35); and the like.
+- **Hard, offered:** h170 at +1.2 % (8). Each lists "the upside-down scan is 1.2 % larger than the upright scan on the shared walls (agreement limit 1.0 %)" and the height difference.
+- **Hard, no offer:** height (1.8 % and 2.5 % scale, h84, a missing top), a missing end, yaw, and a section of 10 mm.
+- **None of the 37 + 8 offers can be accepted without ticking the physical-part checkbox.**
+
+**Merge, genuine probes (fresh centre fit; the review's median centre is pulled about 6 mm off by the boss):**
+- Flipped closure 1.5 mm in: points 2.2 mm or more inside r30 at z 68-78 are 0 in all 8 pairs (V04: 17, 16, 0, 0 for seed 1).
+- Ring underside: its points stay (52 / 22 / 63 / 13, as V04). Inside r30 by 2.2 mm or more: 5 / 5 / 2 / 5. The review's centre gives 52 / 19 / 54 / 15, and those counts include the underside itself.
+
+**Automatic path unchanged.** Compared with the V03 baseline outputs (imports asserted from this worktree):
+- 1,050 verdicts across the V02 fresh suites, the V01 zone/gate/thin suites, cpr-me, rv-missingend and rvc adv2: 0 changed;
+- V01 place suite: 24 lines identical.
+
 ## 4. Results V03 (final code)
 
 | pair | result | reasons (all printed in the refusal) |
@@ -499,3 +612,5 @@ Each suite was run against this worktree with the imports asserted. Wrong accept
 - The 40 mm^2 / 40 spacing^2 patch limit comes from synthetic genuine pairs (<= 14 dense, <= 53 at d 0.2) and probe lugs. Small lugs (25-36 mm^2) and noisy sparse scans still pass, as on main.
 - The real pair stays refused until the flipped capture is fixed or the owner accepts a merge whose ends come from one scan without verification. That would be an owner decision, not a code default.
 - Physical accuracy is unverified until there is caliper evidence.
+- Override list (3f): the real pair lists 36 entries. It is complete by the gate's own miss definition, but long. Entries from both scans often describe the same place from each side (a proud upside-down wall facing a recessed upright one).
+- Override merge (3f): about 15 % of a 2-4 mm narrow ledge reads steep (PCA normals) and is dropped. Discarded-scan points 1-2 mm inside the kept wall stay (the real closure shrink, 76 points at z 160-170). The 2 mm bound protects thin-wall inner surfaces.

@@ -881,7 +881,9 @@ def part_combine_scale(model: LoadedModel, record: dict[str, Any]) -> ScaleResul
         "part_combine",
         provenance,
         (
-            "OWNER_CONFIRMED_UNVERIFIED (scans disagree; owner confirmed same part): "
+            f"owner-confirmed, UNVERIFIED ({len(record.get('disagreements') or [])} "
+            "differences; OWNER_CONFIRMED_UNVERIFIED: the scans disagree, the owner confirmed "
+            "the same part): "
             if forced
             else ""
         )
@@ -1243,7 +1245,7 @@ def promotion_request(
                     "combine_method": part_record.get("method"),
                     "sources": [s.get("model_sha256") for s in part_record.get("sources", [])],
                     "verification": part_record.get("verification", "GATE_PASSED"),
-                    "verification_tier": part_record.get("verification_tier"),
+                    "difference_count": len(part_record.get("disagreements") or []),
                 }
             ),
             source_input_digest=model.sha256,
@@ -1264,8 +1266,9 @@ def promotion_request(
                 "source digest is the merged part cloud, not the raw PackScans",
                 *(
                     (
-                        "OWNER_CONFIRMED_UNVERIFIED (tier "
-                        f"{part_record.get('verification_tier') or 'A'}): the combine gates "
+                        "OWNER_CONFIRMED_UNVERIFIED "
+                        f"({len(part_record.get('disagreements') or [])} differences): the "
+                        "combine gates "
                         "refused these scans; the owner confirmed they show the same part. "
                         "Not verified.",
                     )
