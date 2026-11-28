@@ -562,6 +562,57 @@ The offer decisions match V04 head exactly: same offers, refusals and automatic 
 - 1,050 verdicts across the V02 fresh suites, the V01 zone/gate/thin suites, cpr-me, rv-missingend and rvc adv2: 0 changed;
 - V01 place suite: 24 lines identical.
 
+## 3g. Depth without a window, grouped list (review V05)
+
+V05 found that depths came from the gate's 6 mm search window. An 8 mm lug read 5 mm and a 12 mm lug read no depth. The gate is unchanged; only the listing is.
+
+**How a difference is now measured:**
+- **Which points.** The same points the coverage gate counts as misses: no point of the other scan within its coverage distance.
+- **Depth and direction.** The radial offset from the other scan's wall at the same height and azimuth (`_azimuth_offset`). It is the median radius of the other scan's points within max(3 mm, 2.5 step) on the unrolled wall. There is no depth window. The fallbacks, in order:
+  - the other scan's full cloud, where its outer wall has a hole;
+  - the signed nearest-surface distance.
+- **Points left out:**
+  - shell points farther from the other scan than the part's median radius (mat remnants 150-185 mm out on upF);
+  - points within `GLARE_HEIGHT_MM` (6 mm) of either mat, as the free-space test does.
+  - Without these exclusions the real list read "160 mm proud" and "131 mm inside".
+- **Each entry adds:**
+  - the azimuth;
+  - "both scans show it" when the mirror entry (other scan, other direction, overlapping heights, azimuth within 30 deg) was merged into it.
+- **Patch entries** take the depth and direction of the wall area they overlap most in height. Where the other scan has no wall at all, the text says "depth not measurable".
+- **Order and summary.** The list is sorted deepest first, under a summary line such as "N differences, deepest X mm at Y-Z mm height". The summary appears in the dialog, the details and the Scan Master limitation.
+
+**The V05 listing probes** (reviewer `listing.py`, fresh, seeds 1 and 3, d 0.5/0.2, noise 0/0.35, depth checked to +-1 mm by script):
+
+| result | count |
+|---|---|
+| offered | 49 |
+| planted feature listed, right direction, depth within 1 mm | 41 |
+| depth 9.1 mm for the 20x20x8 lug | 1 |
+| neck r32.5: no wall entry, but the section entry gives "2.5 mm outside" | 1 |
+| no depth possible (recess floor removed by isolation) | 6 |
+
+- **Depths read:**
+  - lug 20x20x8: 8.8-9.1 mm;
+  - lug 15x15x12: 12.3-12.7 mm;
+  - lugs 12x10x5: 5.2-5.6 mm;
+  - rib 6: 6.0-6.1 mm;
+  - recess 5: 5.2-5.6 mm;
+  - recess 3: 3.2-3.7 mm.
+- **The 9.1 mm lug.** The lug face is flat, so at its corners the radial offset is sqrt(48^2 + 10^2) - 40 = 9.0 mm.
+- **The six recesses with no depth:** 5 x 25x20x8 and 1 x 20x12x5.
+  - The probe moves the floor inward with no side walls, so it floats 5-8 mm inside the wall.
+  - Object isolation drops it as a separate cluster: 121-261 floor points in the raw scan, 0 after isolation. The 3 mm floor survives (101 to 103).
+  - Isolation is the automatic path and is not changed. With no data there, the list keeps the "no counterpart" patch with "depth not measurable".
+  - A recess with side walls lists at 8.4 mm (new test).
+  - In one of these six (s1, noise 0.35) the hole's rim adds a 44 mm^2 entry, "upside-down 4.8 mm inside", which has the wrong direction. It is the only wrong-direction entry in the 49.
+- **Offer decisions are unchanged.** Offer, refusal and automatic accept per probe are identical to V05 head on `listing.py` and on the V04 wrong, hard and genuine sets; all V04 planted differences are still listed. The automatic path code is untouched (diff hunks only in the override functions).
+
+**Real upF + dnH:**
+- Summary: "27 differences, deepest 21.1 mm at 137-166 mm height". That is the upside-down shoulder curtain, 3b B.
+- Merge unchanged: 41,128 points; neck 27.9 x 39.1 mm at 155 mm; closure 31.7 x 42.9 mm at 165 mm; heights 173.2 / 173.2 mm.
+
+**Optional merge change (radial instead of normals) not done.** At its height, a ring underside lies inside the kept section (ring outer wall r34 over a neck r30). A radial-only rule would drop it, and the review rated the 73 remaining points negligible.
+
 ## 4. Results V03 (final code)
 
 | pair | result | reasons (all printed in the refusal) |

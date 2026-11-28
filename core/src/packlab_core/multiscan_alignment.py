@@ -1738,10 +1738,16 @@ def disagreement_text(item: dict[str, Any]) -> str:
         )
     if kind == "patch":
         z = item.get("z_mm") or [float("nan")] * 2
-        return (
+        text = (
             f"a {item['area_mm2']:.0f} mm^2 patch of wall at {z[0]:.0f}-{z[1]:.0f} mm height has "
             "no counterpart in the other scan"
         )
+        if "depth_mm" in item:
+            side = "proud" if item["direction"] == "proud" else "recessed"
+            text += f" ({item['scan']} scan {side} up to {item['depth_mm']:.1f} mm)"
+        else:  # the other scan has no wall there at all: a hole, or a surface it lost
+            text += " (the other scan has no wall there: depth not measurable)"
+        return text
     if kind == "difference":
         z = item["z_mm"]
         where = "stands" if item["direction"] == "proud" else "lies"
@@ -1749,6 +1755,8 @@ def disagreement_text(item: dict[str, Any]) -> str:
         return (
             f"the {item['scan']} scan's wall {where} up to {item['depth_mm']:.1f} mm {side} the other "
             f"scan's over {item['area_mm2']:.0f} mm^2 at {z[0]:.0f}-{z[1]:.0f} mm height"
+            + (f", azimuth {item['azimuth_deg']:.0f} deg" if "azimuth_deg" in item else "")
+            + ("; both scans show it" if item.get("both_scans") else "")
         )
     if kind == "height":
         return (
@@ -1889,29 +1897,93 @@ def _surface_offset(points: np.ndarray, against: np.ndarray, centre: np.ndarray)
     return np.asarray(np.where(seen & far, np.where(offset < 0, -1.0, 1.0) * distance[:, 0], 0.0))
 
 
+def _azimuth_offset(
+    points: np.ndarray, against: np.ndarray, centre: np.ndarray, half_width: float
+) -> np.ndarray:
+    """Radial offset (mm) of each point from ``against``'s wall at the same height and azimuth:
+    its radius minus the median radius of the ``against`` points within ``half_width`` of it on
+    the unrolled wall (azimuth arc at the median radius, height). Positive: proud of that wall,
+    negative: inside it. No depth window, so an 8 or 12 mm lug reads 8 or 12 mm. NaN where
+    ``against`` has no point there."""
+
+    def unrolled(q: np.ndarray, scale: float) -> np.ndarray:
+        rel = q[:, :2] - centre
+        return np.c_[np.arctan2(rel[:, 1], rel[:, 0]) * scale, q[:, 2], np.zeros(len(q))]
+
+    radius = np.linalg.norm(against[:, :2] - centre, axis=1)
+    scale = float(np.median(radius))
+    flat = unrolled(against, scale)
+    turn = np.array([2 * np.pi * scale, 0.0, 0.0])
+    wrapped = np.r_[flat, flat + turn, flat - turn]  # the seam at +-180 degrees
+    found, distance = _nearest(wrapped)(unrolled(points, scale), min(24, len(wrapped)))
+    near = np.where(distance < half_width, np.tile(radius, 3)[found], np.nan)
+    empty = np.isnan(near).all(axis=1)
+    near[empty] = 0.0
+    wall = np.nanmedian(near, axis=1)
+    wall[empty] = np.nan
+    return np.asarray(np.linalg.norm(points[:, :2] - centre, axis=1) - wall)
+
+
 def _wall_differences(
     reference: _Part, other: _Part, pose: _Pose, limits: AlignmentThresholds
 ) -> list[dict[str, Any]]:
-    """Every wall area, in either scan, lying more than ``OVERRIDE_MAX_DEVIATION_MM`` proud of or
-    inside the other scan's wall (``_surface_offset``), over the automatic patch area limit:
-    scan, direction, height range, area (mm^2), depth (p90, mm)."""
+    """Every wall area, in either scan, that the coverage gate counts as a miss (no point of the
+    other scan within its coverage distance) and that stands more than
+    ``OVERRIDE_MAX_DEVIATION_MM`` proud of or inside the other scan's wall at the same height
+    and azimuth (``_azimuth_offset``; the signed nearest distance where the other scan has no
+    wall there), over the automatic patch area limit. Scan, direction, height range, azimuth,
+    area (mm^2), depth (p90, mm). The same spot seen from both scans (one proud, the other
+    recessed) is one entry; deepest first. Shell points farther from the other scan than the
+    part's median radius are not wall but stray remnants (mat glare the merge drops by its
+    footprint rule): left out, so they neither list nor distort the wall they lie by; so are
+    both scans' points within GLARE_HEIGHT_MM of either mat (the upright scan's foot, the
+    upside-down scan's top: mat glare and halo, as the free-space test)."""
 
     import open3d as o3d
 
-    moved = _apply(pose.matrix, other.shell)
     centre = _centre(reference.shell)
+    # ponytail: a one-scan feature standing out more than the part's radius (a handle) reads
+    # as stray here; the coverage gate and the uncovered patch still list it
+    scale = float(np.median(np.linalg.norm(reference.shell[:, :2] - centre, axis=1)))
+    ref_all = reference.points
+    other_all = _apply(pose.matrix, other.points)
+
+    top = min(reference.height, other.height) - GLARE_HEIGHT_MM
+
+    def wall(points: np.ndarray, against: np.ndarray) -> np.ndarray:
+        """``points`` clear of both scans' glare bands and within ``scale`` of the other."""
+        points = points[(points[:, 2] >= GLARE_HEIGHT_MM) & (points[:, 2] <= top)]
+        return points[_nearest(against)(points, 1)[1][:, 0] <= scale]
+
+    mine = wall(reference.shell, other_all)
+    moved = wall(_apply(pose.matrix, other.shell), ref_all)
+    mine_all = wall(ref_all, other_all)
+    moved_all = wall(other_all, ref_all)
     step = max(limits.spacing_mm, limits.voxel_mm)
     limit = max(MISS_PATCH_MM2, 40 * step * step)
     found: list[dict[str, Any]] = []
-    for name, points, against in (
-        ("upright", reference.shell, moved),
-        ("upside-down", moved, reference.shell),
+    for name, points, against, whole in (
+        ("upright", mine, moved, moved_all),
+        ("upside-down", moved, mine, mine_all),
     ):
-        offset = _surface_offset(points, against, centre)
+        miss = _nearest(against)(points, 1)[1][:, 0] > limits.max_distance_mm
+        offset = np.zeros(len(points))
+        if miss.any():
+            # against the other wall; where its outer wall has a hole (a deep recess there is
+            # not outermost), against all its points; else the signed nearest distance
+            half = max(3.0, 2.5 * step)
+            radial = _azimuth_offset(points[miss], against, centre, half)
+            gap = np.isnan(radial)
+            if gap.any():
+                radial[gap] = _azimuth_offset(points[miss][gap], whole, centre, half)
+            fallback = _surface_offset(points[miss], against, centre)
+            offset[miss] = np.where(np.isnan(radial), fallback, radial)
         area = _point_area(points, step)
+        rel = points[:, :2] - centre
+        azimuth = np.arctan2(rel[:, 1], rel[:, 0])
         for direction, mask in (
-            ("proud", offset > OVERRIDE_MAX_DEVIATION_MM),
-            ("recessed", offset < -OVERRIDE_MAX_DEVIATION_MM),
+            ("proud", miss & (offset > OVERRIDE_MAX_DEVIATION_MM)),
+            ("recessed", miss & (offset < -OVERRIDE_MAX_DEVIATION_MM)),
         ):
             if mask.sum() < 2:
                 continue
@@ -1921,17 +1993,62 @@ def _wall_differences(
             for label in np.flatnonzero(sums > limit):
                 members = labels == label
                 z = points[mask][members, 2]
+                turn = azimuth[mask][members]
+                mean = np.arctan2(np.sin(turn).mean(), np.cos(turn).mean())
                 found.append(
                     {
                         "kind": "difference",
                         "scan": name,
                         "direction": direction,
                         "z_mm": [float(z.min()), float(z.max())],
+                        "azimuth_deg": float(np.degrees(mean) % 360),
                         "area_mm2": float(sums[label]),
                         "depth_mm": float(np.percentile(np.abs(offset[mask][members]), 90)),
                     }
                 )
-    return sorted(found, key=lambda item: -item["area_mm2"])
+    found.sort(key=lambda item: -item["depth_mm"])
+    merged: list[dict[str, Any]] = []
+    for item in found:  # deepest first: a mirror entry joins the deeper one at the same spot
+        twin = next(
+            (
+                kept
+                for kept in merged
+                if kept["scan"] != item["scan"]
+                and kept["direction"] != item["direction"]
+                and kept["z_mm"][0] <= item["z_mm"][1]
+                and item["z_mm"][0] <= kept["z_mm"][1]
+                and abs((kept["azimuth_deg"] - item["azimuth_deg"] + 180) % 360 - 180) < 30
+            ),
+            None,
+        )
+        if twin is None:
+            merged.append(item)
+            continue
+        twin["z_mm"] = [
+            min(twin["z_mm"][0], item["z_mm"][0]),
+            max(twin["z_mm"][1], item["z_mm"][1]),
+        ]
+        twin["area_mm2"] = max(twin["area_mm2"], item["area_mm2"])
+        twin["both_scans"] = True
+    return merged
+
+
+def difference_summary(details: Any) -> str:
+    """One line for the top of a difference list: count, the deepest and where it is."""
+
+    items = [d for d in details or () if isinstance(d, dict)]
+    deep: list[tuple[float, list[float]]] = []
+    for d in items:
+        z = d.get("z_mm")
+        if z is None or d.get("kind") not in ("difference", "section", "patch"):
+            continue
+        depth = d.get("depth_mm", abs(d["offset_mm"]) if "offset_mm" in d else None)
+        if depth is not None:
+            deep.append((float(depth), list(z) if isinstance(z, list | tuple) else [z, z]))
+    if not deep:
+        return f"{len(items)} differences"
+    depth, z = max(deep, key=lambda t: t[0])
+    return f"{len(items)} differences, deepest {depth:.1f} mm at {z[0]:.0f}-{z[1]:.0f} mm height"
 
 
 def _override_offer(
@@ -1997,7 +2114,21 @@ def _override_offer(
         details.append(
             {"kind": "height", "reference_mm": reference.height, "other_mm": other.height}
         )
-    details.extend(_wall_differences(reference, other, pose, limits))
+    walls = _wall_differences(reference, other, pose, limits)
+    for item in details:  # the uncovered patch: depth and direction of the wall area it is
+        if item["kind"] == "patch" and item.get("z_mm") is not None:
+            lo, hi = item["z_mm"]
+            under = [w for w in walls if w["z_mm"][0] <= hi and lo <= w["z_mm"][1]]
+            if under:
+                best = max(  # the wall area it overlaps most in height
+                    under, key=lambda w: min(hi, w["z_mm"][1]) - max(lo, w["z_mm"][0])
+                )
+                item.update(
+                    scan=best["scan"], direction=best["direction"], depth_mm=best["depth_mm"]
+                )
+    details.extend(walls)
+    # deepest first; entries without a depth (coverage share, scale, height) after them
+    details.sort(key=lambda d: -float(d.get("depth_mm", abs(d.get("offset_mm", 0.0)))))
     return pose, details, (band[0], band[1])
 
 
@@ -2070,7 +2201,7 @@ def _owner_confirmed_merge(
     ]
     agree = float(np.mean(profile)) if profile else float("nan")
     limitations = (
-        f"{OWNER_CONFIRMED_UNVERIFIED} ({len(details)} differences): the owner checked the "
+        f"{OWNER_CONFIRMED_UNVERIFIED} ({difference_summary(details)}): the owner checked the "
         "physical part and confirmed both scans show it; "
         "the scans disagree (" + "; ".join(disagreement_text(d) for d in details) + ")",
         f"above {z0:.0f} mm from upright scan {reference.scan_id}, below {z1:.0f} mm from "

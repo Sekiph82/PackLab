@@ -1059,12 +1059,17 @@ def base_lug(rng):
 
 
 def _difference(details, scan_name, direction, z0, z1):
+    """Entries at z0-z1 saying it: this scan this way, or (one entry for the spot seen from both
+    scans) the other scan the other way."""
+    mirror = (
+        {"upright": "upside-down", "upside-down": "upright"}[scan_name],
+        {"proud": "recessed", "recessed": "proud"}[direction],
+    )
     return [
         item
         for item in details
         if item["kind"] == "difference"
-        and item["scan"] == scan_name
-        and item["direction"] == direction
+        and (item["scan"], item["direction"]) in ((scan_name, direction), mirror)
         and item["z_mm"][0] <= z1
         and item["z_mm"][1] >= z0
     ]
@@ -1099,7 +1104,7 @@ def test_override_lists_every_difference(case):
         (found,) = _difference(details, "upside-down", "proud", 40, 55)[:1]
         assert 2.5 < found["depth_mm"] < 4.5 and found["area_mm2"] > 150
     if case == "recess":  # kept upright data
-        (found,) = _difference(details, "upright", "recessed", 74, 86)[:1]
+        (found,) = _difference(details, "upright", "recessed", 74, 82)[:1]  # below the curtain
         assert 2.0 < found["depth_mm"] < 4.0 and found["area_mm2"] > 120
     if case == "dropped_lug":  # in the part of the upright scan the merge discards
         (found,) = _difference(details, "upright", "proud", 3, 15)[:1]
@@ -1116,6 +1121,86 @@ def test_override_lists_every_difference(case):
     for item, text in zip(details, texts, strict=True):  # plain words with location and size
         if item["kind"] == "difference":
             assert "mm^2" in text and "mm height" in text and item["scan"] in text
+
+
+def deep_lug(rng):
+    """``curtained`` plus a 15 x 15 x 12 mm lug on the flat side at 40-55 mm (upside-down)."""
+    height, faces = curtained(rng)
+    x0, w, top = 16.0, 7.5, 29.0
+    box = np.r_[
+        _rect(rng, top, -w, w, 40, 55),
+        _wall(rng, -w, x0, top, 40, 55),
+        _wall(rng, w, x0, top, 40, 55),
+        _cap(rng, x0, top, -w, w, 40),
+        _cap(rng, x0, top, -w, w, 55),
+    ]
+    faces["lug"] = box[:, [1, 0, 2]]
+    return height, faces
+
+
+def deep_recess(rng):
+    """Labelled oval, a 20 x 16 x 8 mm recess with side walls in its flat side at 40-56 mm (an
+    upright-scan feature, kept by the merge there)."""
+    height, faces = oval(rng)
+    side = faces["side"]
+    at = (side[:, 1] > 12) & (np.abs(side[:, 0]) < 10) & (side[:, 2] > 40) & (side[:, 2] < 56)
+    floor = 17.0 - 8.0
+    pocket = np.r_[
+        _rect(rng, floor, -10, 10, 40, 56),  # plane y = floor (axes swapped below)
+        _wall(rng, -10, floor, 16.0, 40, 56),
+        _wall(rng, 10, floor, 16.0, 40, 56),
+        _cap(rng, floor, 16.0, -10, 10, 40),
+        _cap(rng, floor, 16.0, -10, 10, 56),
+    ]
+    faces["side"] = np.r_[side[~at], pocket[:, [1, 0, 2]]]
+    return height, faces
+
+
+@pytest.mark.parametrize(
+    "shape, scan_name, direction, depth",
+    [("lug", "upside-down", "proud", 12.0), ("recess", "upright", "recessed", 8.0)],
+)
+def test_override_lists_deep_differences_with_their_depth(shape, scan_name, direction, depth):
+    """Depth and direction come from the other scan's wall at the same height and azimuth, not
+    from a 6 mm search window: a 12 mm lug reads 12 mm and an 8 mm recess 8 mm (+-1 mm). The
+    same spot seen from the other scan (mirror: other scan, other direction) is one entry; the
+    uncovered patch there carries the depth too; the list is deepest first, under a summary."""
+    from packlab_core.multiscan_alignment import difference_summary, disagreement_text
+
+    up = scan(deep_recess if shape == "recess" else oval, False, 1, paint=label)[0]
+    flipped = deep_lug if shape == "lug" else curtained
+    details = _override_offer(up, scan(flipped, True, 2, paint=label)[0])
+    assert details
+    mirror = {"upright": "upside-down", "upside-down": "upright"}[scan_name]
+    other = {"proud": "recessed", "recessed": "proud"}[direction]
+    found = [
+        item
+        for item in details
+        if item["kind"] == "difference"
+        and item["z_mm"][0] <= 56
+        and item["z_mm"][1] >= 40
+        and (item["scan"], item["direction"]) in ((scan_name, direction), (mirror, other))
+    ]
+    assert found and abs(max(item["depth_mm"] for item in found) - depth) <= 1.0, found
+    wrong = [
+        item
+        for item in details
+        if item["kind"] == "difference"
+        and item["z_mm"][0] <= 56
+        and item["z_mm"][1] >= 40
+        and item not in found
+        and item["depth_mm"] > depth / 2
+    ]
+    assert not wrong, wrong  # no entry at that spot claims the opposite
+    assert len(found) == 1  # one entry for the spot, not one per scan
+    patches = [d for d in details if d["kind"] == "patch" and d["z_mm"][0] <= 56]
+    assert all(abs(d["depth_mm"] - depth) <= 1.0 for d in patches if d["z_mm"][1] >= 40)
+    depths = [d.get("depth_mm", abs(d.get("offset_mm", 0.0))) for d in details]
+    assert depths == sorted(depths, reverse=True)
+    summary = difference_summary(details)
+    assert summary.startswith(f"{len(details)} differences, deepest ")
+    assert f"deepest {details[0]['depth_mm']:.1f} mm" in summary
+    assert "mm^2" in disagreement_text(found[0]) and "azimuth" in disagreement_text(found[0])
 
 
 def curtained(rng, neck=-1.5):

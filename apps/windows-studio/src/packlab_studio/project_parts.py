@@ -228,11 +228,12 @@ def difference_count(record: dict[str, Any] | None) -> int:
 
 def disagreement_lines(record: dict[str, Any] | None) -> list[str]:
     """The measured disagreements of a refusal the owner may override, or of an owner-confirmed
-    merge, in plain words."""
-    from packlab_core.multiscan_alignment import disagreement_text
+    merge, in plain words: a summary line (count, deepest and where), then deepest first."""
+    from packlab_core.multiscan_alignment import difference_summary, disagreement_text
 
     items = (record or {}).get("disagreements") or (record or {}).get("override") or []
-    return [f"- {disagreement_text(item)}" for item in items if isinstance(item, dict)]
+    lines = [f"- {disagreement_text(item)}" for item in items if isinstance(item, dict)]
+    return [difference_summary(items), *lines] if lines else []
 
 
 PHYSICAL_CHECK = "I have checked the physical part; these differences are scan errors"
