@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 
+from packlab_core import free_space_filter
 from packlab_core.bounding_dimensions import (
     BoundingDimensions,
     NormalizedMeasurementGeometry,
@@ -159,6 +160,9 @@ class LoadedModel:
     points: np.ndarray  # (N, 3) reconstruction units
     colors: np.ndarray | None  # (N, 3) in [0, 1]
     triangles: np.ndarray | None  # (M, 3) when the file is a mesh
+    # Dense-cloud points left out because the build's depth maps saw through them
+    # (silhouette bleed; packlab_core.free_space_filter). 0 when not applicable.
+    free_space_removed: int = 0
 
     @property
     def reconstruction_revision(self) -> str:
@@ -184,7 +188,47 @@ def load_model(path: Path) -> LoadedModel:
         triangles = None
     if len(points) < 50 or not np.isfinite(points).all():
         raise MeasureDesignError(f"{path.name} has no usable geometry")
-    return LoadedModel(path, _sha256_file(path), points, colors, triangles)
+    digest = _sha256_file(path)
+    removed = 0
+    if triangles is None:
+        keep = _free_space_keep(path, digest, points)
+        if keep is not None and len(points) - int(keep.sum()) and int(keep.sum()) >= 50:
+            removed = len(points) - int(keep.sum())
+            points = points[keep]
+            colors = None if colors is None else colors[keep]
+    return LoadedModel(path, digest, points, colors, triangles, removed)
+
+
+def _free_space_keep(path: Path, digest: str, points: np.ndarray) -> np.ndarray | None:
+    """Keep-mask of a build's dense cloud from its own depth maps, or None without them.
+
+    The mask is cached beside the cloud (keyed by the cloud's hash and the filter
+    method), so existing builds are cleaned on first use without a rebuild.
+    """
+
+    if path.name != "scene_dense.ply":
+        return None
+    maps = sorted(path.parent.glob("depth*.dmap"))
+    if not maps:
+        return None
+    cache = path.with_name(f"scene_dense.{free_space_filter.METHOD}.{digest[:16]}.npy")
+    try:
+        cached = np.unpackbits(np.load(cache), count=len(points)).astype(bool)
+        if len(cached) == len(points):
+            return cached
+    except (OSError, ValueError):
+        pass
+    try:
+        keep = free_space_filter.free_space_keep(
+            points, (free_space_filter.read_dmap(item) for item in maps)
+        )
+    except (OSError, free_space_filter.FreeSpaceFilterError):
+        return None  # unreadable depth maps: use the cloud as built
+    try:
+        np.save(cache, np.packbits(keep))
+    except OSError:
+        pass  # read-only build folder: recompute next time
+    return keep
 
 
 def companion_mesh_path(model_path: Path) -> Path | None:

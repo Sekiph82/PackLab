@@ -1,0 +1,51 @@
+"""load_model cleans a build's dense cloud with the build's own depth maps (synthetic)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+pytest.importorskip("open3d")
+
+from tests.core.test_free_space_filter import RADIUS, _ring, views  # noqa: E402,F401
+
+from packlab_core import free_space_filter as fs  # noqa: E402
+from packlab_studio import measure_design as md  # noqa: E402
+
+
+def _write_cloud(path, points) -> None:
+    import open3d as o3d
+
+    cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points))
+    cloud.colors = o3d.utility.Vector3dVector(np.full((len(points), 3), 0.5))
+    assert o3d.io.write_point_cloud(str(path), cloud)
+
+
+def test_dense_cloud_loses_its_bleed_once_and_caches_the_mask(views, tmp_path) -> None:  # noqa: F811
+    rng = np.random.default_rng(11)
+    wall, bleed = _ring(RADIUS, 3000, rng), _ring(RADIUS + 4.0, 400, rng)
+    mvs = tmp_path / "outputs" / "mvs"
+    mvs.mkdir(parents=True)
+    _write_cloud(mvs / "scene_dense.ply", np.r_[wall, bleed])
+    plain = md.load_model(mvs / "scene_dense.ply")  # no depth maps: cloud as built
+    assert plain.free_space_removed == 0 and len(plain.points) == 3400
+
+    for index, view in enumerate(views):
+        fs.write_dmap(mvs / f"depth{index:04d}.dmap", view)
+    cleaned = md.load_model(mvs / "scene_dense.ply")
+    assert cleaned.sha256 == plain.sha256  # the file is untouched
+    assert 380 <= cleaned.free_space_removed <= 460
+    assert len(cleaned.points) == 3400 - cleaned.free_space_removed
+    assert cleaned.colors is not None and len(cleaned.colors) == len(cleaned.points)
+    assert np.linalg.norm(cleaned.points[:, :2], axis=1).max() < RADIUS + 1.0
+    caches = list(mvs.glob(f"scene_dense.{fs.METHOD}.*.npy"))
+    assert len(caches) == 1
+
+    for item in mvs.glob("depth*.dmap"):  # cached mask: same result without re-voting
+        item.write_bytes(b"gone")
+    again = md.load_model(mvs / "scene_dense.ply")
+    assert np.array_equal(again.points, cleaned.points)
+
+    other = tmp_path / "elsewhere.ply"  # not a build's dense cloud: never filtered
+    _write_cloud(other, np.r_[wall, bleed])
+    assert md.load_model(other).free_space_removed == 0

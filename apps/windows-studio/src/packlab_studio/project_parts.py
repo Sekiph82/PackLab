@@ -1027,6 +1027,8 @@ class ScenePanel(QWidget):
                     "package_sha256": scan.package_sha256,
                     "model_path": _rel(root, scan.model),
                     "model_sha256": model.sha256,
+                    # silhouette-bleed points the build's depth maps saw through
+                    "free_space_removed": model.free_space_removed,
                     "mm_per_unit": None,
                     "scale_source": None,
                 }
