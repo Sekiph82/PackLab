@@ -11,11 +11,13 @@ METRIC_UNVERIFIED with DEFERRED_OWNER_VALIDATION; nothing here claims physical a
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import os
 import struct
+import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -227,13 +229,16 @@ def _free_space_keep(path: Path, digest: str, points: np.ndarray) -> np.ndarray 
         )
     except (OSError, free_space_filter.FreeSpaceFilterError):
         return None  # unreadable depth maps: use the cloud as built
-    partial = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
-    try:  # whole file or nothing: a reader never sees a half-written mask
+    # Whole file or nothing, and a name of its own per writer: two threads loading the
+    # same build must not trip over each other's temporary file.
+    partial = cache.with_name(f"{cache.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
         with partial.open("wb") as handle:
             np.save(handle, np.packbits(keep))
         os.replace(partial, cache)
-    except OSError:
-        partial.unlink(missing_ok=True)  # read-only build folder: recompute next time
+    except OSError:  # read-only folder, or another writer got there first: not an error
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
     return keep
 
 

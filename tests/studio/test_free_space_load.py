@@ -64,3 +64,28 @@ def test_dense_cloud_loses_its_bleed_once_and_caches_the_mask(views, tmp_path) -
     other = tmp_path / "elsewhere.ply"  # not a build's dense cloud: never filtered
     _write_cloud(other, np.r_[wall, bleed])
     assert md.load_model(other).free_space_removed == 0
+
+
+def test_a_second_writer_of_the_cache_is_not_an_error(views, tmp_path, monkeypatch) -> None:  # noqa: F811
+    """Two threads first-loading one build: a busy temporary file must not fail the load."""
+    import os
+
+    rng = np.random.default_rng(13)
+    mvs = tmp_path / "outputs" / "mvs"
+    mvs.mkdir(parents=True)
+    _write_cloud(
+        mvs / "scene_dense.ply", np.r_[_ring(RADIUS, 30000, rng), _ring(RADIUS + 4, 300, rng)]
+    )
+    for index, view in enumerate(views):
+        fs.write_dmap(mvs / f"depth{index:04d}.dmap", view)
+
+    def busy(_source, _target):
+        raise PermissionError(32, "the file is being used by another process")
+
+    def stuck(self, missing_ok=False):
+        raise PermissionError(32, "the file is being used by another process")
+
+    monkeypatch.setattr(os, "replace", busy)
+    monkeypatch.setattr(type(mvs), "unlink", stuck)
+    model = md.load_model(mvs / "scene_dense.ply")  # must not raise
+    assert 280 <= model.free_space_removed <= 340

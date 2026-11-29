@@ -22,9 +22,12 @@ Limits, stated plainly:
   those 1.5-3 mm outside go, with about 0.5 % of object points thinned on the surface and
   the 99.5th-percentile height about 0.4 mm lower (end-face points near the tolerance).
 * A surface that many depth maps look *through* to the background (clear PET resolved as
-  background, a thin fin missing from half the maps) would be carved away. The filter
-  therefore refuses to act - the cloud is returned as built - when it would remove more
-  than ``MAX_REMOVED_SHARE`` of the points or has fewer than ``MIN_VIEWS`` depth maps.
+  background, a thin fin missing from half the maps) would be carved away. As a coarse
+  guard the filter refuses to act - the cloud is returned as built - when it would remove
+  more than ``MAX_REMOVED_SHARE`` of all points or has fewer than ``MIN_VIEWS`` depth
+  maps. The share is taken over the whole cloud (mat included), so it catches a part being
+  eaten wholesale, not a small feature: a thin fin that is a fraction of a percent of the
+  cloud and is missing from half the depth maps would still go.
 """
 
 from __future__ import annotations
@@ -77,7 +80,10 @@ def read_dmap(path: Path) -> DepthMap:
         intrinsics = np.frombuffer(data, "<f8", 9, offset).reshape(3, 3).copy()
         rotation = np.frombuffer(data, "<f8", 9, offset + 72).reshape(3, 3).copy()
         center = np.frombuffer(data, "<f8", 3, offset + 144).copy()
-        depth = np.frombuffer(data, "<f4", width * height, offset + 168).reshape(height, width)
+        # Copy: a view would pin the whole file (normals and confidence too) in memory.
+        depth = (
+            np.frombuffer(data, "<f4", width * height, offset + 168).reshape(height, width).copy()
+        )
     except (struct.error, ValueError) as error:
         raise FreeSpaceFilterError(f"{Path(path).name}: truncated depth map") from error
     if not (width and height and image_w and image_h):
