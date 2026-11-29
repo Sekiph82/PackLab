@@ -11,10 +11,13 @@ METRIC_UNVERIFIED with DEFERRED_OWNER_VALIDATION; nothing here claims physical a
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
+import os
 import struct
+import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from packlab_core import free_space_filter
 from packlab_core.bounding_dimensions import (
     BoundingDimensions,
     NormalizedMeasurementGeometry,
@@ -163,6 +167,10 @@ class LoadedModel:
     points: np.ndarray  # (N, 3) reconstruction units
     colors: np.ndarray | None  # (N, 3) in [0, 1]
     triangles: np.ndarray | None  # (M, 3) when the file is a mesh
+    # Dense-cloud points left out because the build's depth maps saw through them
+    # (silhouette bleed; packlab_core.free_space_filter). 0 when not applicable.
+    free_space_removed: int = 0
+    free_space_method: str | None = None  # the filter method when it removed points
 
     @property
     def reconstruction_revision(self) -> str:
@@ -188,7 +196,54 @@ def load_model(path: Path) -> LoadedModel:
         triangles = None
     if len(points) < 50 or not np.isfinite(points).all():
         raise MeasureDesignError(f"{path.name} has no usable geometry")
-    return LoadedModel(path, _sha256_file(path), points, colors, triangles)
+    digest = _sha256_file(path)
+    removed = 0
+    if triangles is None:
+        keep = _free_space_keep(path, digest, points)
+        if keep is not None and len(points) - int(keep.sum()) and int(keep.sum()) >= 50:
+            removed = len(points) - int(keep.sum())
+            points = points[keep]
+            colors = None if colors is None else colors[keep]
+    method = free_space_filter.METHOD if removed else None
+    return LoadedModel(path, digest, points, colors, triangles, removed, method)
+
+
+def _free_space_keep(path: Path, digest: str, points: np.ndarray) -> np.ndarray | None:
+    """Keep-mask of a build's dense cloud from its own depth maps, or None without them.
+
+    The mask is cached beside the cloud (keyed by the cloud's hash and the filter
+    method), so existing builds are cleaned on first use without a rebuild.
+    """
+
+    if path.name != "scene_dense.ply":
+        return None
+    maps = sorted(path.parent.glob("depth*.dmap"))
+    if not maps:
+        return None
+    cache = path.with_name(f"scene_dense.{free_space_filter.METHOD}.{digest[:16]}.npy")
+    try:  # any unreadable, truncated or foreign cache is a miss, never an error
+        packed = np.load(cache, allow_pickle=False)
+        if packed.dtype == np.uint8 and packed.ndim == 1 and packed.size == -(-len(points) // 8):
+            return np.unpackbits(packed, count=len(points)).astype(bool)
+    except Exception:  # noqa: BLE001 - numpy raises several types for a damaged file
+        pass
+    try:
+        keep = free_space_filter.free_space_keep(
+            points, (free_space_filter.read_dmap(item) for item in maps)
+        )
+    except (OSError, free_space_filter.FreeSpaceFilterError):
+        return None  # unreadable depth maps: use the cloud as built
+    # Whole file or nothing, and a name of its own per writer: two threads loading the
+    # same build must not trip over each other's temporary file.
+    partial = cache.with_name(f"{cache.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with partial.open("wb") as handle:
+            np.save(handle, np.packbits(keep))
+        os.replace(partial, cache)
+    except OSError:  # read-only folder, or another writer got there first: not an error
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+    return keep
 
 
 def companion_mesh_path(model_path: Path) -> Path | None:

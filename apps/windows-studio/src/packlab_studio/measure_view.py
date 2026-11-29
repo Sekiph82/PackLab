@@ -523,8 +523,14 @@ class MeasureDesignView(QWidget):
             cams = (
                 f"{len(self.cameras)} COLMAP cameras" if self.cameras else "no camera poses found"
             )
+            bleed = (
+                f" {self.model.free_space_removed:,} silhouette-bleed points left out "
+                f"({self.model.free_space_method})."
+                if self.model.free_space_removed
+                else ""
+            )
             self.results.setText(
-                f"{path.name}: {len(self.model.points):,}-point {kind}, {cams}. "
+                f"{path.name}: {len(self.model.points):,}-point {kind}, {cams}.{bleed} "
                 "Units: reconstruction units until scale is set."
             )
             self.settings.setValue(self._last_model_key(), str(path))
