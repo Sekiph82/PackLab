@@ -11,14 +11,23 @@ import math
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QBuffer, QIODevice, QSize
+from PySide6.QtGui import QColor, QImage
 
+from packlab_core.label_zone import LabelZoneBoundary, LabelZoneKind
 from packlab_core.visual_reference import (
     ConditioningInput,
     VisualReferenceProvenance,
     VisualReferenceRecord,
 )
+from packlab_studio import viewport
 from packlab_studio.app import create_application
+from packlab_studio.design_workbench import (
+    DesignWorkbench,
+    label_preview_points,
+    nominal_jar_design_document,
+)
+from packlab_studio.labels_view import _display as labels_display
 from packlab_studio.viewport import (
     MeshGeometry,
     PointCloudGeometry,
@@ -156,3 +165,122 @@ def test_selection_highlight_still_recolours_the_selected_cloud() -> None:
     assert _rgb(service) == (0x4C, 0xC9, 0xF0)
     service.select("scan")
     assert _rgb(service) == (0xFF, 0xD1, 0x66)  # cached arrays must not pin the old colour
+
+
+_MAGENTA = (255, 0, 255)
+
+
+def _png() -> bytes:
+    image = QImage(120, 40, QImage.Format.Format_ARGB32)
+    image.fill(QColor("#d22"))
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")  # type: ignore[call-overload]
+    return bytes(buffer.data().data())
+
+
+def _capped_jar():
+    """The real Labels > Assembled body: a revolved Design Model jar (top and bottom
+    closed by centre-to-rim fans) with an all-round wrap label from label_preview_points,
+    both mapped z-up -> y-up as the Assembled view does. Synthetic nominal mm_unverified."""
+    create_application(["packlab-viewport-depth-jar"])
+    workbench = DesignWorkbench()
+    workbench.open_document(
+        nominal_jar_design_document(
+            height_mm=85.0, diameter_mm=50.0, created_at_utc="2026-11-29T00:00:00Z"
+        ),
+        part_name="body",
+    )
+    entry = workbench.add_label_zone(
+        workbench.suggest_label_zone(LabelZoneKind.WRAP),
+        boundary=LabelZoneBoundary(0.0, 0.1, 1.0, 0.9),
+        variant_id="wrap",
+    )
+    workbench.import_artwork(entry, _png(), fit_mode="STRETCH")
+    session = workbench.require_session()
+    points, _colors = label_preview_points(session, entry)
+    mesh = session.label_preview.mesh
+    body = MeshGeometry(labels_display(np.asarray(mesh.vertices)), mesh.triangles)
+    radial = np.column_stack([points[:, 0], points[:, 1], np.zeros(len(points))])
+    normals = radial / np.linalg.norm(radial, axis=1, keepdims=True)  # wall: outward radial
+    return body, np.asarray(labels_display(points)), np.asarray(labels_display(normals))
+
+
+@pytest.fixture(scope="module")
+def capped_jar():
+    return _capped_jar()
+
+
+def _eye(camera: ViewportCamera) -> np.ndarray:
+    """Camera position in model space (where _view puts right = up = depth = 0)."""
+    yaw, pitch = math.radians(camera.yaw_degrees), math.radians(camera.pitch_degrees)
+    flat = math.cos(pitch) * camera.distance
+    offset = (-math.sin(yaw) * flat, math.sin(pitch) * camera.distance, math.cos(yaw) * flat)
+    return np.asarray(camera.target) + offset
+
+
+def _count(service: ViewportService, color) -> int:
+    image = service.render(QSize(360, 360))
+    raw = np.frombuffer(image.constBits(), np.uint8).reshape(360, image.bytesPerLine())
+    rgb = raw[:, : 360 * 4].reshape(360, 360, 4)[:, :, 2::-1]
+    return int(np.all(rgb == color, axis=2).sum())
+
+
+# Default camera (yaw 0 / pitch 20), high pitch through the top fan, underside through the
+# bottom fan, and off-axis views; the wrap goes all round, so every view has a back half.
+@pytest.mark.parametrize(
+    ("yaw", "pitch"), [(0, 20), (0, 45), (0, 60), (0, -30), (300, -30), (150, 20), (90, -60)]
+)
+def test_back_of_a_capped_jar_label_is_hidden_and_the_front_kept(capped_jar, yaw, pitch) -> None:
+    body, points, normals = capped_jar
+    camera = ViewportCamera(body.bounds.center, 2.4 * 60.0, yaw, pitch)
+    facing = np.einsum("ij,ij->i", normals, _eye(camera) - points)
+    facing /= np.linalg.norm(_eye(camera) - points, axis=1)
+    # A convex jar: a wall point is seen iff its normal faces the eye. Grazing ones skipped.
+    front, back = points[facing > 0.15], points[facing < -0.15]
+    assert len(front) > 500 and len(back) > 500
+    colors = (_GREEN,) * len(front) + (_MAGENTA,) * len(back)
+    label = PointCloudGeometry(tuple(map(tuple, np.vstack([front, back]).tolist())), colors)
+    alone = PointCloudGeometry(tuple(map(tuple, front.tolist())), (_GREEN,) * len(front))
+    for mode in (ViewportRenderMode.SOLID, ViewportRenderMode.SHADED):
+        scene = [
+            ("body", SceneObjectKind.DESIGN_MODEL, body),
+            ("body-label-0", SceneObjectKind.LABEL, label),
+        ]
+        rendered = _service(scene, camera=camera, render_mode=mode)
+        reference = _service(
+            [("body-label-0", SceneObjectKind.LABEL, alone)], camera=camera, render_mode=mode
+        )
+        assert _count(rendered, _MAGENTA) == 0, (mode, "back label shows through the jar")
+        kept = _count(rendered, _GREEN) / _count(reference, _GREEN)
+        assert kept > 0.97, (mode, f"front label only {kept:.3f} visible")
+
+
+def test_empty_sizes_render_without_reading_a_null_depth_buffer() -> None:
+    scene = [
+        ("body", SceneObjectKind.DESIGN_MODEL, _jar()),
+        ("body-label-0", SceneObjectKind.LABEL, _label(1, _GREEN)),
+    ]
+    service = _service(scene)
+    for size in (QSize(0, 0), QSize(0, 120), QSize(120, 0)):
+        assert service.render(size).isNull()
+
+
+def test_array_cache_is_bounded_by_points_but_keeps_the_drawn_scene() -> None:
+    adapter = QtRasterViewportAdapter()
+    clouds = [PointCloudGeometry(_square(float(z), half=200.0, step=1.0)) for z in range(12)]
+    for cloud in clouds:  # 160k points each: twelve would be ~1.9M points
+        service = ViewportService(adapter)
+        service.add_geometry("scan", SceneObjectKind.SCAN_MESH, cloud)
+        service.state = service._state(camera=_CAMERA)
+        service.render(QSize(40, 40))
+    cached = sum(len(entry[1]) + len(entry[3]) for entry in adapter._arrays.values())
+    assert cached <= viewport._CACHE_BUDGET
+    assert adapter._arrays[id(clouds[-1])][0] is clouds[-1]  # the latest stays cached
+    # A scene bigger than the budget keeps every drawn geometry (no per-frame reconvert).
+    service = ViewportService(adapter)
+    for index, cloud in enumerate(clouds[:8]):
+        service.add_geometry(f"scan-{index}", SceneObjectKind.SCAN_MESH, cloud)
+    service.state = service._state(camera=_CAMERA)
+    service.render(QSize(40, 40))
+    assert all(id(cloud) in adapter._arrays for cloud in clouds[:8])

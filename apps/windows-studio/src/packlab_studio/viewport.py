@@ -684,6 +684,37 @@ def _screen(right, up, depth, camera: ViewportCamera, size: QSize):
 # A point is hidden by a mesh face only if it lies this fraction of the camera distance
 # behind it, so label/scan points lying on a design surface stay visible.
 _DEPTH_TOLERANCE = 0.01
+# Converted-array cache budget in points + faces, not entries: one Model Viewer cloud can
+# be 400k points, and each entry also keeps its source geometry tuples alive.
+_CACHE_BUDGET = 1_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class _Occluders:
+    """Nearest filled mesh face at each pixel sample, and every face's view-space plane."""
+
+    face: np.ndarray  # (height, width) face index at screen point (col, row), -1 for none
+    limit: np.ndarray  # (height, width) that face's depth there + tolerance, inf for none
+    normal: np.ndarray  # (faces, 3) in (right, up, depth)
+    offset: np.ndarray  # (faces,) plane: normal . (depth * (ax, ay, 1)) = offset
+    nearest: np.ndarray  # (faces,) corner depth range, which bounds the plane solution
+    farthest: np.ndarray
+    unit: float  # _screen pixels per right/up unit at depth 1
+    width: int
+    height: int
+    tolerance: float
+
+    def depth(self, face: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarray:
+        """Depth limit of ``face`` (-1: none, inf) along the ray of screen point (sx, sy)."""
+        index = np.maximum(face, 0)
+        normal = self.normal[index]
+        ax = (sx - self.width / 2) / self.unit
+        ay = (self.height / 2 - sy) / self.unit
+        with np.errstate(divide="ignore", invalid="ignore"):
+            plane = self.offset[index] / (normal[:, 0] * ax + normal[:, 1] * ay + normal[:, 2])
+        nearest, farthest = self.nearest[index], self.farthest[index]
+        plane = np.clip(np.where(np.isfinite(plane), plane, farthest), nearest, farthest)
+        return np.where(face >= 0, plane + self.tolerance, np.inf)
 
 
 class QtRasterViewportAdapter:
@@ -711,11 +742,13 @@ class QtRasterViewportAdapter:
     ) -> QImage:
         """Grid and axes underneath, then every object depth-tested against every other.
 
-        All mesh faces share one far-to-near painter's order; all points share one splat
-        buffer that keeps the nearest point per pixel and drops points behind the nearest
-        filled face. So overlap never depends on object order or kind.
+        All mesh faces share one far-to-near painter's order; all points share one
+        far-to-near splat buffer, and a point behind the nearest filled face (solved per
+        pixel on that face's plane) is dropped. So overlap never depends on object order.
         """
         image = QImage(size, QImage.Format.Format_ARGB32)
+        if size.width() < 1 or size.height() < 1:
+            return image  # null image: nothing to paint, and no depth buffer to read
         image.fill(QColor("#101820"))
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -725,9 +758,11 @@ class QtRasterViewportAdapter:
             self._draw_axes(painter, state.camera, size)
         meshes: list[tuple[MeshGeometry, QColor, bool]] = []
         clouds: list[tuple[Geometry, QColor]] = []
+        drawn: set[int] = set()
         for item in scene.visible_objects():
             if item.geometry is None:
                 continue
+            drawn.add(id(item.geometry))
             selected = item.object_id == state.selected_object_id
             color = QColor("#ffd166") if selected else QColor("#4cc9f0")
             if (
@@ -754,6 +789,7 @@ class QtRasterViewportAdapter:
             painter.drawText(16, 26, "AI Visual Reference · GENERATED")
             painter.drawText(16, 44, "Unseen geometry may be invented.")
         painter.end()
+        self._trim_cache(drawn)
         return image
 
     def _project(self, point: Point3, camera: ViewportCamera, size: QSize) -> QPointF | None:
@@ -764,7 +800,7 @@ class QtRasterViewportAdapter:
         return QPointF(sx, sy)
 
     def _cached(self, geometry: Geometry) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
-        cached = self._arrays.get(id(geometry))
+        cached = self._arrays.pop(id(geometry), None)  # re-inserted last: LRU order
         if cached is None or cached[0] is not geometry:
             points = np.asarray(_geometry_points(geometry), dtype=np.float64).reshape(-1, 3)
             packed = None
@@ -775,13 +811,20 @@ class QtRasterViewportAdapter:
                     packed = packed.astype(np.uint32)
             triangles = geometry.triangles if isinstance(geometry, MeshGeometry) else ()
             faces = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
-            # Multi-object scenes (Assembled: body, cap, labels) redraw without
-            # re-converting every geometry each frame; old entries drop past 16.
-            self._arrays[id(geometry)] = (geometry, points, packed, faces)
-            while len(self._arrays) > 16:
-                self._arrays.pop(next(iter(self._arrays)))
-            cached = self._arrays[id(geometry)]
+            cached = (geometry, points, packed, faces)
+        self._arrays[id(geometry)] = cached
         return cached[1], cached[2], cached[3]
+
+    def _trim_cache(self, keep: set[int]) -> None:
+        """Drop least recently drawn geometries past the budget; this frame's ones stay,
+        so multi-object scenes (Assembled: body, cap, labels) never re-convert per frame."""
+        total = sum(len(entry[1]) + len(entry[3]) for entry in self._arrays.values())
+        for key in list(self._arrays):
+            if total <= _CACHE_BUDGET:
+                break
+            if key not in keep:
+                entry = self._arrays.pop(key)
+                total -= len(entry[1]) + len(entry[3])
 
     def _draw_meshes(
         self,
@@ -791,15 +834,15 @@ class QtRasterViewportAdapter:
         size: QSize,
         *,
         need_depth: bool,
-    ) -> np.ndarray | None:
+    ) -> _Occluders | None:
         """Every mesh's faces in one far-to-near order; same projection as ``_project``.
 
-        Returns the per-pixel depth limit of the nearest filled face (inf where none) for
-        the point pass, or None when no points need it or the faces are wireframe only.
+        Returns the nearest filled face per pixel for the point pass, or None when no
+        points need it or the faces are wireframe only.
         """
         mode = state.render_mode
         camera = state.camera
-        parts, owners = [], []
+        parts, owners, outward = [], [], []
         for index, (mesh, _color, _selected) in enumerate(meshes):
             points, _packed, faces = self._cached(mesh)
             if len(faces):
@@ -807,6 +850,10 @@ class QtRasterViewportAdapter:
                     np.stack(_view(points[:, 0], points[:, 1], points[:, 2], camera), axis=1)[faces]
                 )
                 owners.append(np.full(len(faces), index))
+                # Signed volume > 0: triangles wind counter-clockwise seen from outside.
+                model = points[faces]
+                volume = np.einsum("ij,ij->i", model[:, 0], np.cross(model[:, 1], model[:, 2]))
+                outward.append(1.0 if volume.sum() >= 0 else -1.0)
         if not parts:
             return None
         corners = np.concatenate(parts)
@@ -850,12 +897,22 @@ class QtRasterViewportAdapter:
         if not need_depth or mode is ViewportRenderMode.WIREFRAME:
             return None
         # Face-ID buffer: Qt fills the same far-to-near polygons without antialiasing,
-        # so each pixel ends up holding its nearest face (ID 0 = no face).
+        # so each pixel ends up holding its nearest face (ID 0 = no face). Shifted half a
+        # pixel so pixel (i, j) samples screen point (i, j), where splats round to.
+        # Faces turned toward the camera go last: on a closed mesh the nearest surface
+        # always faces the viewer, which fixes the painter's sort where big faces (the
+        # centre-to-rim fans capping a revolved jar) overlap the wall behind them.
+        normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        eye = np.array([-camera.pan_x, -camera.pan_y, 0.0])
+        # (right, up, depth) is left-handed, so a face toward the eye has a negative dot.
+        toward = np.einsum("ij,ij->i", normal, eye - corners[:, 0]) * np.asarray(outward)[owner]
+        layered = np.argsort(toward[order] < 0, kind="stable")  # back-facing first
         ids = QImage(size, QImage.Format.Format_RGB32)
         ids.fill(0)
         id_painter = QPainter(ids)
+        id_painter.translate(0.5, 0.5)
         id_painter.setPen(Qt.PenStyle.NoPen)
-        for polygon, face in zip(polygons, order.tolist()):
+        for polygon, face in zip([polygons[i] for i in layered], order[layered].tolist()):
             value = face + 1
             id_painter.setBrush(QColor((value >> 16) & 255, (value >> 8) & 255, value & 255))
             id_painter.drawPolygon(polygon)
@@ -864,11 +921,26 @@ class QtRasterViewportAdapter:
         raw = np.frombuffer(ids.constBits(), dtype=np.uint32).reshape(
             height, ids.bytesPerLine() // 4
         )[:, :width]
-        # ponytail: a face's farthest corner stands in for its per-pixel depth, so a point
-        # within one face's depth span behind the surface still shows; interpolate the
-        # face plane per pixel if coarse meshes ever leak points.
-        far = np.concatenate([[np.inf], corners[:, :, 2].max(axis=1)])
-        return far[raw & 0xFFFFFF] + _DEPTH_TOLERANCE * camera.distance
+        face = (raw & 0xFFFFFF).astype(np.int64) - 1
+        # Plane normal . (right, up, depth) = offset, shifted by the pan so that a screen
+        # point's ray depth * (ax, ay, 1) - (pan_x, pan_y, 0) can be solved directly.
+        offset = np.einsum("ij,ij->i", normal, corners[:, 0])
+        offset += normal[:, 0] * camera.pan_x + normal[:, 1] * camera.pan_y
+        occluders = _Occluders(
+            face,
+            np.full((height, width), np.inf),
+            normal,
+            offset,
+            corners[:, :, 2].min(axis=1),
+            corners[:, :, 2].max(axis=1),
+            min(width, height) * 0.8,
+            width,
+            height,
+            _DEPTH_TOLERANCE * camera.distance,
+        )
+        rows, cols = np.nonzero(face >= 0)
+        occluders.limit[rows, cols] = occluders.depth(face[rows, cols], cols, rows)
+        return occluders
 
     def _splat_points(
         self,
@@ -876,11 +948,10 @@ class QtRasterViewportAdapter:
         clouds: list[tuple[Geometry, QColor]],
         state: ViewportState,
         size: QSize,
-        depth_limit: np.ndarray | None,
+        occluders: _Occluders | None,
     ) -> None:
-        """All clouds as one vectorized far-to-near square splat (nearest point wins per
-        pixel); same projection as ``_project``. Points behind ``depth_limit`` (the nearest
-        filled mesh face) are dropped."""
+        """All clouds as one vectorized far-to-near square splat; same projection as
+        ``_project``. Points behind the nearest filled mesh face are dropped."""
 
         arrays, colors = [], []
         for geometry, color in clouds:
@@ -913,13 +984,31 @@ class QtRasterViewportAdapter:
         values = packed[order]
         depth = z2[order]
         limit = None
-        if depth_limit is not None:
-            limit = np.pad(depth_limit, pad, constant_values=np.inf).ravel()
+        if occluders is not None:
+            # Exact test per point: the planes of the faces at the four pixel samples
+            # around it, solved along its own ray. A hidden point draws nothing, so its
+            # splat cannot bleed past the edge of the surface in front of it.
+            face = np.pad(occluders.face, pad, constant_values=-1).ravel()
+            cell = (np.floor(sy[order]).astype(np.int64) + pad) * padded_width
+            cell += np.floor(sx[order]).astype(np.int64) + pad
+            px, py = sx[order], sy[order]
+            nearest = np.full(len(order), np.inf)
+            first = face[cell]
+            for step in (0, 1, padded_width, padded_width + 1):
+                sample = face[cell + step]
+                todo = np.nonzero((sample >= 0) & ((sample != first) | (step == 0)))[0]
+                if len(todo):  # a face shared with the first sample gives the same plane
+                    surface = occluders.depth(sample[todo], px[todo], py[todo])
+                    nearest[todo] = np.minimum(nearest[todo], surface)
+            keep = depth <= nearest
+            base, values, depth = base[keep], values[keep], depth[keep]
+            # The rest of the splat is depth-tested per pixel, like a z-buffer.
+            limit = np.pad(occluders.limit, pad, constant_values=np.inf).ravel()
         padded = np.zeros((height + 2 * pad) * padded_width, dtype=np.uint32)
         for dy in range(-half, size_px - half):
             for dx in range(-half, size_px - half):
                 index = base + (dy * padded_width + dx)
-                if limit is None:
+                if limit is None or dx == dy == 0:
                     padded[index] = values
                 else:
                     near = depth <= limit[index]
