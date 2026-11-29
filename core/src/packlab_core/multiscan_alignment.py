@@ -2120,7 +2120,11 @@ def difference_summary(details: Any) -> str:
     if not deep:
         return f"{len(items)} differences"
     depth, z = max(deep, key=lambda t: t[0])
-    return f"{len(items)} differences, deepest {depth:.1f} mm at {z[0]:.0f}-{z[1]:.0f} mm height"
+    # Worded so it cannot be read as "the heights differ by this much" (an owner did).
+    return (
+        f"{len(items)} differences; the largest: the two scans' surfaces lie {depth:.1f} mm "
+        f"apart (in/out, not a height difference) at {z[0]:.0f}-{z[1]:.0f} mm above the base"
+    )
 
 
 def _override_offer(
