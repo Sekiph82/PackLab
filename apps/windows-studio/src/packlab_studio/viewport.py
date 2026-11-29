@@ -654,6 +654,33 @@ def _geometry_points(geometry: Geometry) -> tuple[Point3, ...]:
     return geometry.vertices if isinstance(geometry, MeshGeometry) else geometry.points
 
 
+def _view(x, y, z, camera: ViewportCamera):  # floats or numpy arrays
+    """Model point -> camera (right, up, depth): the one view transform every path uses.
+
+    A proper rotation (no reflection) into a right-handed X-right/Y-up/Z-out-of-screen
+    frame; the camera sits ``distance`` out along +Z, so depth = distance - z. Before
+    this, depth was distance + z: a left-handed view that showed the far side of a
+    surface laid out as if seen from the near side, so label text read mirrored.
+    """
+    x, y, z = x - camera.target[0], y - camera.target[1], z - camera.target[2]
+    yaw = math.radians(camera.yaw_degrees)
+    pitch = math.radians(camera.pitch_degrees)
+    x1 = math.cos(yaw) * x + math.sin(yaw) * z
+    z1 = -math.sin(yaw) * x + math.cos(yaw) * z
+    y1 = math.cos(pitch) * y - math.sin(pitch) * z1
+    z2 = math.sin(pitch) * y + math.cos(pitch) * z1
+    return x1, y1, camera.distance - z2
+
+
+def _screen(right, up, depth, camera: ViewportCamera, size: QSize):
+    """Camera (right, up, depth) -> pixel (x right, y down), perspective about the centre."""
+    unit = min(size.width(), size.height()) * 0.8 / depth
+    return (
+        size.width() / 2 + (right + camera.pan_x) * unit,
+        size.height() / 2 - (up + camera.pan_y) * unit,
+    )
+
+
 _SPLAT_THRESHOLD = 20_000  # uncolored clouds above this use the vectorized splat path
 
 
@@ -704,20 +731,11 @@ class QtRasterViewportAdapter:
         return image
 
     def _project(self, point: Point3, camera: ViewportCamera, size: QSize) -> QPointF | None:
-        x, y, z = (point[index] - camera.target[index] for index in range(3))
-        yaw = math.radians(camera.yaw_degrees)
-        pitch = math.radians(camera.pitch_degrees)
-        x1 = math.cos(yaw) * x + math.sin(yaw) * z
-        z1 = -math.sin(yaw) * x + math.cos(yaw) * z
-        y1 = math.cos(pitch) * y - math.sin(pitch) * z1
-        z2 = math.sin(pitch) * y + math.cos(pitch) * z1 + camera.distance
-        if z2 <= 0.001:
+        right, up, depth = _view(*point, camera)
+        if depth <= 0.001:
             return None
-        scale = min(size.width(), size.height()) * 0.8 / camera.distance
-        return QPointF(
-            size.width() / 2 + (x1 + camera.pan_x) * scale / z2 * camera.distance,
-            size.height() / 2 - (y1 + camera.pan_y) * scale / z2 * camera.distance,
-        )
+        sx, sy = _screen(right, up, depth, camera, size)
+        return QPointF(sx, sy)
 
     def _draw_geometry(
         self, painter: QPainter, item: SceneObject, state: ViewportState, size: QSize
@@ -771,14 +789,8 @@ class QtRasterViewportAdapter:
         """Far-to-near filled faces, headlight-lit; same projection as ``_project``."""
         if not mesh.triangles:
             return
-        x, y, z = (np.asarray(mesh.vertices, dtype=np.float64) - np.asarray(camera.target)).T
-        yaw = math.radians(camera.yaw_degrees)
-        pitch = math.radians(camera.pitch_degrees)
-        x1 = math.cos(yaw) * x + math.sin(yaw) * z
-        z1 = -math.sin(yaw) * x + math.cos(yaw) * z
-        y1 = math.cos(pitch) * y - math.sin(pitch) * z1
-        z2 = math.sin(pitch) * y + math.cos(pitch) * z1 + camera.distance
-        view = np.stack([x1, y1, z2], axis=1)
+        x, y, z = np.asarray(mesh.vertices, dtype=np.float64).T
+        view = np.stack(_view(x, y, z, camera), axis=1)
         faces = np.asarray(mesh.triangles, dtype=np.int64).reshape(-1, 3)
         corners = view[faces]
         visible = (corners[:, :, 2] > 0.001).all(axis=1)
@@ -786,19 +798,12 @@ class QtRasterViewportAdapter:
         length = np.linalg.norm(normal, axis=1)
         light = np.abs(normal[:, 2]) / np.where(length > 0, length, 1.0)
         shade = 0.35 + 0.65 * light
-        unit = min(size.width(), size.height()) * 0.8
         depth = np.where(visible, corners[:, :, 2].mean(axis=1), 0.0)
         for index in np.argsort(-depth):
             if not visible[index]:
                 continue
             polygon = QPolygonF(
-                [
-                    QPointF(
-                        size.width() / 2 + (px + camera.pan_x) * unit / pz,
-                        size.height() / 2 - (py + camera.pan_y) * unit / pz,
-                    )
-                    for px, py, pz in corners[index]
-                ]
+                [QPointF(*_screen(px, py, pz, camera, size)) for px, py, pz in corners[index]]
             )
             fill = QColor.fromRgbF(
                 color.redF() * shade[index],
@@ -836,18 +841,11 @@ class QtRasterViewportAdapter:
         _, points, packed = cached
         camera = state.camera
         width, height = size.width(), size.height()
-        x, y, z = (points - np.asarray(camera.target)).T
-        yaw = math.radians(camera.yaw_degrees)
-        pitch = math.radians(camera.pitch_degrees)
-        x1 = math.cos(yaw) * x + math.sin(yaw) * z
-        z1 = -math.sin(yaw) * x + math.cos(yaw) * z
-        y1 = math.cos(pitch) * y - math.sin(pitch) * z1
-        z2 = math.sin(pitch) * y + math.cos(pitch) * z1 + camera.distance
+        x, y, z = points.T
+        x1, y1, z2 = _view(x, y, z, camera)
         visible = z2 > 0.001
-        scale = min(width, height) * 0.8
         with np.errstate(divide="ignore", invalid="ignore"):
-            sx = width / 2 + (x1 + camera.pan_x) * scale / z2
-            sy = height / 2 - (y1 + camera.pan_y) * scale / z2
+            sx, sy = _screen(x1, y1, z2, camera, size)
         visible &= np.isfinite(sx) & np.isfinite(sy)
         visible &= (sx > -2) & (sx < width + 2) & (sy > -2) & (sy < height + 2)
         order = np.nonzero(visible)[0]

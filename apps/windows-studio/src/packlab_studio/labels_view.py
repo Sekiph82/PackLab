@@ -70,8 +70,13 @@ PART_KINDS: dict[str | None, tuple[tuple[str, str], ...]] = {
 
 
 def _display(points: np.ndarray) -> tuple[tuple[float, float, float], ...]:
-    """Design Model z-up mm -> viewer y-up."""
-    return tuple((float(x), float(z), float(-y)) for x, y, z in points)
+    """Design Model z-up mm -> viewer y-up.
+
+    A proper rotation (det +1, never a mirror): +Z up -> viewer +Y, the front +Y
+    (coordinate_frame.FRONT_AXIS) -> viewer +Z toward the default camera, so the
+    front faces the owner and +X reads to the viewer's left, as seen from outside.
+    """
+    return tuple((float(-x), float(z), float(y)) for x, y, z in points)
 
 
 class LabelsView(QWidget):
