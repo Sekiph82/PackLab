@@ -13,3 +13,12 @@ def _isolated_qsettings(tmp_path_factory):
     for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
         QSettings.setPath(QSettings.Format.IniFormat, scope, folder)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _fit_in_place(monkeypatch):
+    """Studio tests press Fit and read the result in one go: run the fit in place. The
+    worker-thread path has its own tests, which switch it back on."""
+    from packlab_studio.measure_view import MeasureDesignView
+
+    monkeypatch.setattr(MeasureDesignView, "background_fit", False)
