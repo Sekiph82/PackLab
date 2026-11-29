@@ -988,11 +988,11 @@ class ProjectManager:
             raise ProjectError("no project is open")
         if part not in PROJECT_PARTS or record.get("part") != part:
             raise ProjectError("project part is unknown")
-        for key in ("artifact_path", "mesh_artifact_path"):
+        for key in ("artifact_path", "mesh_artifact_path", "photo_artifact_path"):
             artifact = record.get(key)
             if artifact is not None and not (
                 isinstance(artifact, str)
-                and re.fullmatch(r"derived/parts/[a-z]+(-mesh)?-[0-9a-f]{16}\.ply", artifact)
+                and re.fullmatch(r"derived/parts/[a-z]+(-mesh|-photo)?-[0-9a-f]{16}\.ply", artifact)
             ):
                 raise ProjectError("part cloud path is invalid")
         _, state = self._read_authority(self.layout)

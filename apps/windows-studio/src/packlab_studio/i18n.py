@@ -564,6 +564,7 @@ TURKISH: dict[str, str] = {
     "Loading {view} scan": "{view} tarama yükleniyor",
     "Aligning upright and upside-down scans": "Düz ve ters taramalar hizalanıyor",
     "Writing the merged part cloud": "Birleşik parça bulutu yazılıyor",
+    "Laying the photos on the part surface": "Fotoğraflar parça yüzeyine yerleştiriliyor",
     "Parts unavailable: {error}": "Parçalar okunamadı: {error}",
     "Part selection not saved: {error}": "Parça seçimi kaydedilmedi: {error}",
     "Select a part to show it in Model Viewer.": "Model Görüntüleyicide göstermek için bir parça seçin.",
