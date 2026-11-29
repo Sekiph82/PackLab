@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import struct
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -163,6 +164,7 @@ class LoadedModel:
     # Dense-cloud points left out because the build's depth maps saw through them
     # (silhouette bleed; packlab_core.free_space_filter). 0 when not applicable.
     free_space_removed: int = 0
+    free_space_method: str | None = None  # the filter method when it removed points
 
     @property
     def reconstruction_revision(self) -> str:
@@ -196,7 +198,8 @@ def load_model(path: Path) -> LoadedModel:
             removed = len(points) - int(keep.sum())
             points = points[keep]
             colors = None if colors is None else colors[keep]
-    return LoadedModel(path, digest, points, colors, triangles, removed)
+    method = free_space_filter.METHOD if removed else None
+    return LoadedModel(path, digest, points, colors, triangles, removed, method)
 
 
 def _free_space_keep(path: Path, digest: str, points: np.ndarray) -> np.ndarray | None:
@@ -212,11 +215,11 @@ def _free_space_keep(path: Path, digest: str, points: np.ndarray) -> np.ndarray 
     if not maps:
         return None
     cache = path.with_name(f"scene_dense.{free_space_filter.METHOD}.{digest[:16]}.npy")
-    try:
-        cached = np.unpackbits(np.load(cache), count=len(points)).astype(bool)
-        if len(cached) == len(points):
-            return cached
-    except (OSError, ValueError):
+    try:  # any unreadable, truncated or foreign cache is a miss, never an error
+        packed = np.load(cache, allow_pickle=False)
+        if packed.dtype == np.uint8 and packed.ndim == 1 and packed.size == -(-len(points) // 8):
+            return np.unpackbits(packed, count=len(points)).astype(bool)
+    except Exception:  # noqa: BLE001 - numpy raises several types for a damaged file
         pass
     try:
         keep = free_space_filter.free_space_keep(
@@ -224,10 +227,13 @@ def _free_space_keep(path: Path, digest: str, points: np.ndarray) -> np.ndarray 
         )
     except (OSError, free_space_filter.FreeSpaceFilterError):
         return None  # unreadable depth maps: use the cloud as built
-    try:
-        np.save(cache, np.packbits(keep))
+    partial = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+    try:  # whole file or nothing: a reader never sees a half-written mask
+        with partial.open("wb") as handle:
+            np.save(handle, np.packbits(keep))
+        os.replace(partial, cache)
     except OSError:
-        pass  # read-only build folder: recompute next time
+        partial.unlink(missing_ok=True)  # read-only build folder: recompute next time
     return keep
 
 

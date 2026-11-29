@@ -12,10 +12,19 @@ through its position and measure something farther away. Each kept per-view dept
 * ``agree``   - the depth at that pixel matches the point within ``tolerance``.
 
 A point is dropped when at least ``MIN_THROUGH`` views saw through it and those are not
-clearly outnumbered by agreeing views. Pixels without depth cast no vote, so surfaces the
-reconstruction never resolved (clear PET, deep glare) are left alone. Thresholds were set
-on two real captures (PL-0483, METRIC_UNVERIFIED): 93-100 % of points more than 3 mm
-outside the wall and 78-91 % of those 1.5-3 mm outside go, for 1-2 % of wall points.
+clearly outnumbered by agreeing views. Pixels without depth cast no vote.
+
+Limits, stated plainly:
+
+* Carving only ever removes the outermost layer, so any bias is toward a slightly smaller
+  part. On the two real captures the thresholds were set on (PL-0483, METRIC_UNVERIFIED,
+  no caliper truth) 93-100 % of points more than 3 mm outside the wall and 78-91 % of
+  those 1.5-3 mm outside go, with about 0.5 % of object points thinned on the surface and
+  the 99.5th-percentile height about 0.4 mm lower (end-face points near the tolerance).
+* A surface that many depth maps look *through* to the background (clear PET resolved as
+  background, a thin fin missing from half the maps) would be carved away. The filter
+  therefore refuses to act - the cloud is returned as built - when it would remove more
+  than ``MAX_REMOVED_SHARE`` of the points or has fewer than ``MIN_VIEWS`` depth maps.
 """
 
 from __future__ import annotations
@@ -31,6 +40,8 @@ METHOD = "openmvs_dmap_free_space_vote_v1"
 TOLERANCE = 0.004  # relative depth; about 1.2 mm at a 300 mm camera distance
 MIN_THROUGH = 4
 THROUGH_PER_AGREE = 0.8
+MIN_VIEWS = 12  # fewer depth maps: too little evidence to carve
+MAX_REMOVED_SHARE = 0.03  # real captures remove 0.4-0.6 %; more means it is eating surface
 _DMAP_MAGIC = 0x5244  # "DR"
 _HAS_DEPTH = 1
 
@@ -117,13 +128,16 @@ def free_space_votes(
     """Per point: how many views saw through it, and how many agree with it."""
 
     points = np.asarray(points, dtype=np.float64)
+    finite = np.isfinite(points).all(axis=1)
+    points = np.where(finite[:, None], points, 0.0)  # non-finite rows never vote
     through = np.zeros(len(points), dtype=np.int32)
     agree = np.zeros(len(points), dtype=np.int32)
     for view in views:
         camera = (points - view.center) @ view.rotation.T
+        front = finite & (camera[:, 2] > 1e-9)
+        camera = np.where(front[:, None], camera, 1.0)
         z = camera[:, 2]
-        front = z > 1e-9
-        safe = np.where(front, z, 1.0)
+        safe = z
         k = view.intrinsics
         u = np.rint(k[0, 0] * camera[:, 0] / safe + k[0, 2]).astype(np.int64)
         v = np.rint(k[1, 1] * camera[:, 1] / safe + k[1, 2]).astype(np.int64)
@@ -134,21 +148,35 @@ def free_space_votes(
         at = view.depth[v[inside], u[inside]]
         nearest_around = _eroded(view.depth)[v[inside], u[inside]]
         depth = z[inside]
-        through[inside] += (at > 0) & (nearest_around > depth * (1 + tolerance))
-        agree[inside] += (at > 0) & (np.abs(at - depth) <= depth * tolerance)
+        known = np.isfinite(at) & (at > 0) & np.isfinite(nearest_around)
+        through[inside] += known & (nearest_around > depth * (1 + tolerance))
+        agree[inside] += known & (np.abs(at - depth) <= depth * tolerance)
     return through, agree
 
 
 def free_space_keep(points: np.ndarray, views: Iterable[DepthMap]) -> np.ndarray:
-    """Boolean mask of the points that are not floating in space the cameras saw through."""
+    """Boolean mask of the points that are not floating in space the cameras saw through.
 
+    All True (nothing removed) when there are fewer than ``MIN_VIEWS`` depth maps or the
+    vote would remove more than ``MAX_REMOVED_SHARE`` of the points.
+    """
+
+    views = list(views)
+    everything = np.ones(len(points), dtype=bool)
+    if len(views) < MIN_VIEWS or not len(points):
+        return everything
     through, agree = free_space_votes(points, views)
-    return ~((through >= MIN_THROUGH) & (through >= THROUGH_PER_AGREE * agree))
+    keep = ~((through >= MIN_THROUGH) & (through >= THROUGH_PER_AGREE * agree))
+    if (~keep).mean() > MAX_REMOVED_SHARE:
+        return everything
+    return keep
 
 
 __all__ = [
+    "MAX_REMOVED_SHARE",
     "METHOD",
     "MIN_THROUGH",
+    "MIN_VIEWS",
     "THROUGH_PER_AGREE",
     "TOLERANCE",
     "DepthMap",

@@ -72,7 +72,7 @@ def _ring(radius: float, count: int, rng: np.random.Generator) -> np.ndarray:
 
 def test_bleed_outside_the_wall_goes_and_the_wall_stays(views) -> None:
     rng = np.random.default_rng(7)
-    wall = _ring(RADIUS, 4000, rng) + rng.normal(0, 0.15, (4000, 3))
+    wall = _ring(RADIUS, 40000, rng) + rng.normal(0, 0.15, (40000, 3))
     top = np.c_[rng.uniform(-15, 15, (500, 2)), np.full(500, HEIGHT)]
     for offset in (2.0, 3.5, 6.0):
         bleed = _ring(RADIUS + offset, 600, rng)
@@ -133,3 +133,76 @@ def test_dmap_round_trip_and_bad_files(views, tmp_path) -> None:
     path.write_bytes(path.read_bytes()[:3])
     with pytest.raises(fs.FreeSpaceFilterError):
         fs.read_dmap(path)
+
+
+def _vote_views(through: int, agree: int, total: int = 16) -> tuple[np.ndarray, list[fs.DepthMap]]:
+    """One point 200 units in front of ``total`` identical cameras: ``through`` maps see
+    far past it, ``agree`` maps see it, the rest have no depth there."""
+    intrinsics = np.array([[100.0, 0, 8], [0, 100.0, 8], [0, 0, 1.0]])
+    point = np.array([[0.0, 0.0, 200.0]])
+    maps = []
+    for index in range(total):
+        value = 400.0 if index < through else 200.0 if index < through + agree else 0.0
+        maps.append(
+            fs.DepthMap(intrinsics, np.eye(3), np.zeros(3), np.full((16, 16), value, np.float32))
+        )
+    return point, maps
+
+
+@pytest.mark.parametrize(
+    ("through", "agree", "kept"),
+    [
+        (3, 0, True),  # under MIN_THROUGH: too little evidence
+        (4, 0, False),
+        (4, 5, False),  # 4 >= 0.8 * 5
+        (4, 6, True),  # outnumbered by agreeing views
+        (8, 10, False),
+        (8, 11, True),
+    ],
+)
+def test_vote_thresholds_are_pinned(through, agree, kept) -> None:
+    point, maps = _vote_views(through, agree, total=24)
+    crowd = np.repeat(point, 99, axis=0) + [0.0, 0.0, 1e6]  # far points: keep the share small
+    keep = fs.free_space_keep(np.r_[point, crowd], maps)
+    assert bool(keep[0]) is kept and keep[1:].all()
+
+
+def test_one_pixel_silhouette_misregistration_is_not_seen_through() -> None:
+    """The wall's own depth is one pixel away: the 3 x 3 minimum stops the through vote."""
+    intrinsics = np.array([[100.0, 0, 8], [0, 100.0, 8], [0, 0, 1.0]])
+    depth = np.full((16, 16), 400.0, np.float32)
+    depth[:, :8] = 200.0  # the surface ends at column 7; the point projects to column 8
+    maps = [fs.DepthMap(intrinsics, np.eye(3), np.zeros(3), depth) for _ in range(16)]
+    through, _agree = fs.free_space_votes(np.array([[0.0, 0.0, 200.0]]), maps)
+    assert through[0] == 0
+    clear = np.full((16, 16), 400.0, np.float32)
+    through, _agree = fs.free_space_votes(
+        np.array([[0.0, 0.0, 200.0]]),
+        [fs.DepthMap(intrinsics, np.eye(3), np.zeros(3), clear)] * 16,
+    )
+    assert through[0] == 16
+
+
+def test_refuses_to_carve_when_it_would_eat_the_surface_or_lacks_views(views) -> None:
+    rng = np.random.default_rng(5)
+    wall, bleed = _ring(RADIUS, 2000, rng), _ring(RADIUS + 4.0, 600, rng)
+    cloud = np.r_[wall, bleed]  # 23 % would go: more than MAX_REMOVED_SHARE
+    assert fs.free_space_keep(cloud, views).all()
+    few = np.r_[_ring(RADIUS, 20000, rng), bleed[:100]]
+    assert not fs.free_space_keep(few, views)[20000:].any()
+    assert fs.free_space_keep(few, views[: fs.MIN_VIEWS - 1]).all()
+
+
+def test_non_finite_points_and_depths_never_vote(views) -> None:
+    bad = np.array([[np.nan, 0.0, 50.0], [np.inf, 0.0, 50.0], [RADIUS + 4.0, 0.0, 60.0]])
+    with np.errstate(invalid="raise"):
+        through, agree = fs.free_space_votes(bad, views)
+    assert through[0] == through[1] == 0 and agree[0] == agree[1] == 0 and through[2] > 0
+    infinite = [
+        fs.DepthMap(v.intrinsics, v.rotation, v.center, np.full_like(v.depth, np.inf))
+        for v in views
+    ]
+    through, agree = fs.free_space_votes(
+        _ring(RADIUS + 4.0, 50, np.random.default_rng(2)), infinite
+    )
+    assert not through.any() and not agree.any()
