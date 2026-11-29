@@ -42,6 +42,7 @@ from .design_workbench import (
 from .i18n import tr
 from .jobs import JobManager
 from .model_viewer import ModelViewerView
+from .package_families import scan_master_to_design_matrix
 from .preferences import documents_folder
 from .project import LABEL_PARTS, PROJECT_PARTS
 from .viewport import (
@@ -796,7 +797,13 @@ class LabelsView(QWidget):
                         "one: place the closure again or refit {part}"
                     ).format(part=name)
                 )
-            frames[part] = np.asarray(frame["source_to_scan_master"], float).reshape(4, 4)
+            # A section-loft Design Model has its own frame (long side on X), not the
+            # Scan Master's: compose the recorded Scan Master -> Design Model step.
+            found = manager.part_design_model(part)
+            design_frame = scan_master_to_design_matrix({} if found is None else found[1])
+            frames[part] = design_frame @ np.asarray(frame["source_to_scan_master"], float).reshape(
+                4, 4
+            )
         relationship = record["graph"]["relationships"][0]["closure_on_body"]
         closure_on_body = np.asarray(relationship, float).reshape(4, 4)
         return frames["body"] @ closure_on_body @ np.linalg.inv(frames["closure"])

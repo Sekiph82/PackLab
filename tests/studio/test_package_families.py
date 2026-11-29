@@ -249,9 +249,10 @@ def test_closure_on_captured_jar_assembly_visibility_and_replacement(window, tmp
 
 def test_tube_bound_to_scan_master_and_closure_needs_a_container(window, tmp_path) -> None:
     measure = _promoted_design(window, tmp_path)
+    window.undo()  # Fit saved the Design Model; take it back: no container selected
     view = _families(window)
     _choose(view, "closure", "Screw cap sized from the container", "captured")
-    view.create_button.click()  # no Design Model saved yet
+    view.create_button.click()  # no Design Model selected
     assert view.design is None and "Measure & Design" in view.status.text()
 
     _choose(view, "tube", "50 ml tube", "captured")

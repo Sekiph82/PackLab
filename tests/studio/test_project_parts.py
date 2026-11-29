@@ -359,7 +359,6 @@ def test_combined_part_measures_promotes_and_fits_in_its_mat_frame(app, tmp_path
         assert any("DERIVED fill" in item for item in request.coverage_gaps)
         view.promote_button.click()
         assert view.scan_master is not None, view.status.text()
-        view.owner_review.setChecked(True)
         view.fit_button.click()
         assert view.design is not None, view.status.text()
         z = np.asarray(view.scan_master.mesh.vertices)[:, 2]

@@ -106,17 +106,14 @@ def test_oval_bottle_fit_confirm_edit_save_labels_reopen_export(window, tmp_path
     manager.persist_scan_master_revision(scan, expected_revision=manager.current.revision)
     view = _families(window)
     _choose(view, "oval_bottle", "Fit to the selected Scan Master", "captured")
-    assert view.confirm_shape.isVisibleTo(view) and not view.confirm_shape.isChecked()
+    assert not hasattr(view, "confirm_shape")  # nothing for the owner to tick
 
-    view.create_button.click()  # the fit runs on a worker thread (UI stays responsive)
+    view.create_button.click()  # one press; the fit runs on a worker thread
     assert view.busy.isVisibleTo(view) and view.cancel_fit_button.isVisibleTo(view)
     view.wait_for_fit(60)
-    assert view.design is None  # unconfirmed: shows the detected class, creates nothing
     jobs = [job for job in window.job_manager.jobs() if job.job_type == "oval-section-fit"]
     assert jobs and jobs[-1].state.value == "succeeded"
     assert "detected OVAL: 60.0 x 34.0 x 160.0 mm_unverified" in view.status.text()
-    view.confirm_shape.setChecked(True)
-    view.create_button.click()  # reuses the fit the owner saw: no second fit job
     design = view.design
     assert len([j for j in window.job_manager.jobs() if j.job_type == "oval-section-fit"]) == 1
     assert design is not None, view.status.text()
@@ -133,7 +130,12 @@ def test_oval_bottle_fit_confirm_edit_save_labels_reopen_export(window, tmp_path
         if item.parameter_id == "oval_section_fit_evidence"
     )
     assert evidence["classification"] == "OVAL"
-    assert evidence["owner_confirmed_classification"]["confirmed"] is True
+    assert evidence["classification_source"] == {
+        "source": "software_detected",
+        "owner_confirmed": False,
+        "actor_id": evidence["classification_source"]["actor_id"],
+    }
+    assert "owner_confirmed_classification" not in evidence
     assert evidence["orientation_deg"] == pytest.approx(90.0, abs=1.0)
     assert {name for name, _z0, _z1 in evidence["zones"]} >= {"body", "shoulder", "neck"}
     report = validate_cad_brep(design.part("body").representation)
@@ -206,23 +208,22 @@ def test_rounded_rectangle_and_round_scans(window, tmp_path) -> None:  # noqa: F
     window.new_project(tmp_path / "project", "Shapes")
     project_id = window.project_manager.current.project_id
     square = pf.fit_oval_bottle_on_scan_master(
-        _bottle_scan_master(project_id, 30.0, 20.0, 4.0), actor_id="owner", owner_confirmed=True
+        _bottle_scan_master(project_id, 30.0, 20.0, 4.0), actor_id="owner"
     )
     assert square.extra["oval_section_fit"]["classification"] == "ROUNDED_RECTANGLE"
     assert square.overall_dimensions()["width"] == pytest.approx(60.0, abs=0.1)
     assert square.overall_dimensions()["depth"] == pytest.approx(40.0, abs=0.1)
-    with pytest.raises(pf.PackageFamilyError, match="round_use_revolved_fit"):
-        pf.fit_oval_bottle_on_scan_master(
-            _bottle_scan_master(project_id, 25.0, 25.0, 2.0),
-            actor_id="owner",
-            owner_confirmed=True,
-        )
+    round_loft = pf.fit_oval_bottle_on_scan_master(
+        _bottle_scan_master(project_id, 25.0, 25.0, 2.0), actor_id="owner"
+    )
+    assert round_loft.extra["oval_section_fit"]["classification"] == "ROUND"
+    assert round_loft.overall_dimensions()["width"] == pytest.approx(50.0, abs=0.1)
     relative = _bottle_scan_master(project_id, 30.0, 17.0, 2.0, scale_state="relative")
     with pytest.raises(pf.PackageFamilyError, match="not scaled to mm"):
-        pf.fit_oval_bottle_on_scan_master(relative, actor_id="owner", owner_confirmed=True)
+        pf.fit_oval_bottle_on_scan_master(relative, actor_id="owner")
 
 
-def test_confirm_resets_on_scan_master_change_and_fit_cancels(window, tmp_path) -> None:  # noqa: F811
+def test_fit_follows_scan_master_change_and_fit_cancels(window, tmp_path) -> None:  # noqa: F811
     window.new_project(tmp_path / "project", "Oval reset")
     manager = window.project_manager
     first = _bottle_scan_master(manager.current.project_id, 30.0, 17.0, 2.0)
@@ -232,22 +233,20 @@ def test_confirm_resets_on_scan_master_change_and_fit_cancels(window, tmp_path) 
     view.create_button.click()
     view.wait_for_fit(60)
     assert "detected OVAL" in view.status.text()
-    view.confirm_shape.setChecked(True)  # the owner confirmed the first scan's shape ...
+    first_design = view.design
+    assert first_design is not None
     second = _bottle_scan_master(manager.current.project_id, 30.0, 20.0, 4.0)
     manager.persist_scan_master_revision(second, expected_revision=manager.current.revision)
-    assert not view.confirm_shape.isChecked()  # ... not this one
-    view.create_button.click()  # a new fit of the new Scan Master; nothing is created
+    view.create_button.click()  # a new fit of the new Scan Master, cancelled: nothing new
     view.cancel_fit()
     view.wait_for_fit(60)
-    assert view.design is None
+    assert view.design is None or view.design is first_design
     assert "cancelled" in view.status.text(), view.status.text()
     fits = [job for job in window.job_manager.jobs() if job.job_type == "oval-section-fit"]
     assert fits[-1].state.value == "cancelled"
     view.create_button.click()
     view.wait_for_fit(60)
     assert "detected ROUNDED_RECTANGLE" in view.status.text(), view.status.text()
-    view.confirm_shape.setChecked(True)
-    view.create_button.click()
     assert view.design is not None, view.status.text()
     assert view.design.model.fitted_to_scan_master_revision_id == second.revision_id
 
@@ -255,7 +254,7 @@ def test_confirm_resets_on_scan_master_change_and_fit_cancels(window, tmp_path) 
 def test_neck_offset_scales_with_the_body_not_the_neck(window, tmp_path) -> None:  # noqa: F811
     window.new_project(tmp_path / "project", "Neck offset")
     scan = _bottle_scan_master(window.project_manager.current.project_id, 30.0, 17.0, 2.0)
-    design = pf.fit_oval_bottle_on_scan_master(scan, actor_id="owner", owner_confirmed=True)
+    design = pf.fit_oval_bottle_on_scan_master(scan, actor_id="owner")
     values = dict(design.parameters)
     values["oval_sections"] = [
         [row[0], row[1] + (4.0 if row[6] == "neck" else 0.0), *row[2:]]
@@ -283,7 +282,7 @@ def test_curved_labels_read_left_to_right_in_preview_and_blender(
 
     window.new_project(tmp_path / "project", "Oval labels")
     scan = _bottle_scan_master(window.project_manager.current.project_id, 31.0, 17.0, 2.0)
-    design = pf.fit_oval_bottle_on_scan_master(scan, actor_id="owner", owner_confirmed=True)
+    design = pf.fit_oval_bottle_on_scan_master(scan, actor_id="owner")
     bench = DesignWorkbench()
     bench.open_document(json.dumps(design.as_dict(), default=str).encode())
     for kind, left_x in ((LabelZoneKind.FRONT, 1.0), (LabelZoneKind.BACK, -1.0)):
@@ -317,8 +316,6 @@ def test_flat_bottle_oval_neck_wider_than_body_depth_fits(window, tmp_path) -> N
     _choose(view, "oval_bottle", "Fit to the selected Scan Master", "captured")
     view.create_button.click()
     view.wait_for_fit(60)
-    view.confirm_shape.setChecked(True)
-    view.create_button.click()
     design = view.design
     assert design is not None, view.status.text()
     assert view.spins["neck_diameter"].value() > view.spins["depth"].value()
@@ -329,3 +326,61 @@ def test_flat_bottle_oval_neck_wider_than_body_depth_fits(window, tmp_path) -> N
     view.apply_button.click()
     assert "neck diameter must be smaller than the body on both axes" in view.status.text()
     assert view.design is design
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "n", "neck", "detected", "kind", "width", "depth"),
+    [
+        (30.0, 17.0, 2.0, (12.0, 12.0), "OVAL", "lofted", 60.0, 34.0),
+        (30.0, 17.0, 2.0, (20.0, 15.0), "OVAL", "lofted", 60.0, 34.0),  # owner's flat bottle
+        (30.0, 20.0, 4.0, (12.0, 12.0), "ROUNDED_RECTANGLE", "lofted", 60.0, 40.0),
+        (25.0, 25.0, 2.0, (12.0, 12.0), "ROUND", None, 50.0, 50.0),
+    ],
+)
+def test_measure_fit_is_one_press_for_any_section_shape(  # noqa: PLR0913
+    window,  # noqa: F811
+    tmp_path,
+    a,
+    b,
+    n,
+    neck,
+    detected,
+    kind,
+    width,
+    depth,
+) -> None:
+    """Measure & Design > 4. Fit Design Model: no shape choice, no confirmation tick; the
+    model is saved and Labels opens it straight away."""
+    window.new_project(tmp_path / "project", "Any shape")
+    manager = window.project_manager
+    scan = _bottle_scan_master(manager.current.project_id, a, b, n, neck=neck)
+    manager.persist_scan_master_revision(scan, expected_revision=manager.current.revision)
+    view = window.route_stack.views[Route.MEASURE_DESIGN]
+    assert not hasattr(view, "owner_review")
+    assert view.fit_button.isEnabled()
+
+    view.fit_button.click()
+    design = view.design
+    assert design is not None, view.status.text()
+    status = view.status.text()
+    assert f"detected {detected}" in status, status
+    assert "software-detected, not owner-confirmed" in status
+    if kind is not None:
+        assert f"{kind} section model" in status, status
+    assert design.model.fitted_to_scan_master_revision_id == scan.revision_id
+    assert view.diameter_mm.value() == pytest.approx(width, abs=0.6)
+    assert view.depth_mm.value() == pytest.approx(depth, abs=0.6)
+
+    record, _document = manager.selected_design_model()  # saved by the same press
+    assert record["revision_id"] == design.model.revision_id, status
+    labels = window.route_stack.views[Route.LABELS]
+    labels.use_project_model()
+    assert "Opened project Design Model" in labels.status.text(), labels.status.text()
+
+
+def test_measure_fit_without_anything_to_fit_says_what_is_missing(window, tmp_path) -> None:  # noqa: F811
+    window.new_project(tmp_path / "project", "Empty")
+    view = window.route_stack.views[Route.MEASURE_DESIGN]
+    view.fit_button.click()
+    assert view.design is None
+    assert "nothing to fit yet" in view.status.text(), view.status.text()

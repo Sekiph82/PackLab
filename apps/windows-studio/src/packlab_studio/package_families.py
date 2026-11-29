@@ -86,7 +86,6 @@ from packlab_core.mating_references import (
 from packlab_core.oval_section_fit import (
     OvalFitRefusal,
     OvalSectionFit,
-    SectionShapeClass,
     fit_oval_sections,
     section_outline,
 )
@@ -1185,19 +1184,54 @@ def oval_section_fit(
         raise PackageFamilyError(f"oval section fit refused ({error})") from error
 
 
+def section_fit_summary(fit: OvalSectionFit) -> str:
+    """Owner-readable detected class and size, e.g. ``OVAL: 62.2 x 34.4 x 172.8 mm_unverified``."""
+    return (
+        f"{fit.classification.value}: {fit.width:.1f} x {fit.depth:.1f} x {fit.height:.1f} "
+        f"mm_unverified, minor/major {fit.aspect_ratio:.2f}, exponent {fit.exponent:.2f}, "
+        f"residual {fit.relative_residual:.1%}, long side at {fit.orientation_deg:.1f} deg"
+    )
+
+
+def scan_master_to_design_matrix(document: Mapping[str, Any]) -> np.ndarray:
+    """4x4 Scan Master frame -> Design Model frame of a persisted revision document.
+
+    Identity for revolved fits (they share the Scan Master frame). The section loft levels
+    the body axis, moves it to the origin and turns the long side onto +X (as fitted;
+    later dimension edits scale about that origin and are not part of this matrix).
+    """
+    workflow = document.get("package_family_workflow") or {}
+    frame = (workflow.get("oval_section_fit") or {}).get("scan_master_to_design_frame")
+    matrix = np.eye(4)
+    if not isinstance(frame, Mapping):
+        return matrix
+    theta = math.radians(float(frame["then_rotate_z_deg"]))
+    spin = np.array(
+        [
+            [math.cos(theta), -math.sin(theta), 0.0],
+            [math.sin(theta), math.cos(theta), 0.0],
+            [0, 0, 1],
+        ]
+    )
+    level = np.asarray(frame["first_rotate_row_major"], dtype=np.float64).reshape(3, 3)
+    matrix[:3, :3] = spin @ level
+    matrix[:3, 3] = spin @ np.array([*frame["translate_xy"], frame["translate_z"]], dtype=float)
+    return matrix
+
+
 def fit_oval_bottle_on_scan_master(
     scan_master: ScanMasterRevision,
     *,
     actor_id: str,
-    owner_confirmed: bool,
     fit: OvalSectionFit | None = None,
 ) -> FamilyDesign:
-    """PL-0492: per-height oval / rounded-rectangle section fit lofted into a Design Model.
+    """PL-0492: per-height section fit (round / oval / rounded rectangle) lofted into a
+    Design Model.
 
-    The core fit classifies the body; ROUND is sent to the revolved fit and every other
-    class needs the owner's explicit confirmation before a revision is created. ``fit``
-    is a result of ``oval_section_fit`` on this same Scan Master (the one shown to the
-    owner); without it the fit runs here.
+    The core fit classifies the body from the scan; the class is recorded as
+    software-detected (never as an owner confirmation) and no owner step gates the
+    revision. ``fit`` is a result of ``oval_section_fit`` on this same Scan Master;
+    without it the fit runs here.
     """
     created = _now()
     if fit is None:
@@ -1205,21 +1239,6 @@ def fit_oval_bottle_on_scan_master(
     elif scan_master.manifest.get("scale_state") != "metric-unverified":
         raise PackageFamilyError(
             "the Scan Master is not scaled to mm (METRIC_UNVERIFIED needed); scale it first"
-        )
-    summary = (
-        f"{fit.classification.value}: {fit.width:.1f} x {fit.depth:.1f} x {fit.height:.1f} "
-        f"mm_unverified, minor/major {fit.aspect_ratio:.2f}, exponent {fit.exponent:.2f}, "
-        f"residual {fit.relative_residual:.1%}, long side at {fit.orientation_deg:.1f} deg"
-    )
-    if fit.classification is SectionShapeClass.ROUND:
-        raise PackageFamilyError(
-            f"round_use_revolved_fit: the sections are round ({summary}); use Measure & Design "
-            "> Fit Design Model (revolved) for a round bottle or jar"
-        )
-    if not owner_confirmed:
-        raise PackageFamilyError(
-            f"detected {summary}. Tick 'Owner confirms the detected section shape' and press "
-            "Create again to make the Design Model"
         )
     try:
         binding = bind_design_model_parent(
@@ -1249,7 +1268,12 @@ def fit_oval_bottle_on_scan_master(
             "scale_state",
         )
     }
-    evidence["owner_confirmed_classification"] = {"confirmed": True, "actor_id": actor_id}
+    # Honest provenance: the software classified the section; nobody confirmed it.
+    evidence["classification_source"] = {
+        "source": "software_detected",
+        "owner_confirmed": False,
+        "actor_id": actor_id,
+    }
     fitted = {
         "width": fit.width,
         "depth": fit.depth,
@@ -1270,8 +1294,8 @@ def fit_oval_bottle_on_scan_master(
             parameters=spec.parameters,
             features=spec.features,
             actor_id=actor_id,
-            reason=f"Owner-confirmed {fit.classification.value} section loft fitted to the "
-            "selected Scan Master.",
+            reason=f"Software-detected {fit.classification.value} section loft fitted to the "
+            "selected Scan Master (not owner-confirmed).",
             created_at_utc=created,
         )
     except ValueError as error:
@@ -1940,6 +1964,8 @@ __all__ = [
     "fit_jerrycan_on_scan_master",
     "fit_oval_bottle_on_scan_master",
     "oval_section_fit",
+    "scan_master_to_design_matrix",
+    "section_fit_summary",
     "load_family_document",
     "replacement_base",
 ]
