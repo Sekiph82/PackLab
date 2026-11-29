@@ -1198,8 +1198,8 @@ def test_override_lists_deep_differences_with_their_depth(shape, scan_name, dire
     depths = [d.get("depth_mm", abs(d.get("offset_mm", 0.0))) for d in details]
     assert depths == sorted(depths, reverse=True)
     summary = difference_summary(details)
-    assert summary.startswith(f"{len(details)} differences, deepest ")
-    assert f"deepest {details[0]['depth_mm']:.1f} mm" in summary
+    assert summary.startswith(f"{len(details)} differences; the largest: ")
+    assert f"lie {details[0]['depth_mm']:.1f} mm apart" in summary
     assert "mm^2" in disagreement_text(found[0]) and "azimuth" in disagreement_text(found[0])
 
 
@@ -1448,3 +1448,24 @@ def test_fringe_rule_leaves_recesses_alone(monkeypatch, shape, box):
     x0, x1, y0, y1, z0, z1 = box
     inside = np.all((local > [x0, y0, z0]) & (local < [x1, y1, z1]), axis=1)
     assert not inside.any(), local[inside]
+
+
+def test_the_difference_summary_cannot_be_read_as_a_height_difference() -> None:
+    from packlab_core.multiscan_alignment import difference_summary
+
+    details = [
+        {
+            "kind": "difference",
+            "scan": "upright",
+            "direction": "recessed",
+            "depth_mm": 18.3,
+            "area_mm2": 565.0,
+            "z_mm": [144.0, 161.0],
+        },
+        {"kind": "scale", "ratio": 1.012, "limit": 0.01},
+    ]
+    text = difference_summary(details)
+    assert text.startswith("2 differences; ")
+    assert "18.3 mm apart" in text and "not a height difference" in text
+    assert "144-161 mm above the base" in text
+    assert difference_summary(details[1:]) == "1 differences"
