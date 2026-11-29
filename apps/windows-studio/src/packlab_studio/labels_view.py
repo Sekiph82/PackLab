@@ -285,6 +285,9 @@ class LabelsView(QWidget):
         self.assembled_viewer.reload_button.hide()
         self.assembled_viewer.setMinimumSize(QSize(320, 320))
         self._preview_model: str | None = None  # revision the preview camera was fitted to
+        # Label preview points are costly on lofted models: keep them per label entry.
+        self._preview_points: list[tuple[Any, Any, str, np.ndarray, np.ndarray]] = []
+        self._project_seen: str | None = None  # project the open document belongs to
         right = QVBoxLayout()
         right.addWidget(render_box)
         right.addWidget(self.assembled_viewer, 1)
@@ -321,7 +324,26 @@ class LabelsView(QWidget):
             self.status.setText(action())
         except Exception as error:  # every core refusal is shown, never swallowed
             self.status.setText(f"Not done: {_text_error(error)}")
-        self._show_model_preview()
+        try:
+            self._show_model_preview()
+        except Exception as error:  # the action itself succeeded; say why the preview is off
+            self.assembled_viewer.status.setText(f"Preview unavailable: {_text_error(error)}")
+
+    def _clear_preview(self) -> None:
+        self.assembled_viewer.service = ViewportService(self.assembled_viewer.service.adapter)
+        self.assembled_viewer.redraw()
+        self._preview_model = None
+        self._preview_points = []
+
+    def _label_points(self, session: Any, entry: Any) -> tuple[np.ndarray, np.ndarray]:
+        revision = session.model.revision_id
+        for cached, artwork, cached_revision, points, colors in self._preview_points:
+            if cached is entry and artwork is entry.artwork and cached_revision == revision:
+                return points, colors
+        points, colors = label_preview_points(session, entry)
+        self._preview_points = [item for item in self._preview_points if item[0] is not entry]
+        self._preview_points.append((entry, entry.artwork, revision, points, colors))
+        return points, colors
 
     def _show_model_preview(self) -> None:
         """Live 3D preview of the open Design Model with its label zones and artwork.
@@ -331,7 +353,11 @@ class LabelsView(QWidget):
         """
         session = self.workbench.session
         if session is None:
+            if not self.assembled_geometry:  # nothing open and no placed composite shown
+                self._clear_preview()
             return
+        live = {id(entry) for entry in self.workbench.labels}
+        self._preview_points = [item for item in self._preview_points if id(item[0]) in live]
         service = ViewportService(self.assembled_viewer.service.adapter)
         mesh = session.label_preview.mesh
         service.add_geometry(
@@ -341,7 +367,7 @@ class LabelsView(QWidget):
         )
         count = 0
         for index, entry in enumerate(self.workbench.labels):
-            points, colors = label_preview_points(session, entry)
+            points, colors = self._label_points(session, entry)
             if not len(points):
                 continue
             service.add_geometry(
@@ -433,12 +459,35 @@ class LabelsView(QWidget):
                 )
                 return
         part = key.removeprefix("design-model:")[:16] if isinstance(source, bytes) else ""
-        self._run(
-            lambda: (
-                "Opened project Design Model "
-                f"{self.workbench.open_document(source, part_name=part).part_name}."
+        self.stale_document = None
+
+        def action() -> str:
+            opened = self.workbench.open_document(source, part_name=part).part_name
+            text = f"Opened project Design Model {opened}."
+            session = self.workbench.session
+            labels = (
+                self.project_manager.part_labels("assembled") if self._manager_ready() else None
             )
-        )
+            if session is None or labels is None or not labels.get("labels"):
+                return text
+            if labels.get("design_model_revision_id") != session.model.revision_id:
+                self.stale_document = labels  # Re-apply labels places them on the new model
+                self.refresh()
+                return (
+                    text
+                    + " "
+                    + tr(
+                        "Its saved labels are STALE (placed on Design Model {old}): Re-apply "
+                        "labels places them on this model."
+                    ).format(old=str(labels.get("design_model_revision_id"))[:32])
+                )
+            problems = self.workbench.restore_labels(
+                labels, self.project_manager.read_label_artwork
+            )
+            text += " " + tr("{count} label(s) restored.").format(count=len(self.workbench.labels))
+            return text + ("" if not problems else " " + "; ".join(problems))
+
+        self._run(action)
 
     def suggest_zone(self) -> None:
         def action() -> str:
@@ -585,8 +634,19 @@ class LabelsView(QWidget):
             self.part_selector.blockSignals(False)
         if part == self.part:
             return self.project_changed()
+        # No part and Assembled-without-separate-parts both work on the project's own
+        # Design Model: moving between them keeps the open document (no costly reopen).
+        own_model = {None, "assembled"}
+        session = self.workbench.session
+        keep = (
+            part in own_model
+            and self.part in own_model
+            and session is not None
+            and self._loaded_project_key == session.model.revision_id
+        )
         self.part = part
-        self._loaded_project_key = None
+        if not keep:
+            self._loaded_project_key = None
         self.stale_document = None
         self._set_kinds(part)
         self.mockup_preview.setVisible(part != "assembled")
@@ -594,6 +654,17 @@ class LabelsView(QWidget):
 
     def project_changed(self) -> None:
         """Project revision changed (save, undo, label edit): reload only what changed."""
+        current = getattr(self.project_manager, "current", None)
+        project_id = None if current is None else current.project_id
+        if project_id != self._project_seen:
+            # Another project (or none): nothing opened from the previous one stays on screen.
+            self._project_seen = project_id
+            if self.workbench.session is not None and self._loaded_project_key is not None:
+                self.workbench.close_document()
+            self._loaded_project_key = None
+            self.stale_document = None
+            self.assembled_geometry = []
+            self._clear_preview()
         if self.part is None:
             self.use_project_model(automatic=True)
         elif self.part == "assembled":
@@ -623,6 +694,8 @@ class LabelsView(QWidget):
                 self.workbench.close_document()
             else:
                 self.refresh()
+            self.assembled_geometry = []
+            self._clear_preview()
             self.status.setText(
                 tr(
                     "No Design Model for {part} yet: select {part} in Scene, then Measure & "
@@ -669,9 +742,25 @@ class LabelsView(QWidget):
     def _save_part_labels(self) -> str:
         """Persist the part's label document (status suffix; empty when not in part mode)."""
         part, manager = self.part, self.project_manager
-        if part not in LABEL_PARTS or not self._manager_ready():
+        if not self._manager_ready():
             return ""
         session = self.workbench.session
+        if part not in LABEL_PARTS:
+            # The project's own Design Model (no part, or Assembled without separate parts).
+            if session is None:
+                return ""
+            if self._loaded_project_key != session.model.revision_id:
+                return " " + tr(
+                    "Not saved in the project: the open Design Model is not the project's "
+                    "current Design Model."
+                )
+            document = self.workbench.label_document("assembled", manager.store_label_artwork)
+            self.stale_document = None
+            manager.record_part_labels("assembled", document)
+            self.refresh()
+            return " " + tr("Saved in the project (labels, Design Model {revision}).").format(
+                revision=document["design_model_revision_id"][:32]
+            )
         if session is None or self._loaded_project_key != f"{part}:{session.model.revision_id}":
             # e.g. a file opened with Open Design Model while a part is selected
             return " " + tr(
@@ -735,6 +824,11 @@ class LabelsView(QWidget):
         )
         if not self._manager_ready():
             self.status.setText(tr("Open a project with Body and Closure parts first."))
+            if self.workbench.session is not None:
+                self.workbench.close_document()
+            self._loaded_project_key = None
+            self.assembled_geometry = []
+            self._clear_preview()
             return
         status, record, _placed = self.placement_provider()
         if status != "placed" or record is None:

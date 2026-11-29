@@ -44,6 +44,9 @@ _SELECTION_EVENTS = {
 }
 PROJECT_PARTS = ("closure", "body", "assembled")
 LABEL_PARTS = ("closure", "body")  # parts with their own Design Model + labels (PL-0487)
+# Label documents: one per part, plus "assembled" for the labels placed on the project's own
+# Design Model when the package was scanned as one assembled part.
+LABEL_DOCUMENT_PARTS = (*LABEL_PARTS, "assembled")
 _LABEL_ARTWORK = re.compile(r"derived/labels/[0-9a-f]{64}\.(png|svg)")
 _PACKAGE_DIGEST = re.compile(r"[0-9a-f]{64}")
 _BUILD_REVISION = re.compile(r"r-[0-9a-f]{32}")
@@ -785,8 +788,8 @@ class ProjectManager:
     # ------------------------------------------------------------ part labels (PL-0487)
 
     def part_labels(self, part: str) -> dict[str, Any] | None:
-        """Latest label document of closure/body (zones + artwork refs), or None."""
-        if self.layout is None or part not in LABEL_PARTS:
+        """Latest label document of closure/body/assembled (zones + artwork refs), or None."""
+        if self.layout is None or part not in LABEL_DOCUMENT_PARTS:
             return None
         _, state = self._read_authority(self.layout)
         value = state.get("part_labels")
@@ -799,7 +802,7 @@ class ProjectManager:
             raise ProjectError("no project is open")
         labels = document.get("labels")
         if (
-            part not in LABEL_PARTS
+            part not in LABEL_DOCUMENT_PARTS
             or document.get("part") != part
             or not isinstance(document.get("design_model_revision_id"), str)
             or not isinstance(labels, list)
