@@ -549,7 +549,7 @@ TURKISH: dict[str, str] = {
     "Combine anyway": "Yine de birleştir",
     "I have checked the physical part; these differences are scan errors": "Fiziksel parçayı kontrol ettim; bu farklar tarama hatalarıdır",
     "combined - owner-confirmed, UNVERIFIED ({n} differences)": "birleştirildi - sahip onaylı, UNVERIFIED (doğrulanmadı) ({n} fark)",
-    "OWNER_CONFIRMED_UNVERIFIED ({n} differences): combined on the owner's confirmation ({time}); the scans disagree:": "OWNER_CONFIRMED_UNVERIFIED ({n} fark): sahibin onayıyla birleştirildi ({time}); taramalar uyuşmuyor:",
+    "OWNER_CONFIRMED_UNVERIFIED ({n} differences): combined because the owner gave both scans to this part ({time}); not verified, the scans disagree:": "OWNER_CONFIRMED_UNVERIFIED ({n} fark): sahip iki taramayı da bu parçaya verdiği için birleştirildi ({time}); doğrulanmadı, taramalar uyuşmuyor:",
     "Combine anyway is not offered: {reason}.": "Yine de birleştir sunulmuyor: {reason}.",
     "OWNER_CONFIRMED_UNVERIFIED Body: the interior sits on an unverified Body.": "OWNER_CONFIRMED_UNVERIFIED Gövde: iç yüzey doğrulanmamış bir Gövde üzerinde.",
     "Combine anyway - I confirm both scans are the same part": "Yine de birleştir - iki taramanın aynı parça olduğunu onaylıyorum",

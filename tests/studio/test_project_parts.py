@@ -136,9 +136,9 @@ def test_combine_part_runs_off_ui_thread_persists_and_reopens(app, project, tmp_
 
     threads = []
 
-    def aligner(*scans):
+    def aligner(*scans, **options):
         threads.append(threading.current_thread())
-        return align_part_pair(*scans)
+        return align_part_pair(*scans, **options)
 
     panel = _panel(project, entries, aligner=aligner)
     assert panel.states["body"].status == "ready"
@@ -182,7 +182,7 @@ def test_refused_alignment_is_stored_and_shown(app, project) -> None:
         _entry(_build(root, "lid-flip", _jar(rng, True)), "closure_flipped"),
     ]
 
-    def refuse(*_scans):
+    def refuse(*_scans, **_options):
         raise MultiScanAlignmentError("height profile mismatch 4.0 mm > 1.0 mm")
 
     panel = _panel(project, entries, aligner=refuse)
@@ -210,7 +210,7 @@ def test_cancel_discards_the_result(app, project) -> None:
     ]
     entered, release = threading.Event(), threading.Event()
 
-    def slow(*_scans):
+    def slow(*_scans, **_options):
         entered.set()
         release.wait(10)
         raise AssertionError("result must be discarded")  # never reaches the project
@@ -472,7 +472,7 @@ def test_late_cancel_discards_result_and_files(app, project) -> None:
     merged = _jar(rng, False)
     merged = merged[merged[:, 2] > 0.5]
 
-    def quick(*_scans):
+    def quick(*_scans, **_options):
         return SimpleNamespace(
             points=merged, colors=None, reference_id="r", surface_coverage={}, alignments=()
         )
@@ -587,7 +587,7 @@ def test_combine_records_scan_heights_and_shows_them_per_build(app, project) -> 
         _entry(_build(root, "body-flip", _jar(rng, True)), "body_flipped"),
     ]
 
-    def refuse(*scans):
+    def refuse(*scans, **_options):
         error = MultiScanAlignmentError("height mismatch 72.0 vs 80.0 mm")
         error.heights_mm = {scans[0].scan_id: 80.0, scans[1].scan_id: 72.0}
         raise error
@@ -634,22 +634,29 @@ def test_owner_can_combine_anyway_only_when_offered_and_it_stays_unverified(app,
     assert "Combine anyway is not offered" not in panel.details.text()  # no reason recorded
     assert panel.combine_anyway("body") is None and not asked  # not offered: no override
 
-    # The real core decides offers (tests/core): a one-scan mid-body lug is offered with the lug
-    # listed as a measured difference ...
+    # The real core decides (tests/core): a pair with a one-scan mid-body lug is merged on the
+    # scan roles, never called verified, with the lug stored as a measured difference - and
+    # nobody is asked anything.
     panel.aligner = align_part_pair
     panel.combine("body")
     _pump(app, lambda: len(outcomes) == 2, timeout=180)
     record = project.part_merges()["body"]
-    assert outcomes[-1] == "refused" and record.get("override") and "override_tier" not in record
+    assert outcomes[-1] == "combined" and not asked, record.get("reason")
+    assert owner_confirmed(record) and record["confirmation_kind"] == "scan_roles"
+    assert "no physical check recorded" in record["confirmation"]
     assert any(
-        item["kind"] == "difference" and item["direction"] == "proud" for item in record["override"]
+        item["kind"] == "difference" and item["direction"] == "proud"
+        for item in record["disagreements"]
     )
-    assert panel.anyway_button.isVisibleTo(panel) and "proud of" in panel.details.text()
+    assert not panel.anyway_button.isVisibleTo(panel) and "proud of" in panel.details.text()
+    assert "gave both scans to this part" in panel.details.text()
 
-    # ... and a stand-in for the core's offer (fast) drives the confirm and persistence path.
+    # A stand-in for the core (fast) drives the persistence path the same way.
     disagreement = {"kind": "patch", "area_mm2": 120.0, "z_mm": [70.0, 78.0]}
+    calls: list[bool] = []
 
     def offering(*scans, owner_confirmed=False):
+        calls.append(owner_confirmed)
         if not owner_confirmed:
             error = MultiScanAlignmentError("a 120 mm^2 patch of side wall has no counterpart")
             error.override_disagreements = (disagreement,)
@@ -673,14 +680,7 @@ def test_owner_can_combine_anyway_only_when_offered_and_it_stays_unverified(app,
     panel.aligner = offering
     panel.combine("body")
     _pump(app, lambda: len(outcomes) == 3, timeout=180)
-    record = project.part_merges()["body"]
-    assert outcomes[-1] == "refused" and record["override"], record
-    assert panel.anyway_button.isVisibleTo(panel)
-    assert "The two scans disagree" in panel.details.text()
-
-    panel.combine_anyway("body")
-    _pump(app, lambda: len(outcomes) == 4, timeout=180)
-    assert outcomes[-1] == "combined" and asked and "patch" in asked[0]
+    assert outcomes[-1] == "combined" and calls == [True] and not asked
     record = project.part_merges()["body"]
     assert owner_confirmed(record) and record["disagreements"] and record["owner_confirmed_at"]
     assert record["metric_status"] == "METRIC_UNVERIFIED"

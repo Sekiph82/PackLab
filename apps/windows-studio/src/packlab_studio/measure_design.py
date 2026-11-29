@@ -941,8 +941,8 @@ def part_combine_scale(model: LoadedModel, record: dict[str, Any]) -> ScaleResul
         provenance,
         (
             f"owner-confirmed, UNVERIFIED ({len(record.get('disagreements') or [])} "
-            "differences; OWNER_CONFIRMED_UNVERIFIED: the scans disagree, the owner confirmed "
-            "the same part): "
+            "differences; OWNER_CONFIRMED_UNVERIFIED: the scans disagree, the owner gave both "
+            "to this part): "
             if forced
             else ""
         )
@@ -1328,7 +1328,7 @@ def promotion_request(
                         "OWNER_CONFIRMED_UNVERIFIED "
                         f"({len(part_record.get('disagreements') or [])} differences): the "
                         "combine gates "
-                        "refused these scans; the owner confirmed they show the same part. "
+                        "refused these scans; the owner gave both scans to this part. "
                         "Not verified.",
                     )
                     if part_record.get("verification") == "OWNER_CONFIRMED_UNVERIFIED"

@@ -827,8 +827,8 @@ class ScenePanel(QWidget):
         if record and state.status == "combined" and owner_confirmed(record):
             lines.append(
                 tr(
-                    "OWNER_CONFIRMED_UNVERIFIED ({n} differences): combined on the owner's "
-                    "confirmation ({time}); the scans disagree:"
+                    "OWNER_CONFIRMED_UNVERIFIED ({n} differences): combined because the owner "
+                    "gave both scans to this part ({time}); not verified, the scans disagree:"
                 ).format(
                     n=difference_count(record),
                     time=record.get("owner_confirmed_at", ""),
@@ -1201,11 +1201,14 @@ class ScenePanel(QWidget):
                 "artifact_path": None,
             }
             try:
-                if confirm:
-                    confirmed_at = datetime.now(UTC).isoformat()
-                    result = aligner(inputs[0], inputs[1], owner_confirmed=True)
-                else:
-                    result = aligner(inputs[0], inputs[1])
+                # Owner decision (2026-11-30): giving two scans the roles of one part is the
+                # owner's statement that they show the same part, so a pair the gates refuse
+                # but whose differences are bounded (the core's override offer) is merged
+                # without a dialog. It is never called verified: OWNER_CONFIRMED_UNVERIFIED,
+                # with every measured difference stored and shown. A pair with no offer
+                # (plainly another part, or no usable pose) is still refused.
+                confirmed_at = datetime.now(UTC).isoformat()
+                result = aligner(inputs[0], inputs[1], owner_confirmed=True)
             except MultiScanAlignmentError as error:
                 record.update(status="refused", reason=str(error))
                 offer = getattr(error, "override_disagreements", None)
@@ -1272,7 +1275,13 @@ class ScenePanel(QWidget):
                 if verification == OWNER_CONFIRMED:
                     record.update(
                         owner_confirmed_at=confirmed_at,
-                        confirmation="owner confirmed both scans are the same part",
+                        confirmation=(
+                            "owner ticked that the physical part was checked"
+                            if confirm
+                            else "owner gave both scans to this part (scan roles); merged "
+                            "without a separate confirmation, no physical check recorded"
+                        ),
+                        confirmation_kind="dialog" if confirm else "scan_roles",
                         disagreements=[
                             {key: _jsonable(value) for key, value in item.items()}
                             for item in result.disagreements

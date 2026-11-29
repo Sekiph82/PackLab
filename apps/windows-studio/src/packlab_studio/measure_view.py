@@ -604,8 +604,8 @@ class MeasureDesignView(QWidget):
                 badge = (
                     "\nowner-confirmed, UNVERIFIED "
                     f"({len(record.get('disagreements') or [])} differences): "
-                    "OWNER_CONFIRMED_UNVERIFIED, this part was combined on the owner's "
-                    "confirmation although its scans disagree; a Scan Master or Design Model "
+                    "OWNER_CONFIRMED_UNVERIFIED, this part was combined because the owner gave "
+                    "both scans to it, although its scans disagree; a Scan Master or Design Model "
                     "built from it stays unverified."
                     if record.get("verification") == "OWNER_CONFIRMED_UNVERIFIED"
                     else ""
