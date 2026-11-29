@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
+import math
 import os
 import tempfile
 import threading
@@ -390,6 +392,9 @@ def depth_ranges(bands: list[dict[str, Any]], key: str) -> str:
 # ---------------------------------------------------------------- combine job
 
 
+MARKER_SCALE_CACHE = "marker_scale_cache_v1"
+
+
 def marker_scale(model: Any) -> tuple[float, str, float]:
     """mm per reconstruction unit from the A4 mat markers of the scan's own build."""
     from . import measure_design as md
@@ -397,11 +402,54 @@ def marker_scale(model: Any) -> tuple[float, str, float]:
     workspace = md.find_colmap_workspace(model.path)
     if workspace is None:
         raise ValueError(f"{model.path.name}: no camera workspace for mat-marker scale")
+    camera_digest = md._sha256_file(workspace[1] / "images.bin")
+    # Finding the mat markers in every photo takes a minute or more per scan and gives
+    # the same answer each time: keep it beside the build, keyed by everything it is
+    # computed from (the cloud as loaded, the cameras, the methods).
+    key = hashlib.sha256(
+        "\0".join(
+            (
+                MARKER_SCALE_CACHE,
+                model.sha256,
+                camera_digest,
+                str(len(model.points)),
+                str(model.free_space_method),
+                md.ISOLATION_METHOD,
+                md.MAT_REFERENCE_ID,
+            )
+        ).encode()
+    ).hexdigest()[:16]
+    cache = model.path.with_name(f"{model.path.stem}.marker_scale.{key}.json")
+    try:
+        stored = json.loads(cache.read_text(encoding="utf-8"))
+        scale, source, uncertainty = stored["mm_per_unit"], stored["source"], stored["uncertainty"]
+        if (
+            type(scale) is float
+            and type(uncertainty) is float
+            and isinstance(source, str)
+            and math.isfinite(scale)
+            and math.isfinite(uncertainty)
+            and scale > 0
+        ):
+            return scale, source, uncertainty
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # no cache, or one that cannot be trusted: compute
     cameras = md.read_colmap_cameras(workspace[1])
     isolation = md.isolate_object(model, cameras)
-    revision = "camera-" + md._sha256_file(workspace[1] / "images.bin")[:40]
+    revision = "camera-" + camera_digest[:40]
     result = md.estimate_marker_scale(model, isolation, cameras, workspace[0], revision)
-    return result.mm_per_unit, result.source, result.uncertainty
+    values = (float(result.mm_per_unit), str(result.source), float(result.uncertainty))
+    partial = cache.with_name(f"{cache.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:  # whole file or nothing; a read-only build folder just recomputes next time
+        partial.write_text(
+            json.dumps(dict(zip(("mm_per_unit", "source", "uncertainty"), values, strict=True))),
+            encoding="utf-8",
+        )
+        os.replace(partial, cache)
+    except OSError:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+    return values
 
 
 def _jsonable(value: Any) -> Any:
