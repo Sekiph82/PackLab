@@ -722,12 +722,22 @@ def _oval_spec(p: Mapping[str, Any]) -> _Spec:
     _positive(p, tuple(name for name, _ in PARAMETERS["oval_bottle"]))
     fitted, rows = p["oval_fitted"], p["oval_sections"]
     neck = [float(row[0]) for row in rows if row[6] == "neck"]
-    _require(
-        not neck or p["neck_diameter"] < min(p["width"], p["depth"]),
-        "neck diameter must be smaller than the body width and depth",
-    )
     sx, sy = p["width"] / fitted["width"], p["depth"] / fitted["depth"]
     sz, sn = p["height"] / fitted["height"], p["neck_diameter"] / fitted["neck_diameter"]
+    if neck:
+        # Per axis: a flat bottle's oval neck/closure may be wider than the body's depth
+        # (along the long side) and still sit inside the body footprint.
+        body = [row for row in rows if row[6] != "neck"] or rows
+        neck_a = max(float(row[3]) for row in rows if row[6] == "neck") * sn
+        neck_b = max(float(row[4]) for row in rows if row[6] == "neck") * sn
+        body_a = max(float(row[3]) for row in body) * sx
+        body_b = max(float(row[4]) for row in body) * sy
+        _require(
+            neck_a < body_a and neck_b < body_b,
+            "neck diameter must be smaller than the body on both axes "
+            f"(neck {2 * neck_a:.1f} x {2 * neck_b:.1f} mm vs body "
+            f"{2 * body_a:.1f} x {2 * body_b:.1f} mm)",
+        )
     shoulder = [float(row[0]) for row in rows if row[6] == "shoulder"]
     low = shoulder[0] if shoulder else 0.0
     high = neck[0] if neck else float(rows[-1][0])

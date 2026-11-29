@@ -33,7 +33,12 @@ from packlab_studio.navigation import Route  # noqa: E402
 
 
 def _bottle_scan_master(
-    project_id: str, a: float, b: float, n: float, scale_state: str = "metric-unverified"
+    project_id: str,
+    a: float,
+    b: float,
+    n: float,
+    scale_state: str = "metric-unverified",
+    neck: tuple[float, float] = (12.0, 12.0),
 ) -> ScanMasterRevision:
     """Superellipse body (half-axes a along y, b along x: long side on the mat's Y) to
     112 mm, shoulder to 136 mm, round 24 mm neck to 160 mm; rings every 2 mm."""
@@ -46,9 +51,9 @@ def _bottle_scan_master(
             aa, bb, nn = a, b, n
         elif f < 0.85:
             t = (f - 0.7) / 0.15
-            aa, bb, nn = a + (12 - a) * t, b + (12 - b) * t, n + (2 - n) * t
+            aa, bb, nn = a + (neck[0] - a) * t, b + (neck[1] - b) * t, n + (2 - n) * t
         else:
-            aa = bb = 12.0
+            aa, bb = neck
             nn = 2.0
         for i in range(count):
             t = math.tau * i / count
@@ -66,7 +71,8 @@ def _bottle_scan_master(
             p, q = level * count + i, level * count + (i + 1) % count
             faces.extend(((p, q, q + count), (p, q + count, p + count)))
     mesh = TriangleMeshData(tuple(vertices), tuple(faces))
-    revision_id = f"scan-master:{hashlib.sha256(f'oval-{a}-{b}-{n}'.encode()).hexdigest()}"
+    key = f"oval-{a}-{b}-{n}" + ("" if neck == (12.0, 12.0) else f"-neck-{neck[0]}-{neck[1]}")
+    revision_id = f"scan-master:{hashlib.sha256(key.encode()).hexdigest()}"
     return ScanMasterRevision(
         revision_id,
         project_id,
@@ -298,3 +304,28 @@ def test_curved_labels_read_left_to_right_in_preview_and_blender(
     assert [item["mapping_mode"] for item in overlays] == ["PRISM_PERIMETER_WRAP"] * 2
     for overlay in overlays:
         assert package.artwork_viewer_orientation(overlay) == (True, True)
+
+
+def test_flat_bottle_oval_neck_wider_than_body_depth_fits(window, tmp_path) -> None:  # noqa: F811
+    """Owner's flat bottle: the oval neck/closure (40 x 30 mm, mean 35) is wider than the
+    body's 34 mm depth along the long side, yet sits inside the body on both axes."""
+    window.new_project(tmp_path / "project", "Flat bottle")
+    manager = window.project_manager
+    scan = _bottle_scan_master(manager.current.project_id, 30.0, 17.0, 2.0, neck=(20.0, 15.0))
+    manager.persist_scan_master_revision(scan, expected_revision=manager.current.revision)
+    view = _families(window)
+    _choose(view, "oval_bottle", "Fit to the selected Scan Master", "captured")
+    view.create_button.click()
+    view.wait_for_fit(60)
+    view.confirm_shape.setChecked(True)
+    view.create_button.click()
+    design = view.design
+    assert design is not None, view.status.text()
+    assert view.spins["neck_diameter"].value() > view.spins["depth"].value()
+    report = validate_cad_brep(design.part("body").representation)
+    assert report.valid_closed_solid and report.solid_count == 1, report.failure_diagnostics
+
+    view.spins["neck_diameter"].setValue(60.0)  # now sticks out of the 34 mm depth
+    view.apply_button.click()
+    assert "neck diameter must be smaller than the body on both axes" in view.status.text()
+    assert view.design is design
