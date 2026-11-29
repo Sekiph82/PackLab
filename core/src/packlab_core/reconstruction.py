@@ -451,8 +451,8 @@ class ReconstructionOutputManifest:
     limitations: tuple[str, ...] = ()
     stage_results: tuple[ReconstructionStageResult, ...] = ()
     authority_class: str = "RECONSTRUCTION_OBSERVATION"
-    # GATE_PASSED, or OWNER_CONFIRMED_UNVERIFIED for a part combined on the owner's confirmation
-    # although its scans disagree (PL-0483); never evidence of agreement.
+    # GATE_PASSED, or OWNER_CONFIRMED_UNVERIFIED for a part combined because the owner gave
+    # both scans to it although they disagree (PL-0483); never evidence of agreement.
     verification: str = "GATE_PASSED"
 
     def __post_init__(self) -> None:

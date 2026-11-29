@@ -236,6 +236,14 @@ def owner_confirmed(record: dict[str, Any] | None) -> bool:
     return bool(record) and record.get("verification") == OWNER_CONFIRMED  # type: ignore[union-attr]
 
 
+def _confirmation_kind(record: dict[str, Any] | None) -> dict[str, str]:
+    """How an unverified merge came about ("scan_roles": no dialog; "dialog": the owner
+    ticked the physical check), for records that copy its status. Empty for records made
+    before the kind was stored."""
+    kind = (record or {}).get("confirmation_kind")
+    return {"confirmation_kind": kind} if isinstance(kind, str) else {}
+
+
 def difference_count(record: dict[str, Any] | None) -> int:
     """Number of measured differences the owner overrode (0 for a gate-passed combine)."""
     return len((record or {}).get("disagreements") or [])
@@ -717,7 +725,7 @@ class ScenePanel(QWidget):
                 )
                 text = tr(STATUS_TEXT[status])
                 if status == "combined" and state is not None and owner_confirmed(state.record):
-                    text = tr("combined - owner-confirmed, UNVERIFIED ({n} differences)").format(
+                    text = tr("combined on the scan roles, UNVERIFIED ({n} differences)").format(
                         n=difference_count(state.record)
                     )
                 if state is not None and state.reason and status in ("single", "refused"):
@@ -1488,6 +1496,7 @@ class ScenePanel(QWidget):
                 source.update(
                     verification=OWNER_CONFIRMED, difference_count=difference_count(state.record)
                 )
+                source.update(_confirmation_kind(state.record))
             return PartInput(f"{part}-{model.sha256[:12]}", model.points, model.colors)
         if upright_only and (state.upright is None or state.cloud != state.upright.model):
             raise PartPlacementError(
@@ -1568,6 +1577,7 @@ class ScenePanel(QWidget):
                     {
                         "verification": OWNER_CONFIRMED,
                         "difference_count": difference_count(body.record),
+                        **_confirmation_kind(body.record),
                     }
                     if owner_confirmed(body.record)
                     else {}

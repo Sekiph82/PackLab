@@ -940,7 +940,7 @@ def part_combine_scale(model: LoadedModel, record: dict[str, Any]) -> ScaleResul
         "part_combine",
         provenance,
         (
-            f"owner-confirmed, UNVERIFIED ({len(record.get('disagreements') or [])} "
+            f"combined on the scan roles, UNVERIFIED ({len(record.get('disagreements') or [])} "
             "differences; OWNER_CONFIRMED_UNVERIFIED: the scans disagree, the owner gave both "
             "to this part): "
             if forced
@@ -1305,6 +1305,12 @@ def promotion_request(
                     "sources": [s.get("model_sha256") for s in part_record.get("sources", [])],
                     "verification": part_record.get("verification", "GATE_PASSED"),
                     "difference_count": len(part_record.get("disagreements") or []),
+                    # only when the record has it: older records keep their digest
+                    **(
+                        {"confirmation_kind": part_record["confirmation_kind"]}
+                        if isinstance(part_record.get("confirmation_kind"), str)
+                        else {}
+                    ),
                 }
             ),
             source_input_digest=model.sha256,
