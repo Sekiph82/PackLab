@@ -11,7 +11,8 @@ such as a closure recess are seen by one scan only and are never compared), afte
 strays (glare fans, tip spikes, curtains: ``_dense``) are dropped. A connected wall patch
 without counterpart (``_miss_patch``, true area) is refused however small its slice share; the
 merge leaves out points outside the other scan's footprint (PL-0483, see
-coordination/sessions/M18-C001/PL-0483_REAL_PAIR_ROOT_CAUSE_V01.md).
+coordination/sessions/M18-C001/PL-0483_REAL_PAIR_ROOT_CAUSE_V01.md) and, after all gates,
+sparse silhouette fringe standing proud of the merged surface (``_without_fringe``, counted).
 
 Registration to the reference (first) scan: 180 degree flip about a horizontal axis from the
 PL-0482 role (both poses when unknown), height fixed by mat contact (flipped: mat side ->
@@ -147,6 +148,7 @@ class MultiScanAlignment:
     metric_status: str = METRIC_STATUS
     verification: str = GATE_PASSED  # or OWNER_CONFIRMED_UNVERIFIED (see align_part_pair)
     disagreements: tuple[dict[str, Any], ...] = ()  # measured, for an owner-confirmed merge
+    fringe_removed: int = 0  # silhouette-fringe points left out of ``points`` (_without_fringe)
 
 
 @dataclass(frozen=True)
@@ -1532,6 +1534,75 @@ def _surface_coverage(points: np.ndarray, reference: _Part) -> dict[str, float]:
     return result
 
 
+def _without_fringe(
+    result: MultiScanAlignment, reference: _Part, limits: AlignmentThresholds
+) -> MultiScanAlignment:
+    """``result`` without silhouette fringe (merged output only; gates and listings never see
+    this). Fringe = a point that is sparse in the merged cloud (``_dense``, the shell's stray
+    rule) and stands more than max(``OVERRIDE_MAX_DEVIATION_MM``, 3 robust sigma of the wall)
+    proud of the dense steep-normal wall (``_azimuth_offset``: median radius of the wall points
+    around it) at its spot, above it, below it and on average to either side. OpenMVS mixed
+    pixels project the mat or glare just outside the silhouette: on the owner's real Assembled
+    pair 117 such points (half white; 4.5 % overall) set the bounding box. Lugs, ribs and
+    handles are dense surfaces, and points by a shoulder, foot, cap or recess rim have wall at
+    their radius above or below: they stay. Nothing inside the wall (recesses, inner layers) is
+    removed. The count is recorded in the last alignment's limitations and ``fringe_removed``.
+
+    ponytail: a real feature MVS sampled under ``SPARSE_SHARE`` of the wall density (a thin
+    handle seen by few cameras, the corner of a floating sheet) reads as fringe, and bleed
+    within the support ball (~3 mm) of the wall reads as surface and stays; too sparse a cloud
+    to tell disables the rule."""
+
+    points = result.points
+    step = max(limits.spacing_mm, limits.voxel_mm)
+    dense = _dense(points, step, limits.voxel_mm)
+    steep = np.abs(_normals(points)[:, 2]) <= 0.7  # the wall reference: no caps or ledges
+    if dense.all() or (dense & steep).sum() < 30:
+        return result
+    centre = _centre(reference.shell)
+    half = max(3.0, 2.5 * step)
+    wall = points[dense & steep]
+    spread = _azimuth_offset(wall, wall, centre, half)
+    sigma = 1.4826 * float(np.median(np.abs(spread - np.median(spread))))
+    limit = max(OVERRIDE_MAX_DEVIATION_MM, 3.0 * sigma)
+    # Proud of the wall at its spot, half a window above and below (a point by a shoulder, a
+    # foot or a recess rim has wall at its radius on one side, and stays) and of the mean of
+    # the wall half a window to either side (an oval's radius trend cancels; a recess side
+    # edge reads half its depth). No wall at a probe (beyond an end, a hole): not proud there.
+    turn = half / float(np.median(np.linalg.norm(wall[:, :2] - centre, axis=1)))
+    probe = points[~dense]
+    rel = probe[:, :2] - centre
+
+    def at(dz: float, da: float) -> np.ndarray:
+        c, s = np.cos(da), np.sin(da)
+        moved = np.c_[centre + rel @ np.array([[c, s], [-s, c]]), probe[:, 2] + dz]
+        return np.asarray(np.nan_to_num(_azimuth_offset(moved, wall, centre, half)))
+
+    sides = (at(0.0, turn) + at(0.0, -turn)) / 2
+    offset = np.minimum.reduce([at(0.0, 0.0), at(half, 0.0), at(-half, 0.0), sides])
+    fringe = np.zeros(len(points), dtype=bool)
+    fringe[~dense] = offset > limit
+    count = int(fringe.sum())
+    if not count:
+        return result
+    keep = ~fringe
+    note = (
+        f"{count} silhouette-fringe points left out of the merged cloud: sparse and over "
+        f"{limit:.1f} mm proud of the surface at their height and azimuth (mixed-pixel bleed)"
+    )
+    last = result.alignments[-1]
+    return replace(
+        result,
+        alignments=(*result.alignments[:-1], replace(last, limitations=(*last.limitations, note))),
+        points=points[keep],
+        colors=None if result.colors is None else result.colors[keep],
+        source_index=result.source_index[keep],
+        point_index=result.point_index[keep],
+        surface_coverage=_surface_coverage(points[keep], reference),
+        fringe_removed=count,
+    )
+
+
 # ---------------------------------------------------------------- public API
 
 
@@ -1666,7 +1737,7 @@ def align_scans(
             ]
         )
     first = _voxel_first(merged, limits.voxel_mm)
-    return MultiScanAlignment(
+    result = MultiScanAlignment(
         ids[0],
         tuple(alignments),
         merged[first],
@@ -1675,6 +1746,7 @@ def align_scans(
         rows[first],
         _surface_coverage(merged[first], reference),
     )
+    return _without_fringe(result, reference, limits)
 
 
 def align_part_pair(
@@ -2236,7 +2308,7 @@ def _owner_confirmed_merge(
             limitations,
         ),
     )
-    return MultiScanAlignment(
+    result = MultiScanAlignment(
         reference.scan_id,
         alignments,
         merged[first],
@@ -2247,3 +2319,4 @@ def _owner_confirmed_merge(
         verification=OWNER_CONFIRMED_UNVERIFIED,
         disagreements=details,
     )
+    return _without_fringe(result, reference, limits)
