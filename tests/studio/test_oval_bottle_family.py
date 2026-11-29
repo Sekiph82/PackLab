@@ -384,3 +384,73 @@ def test_measure_fit_without_anything_to_fit_says_what_is_missing(window, tmp_pa
     view.fit_button.click()
     assert view.design is None
     assert "nothing to fit yet" in view.status.text(), view.status.text()
+
+
+def test_labels_show_a_live_preview_of_the_open_model_and_its_zones(window, tmp_path) -> None:  # noqa: F811
+    """Owner flow: one assembled scan, Fit, Labels. The 3D preview must show the model and
+    every label zone, also with Part = Assembled and no Body/Closure placement."""
+    window.new_project(tmp_path / "project", "Label preview")
+    manager = window.project_manager
+    scan = _bottle_scan_master(manager.current.project_id, 30.0, 17.0, 2.0, neck=(20.0, 15.0))
+    manager.persist_scan_master_revision(scan, expected_revision=manager.current.revision)
+    window.route_stack.views[Route.MEASURE_DESIGN].fit_button.click()
+    labels = window.route_stack.views[Route.LABELS]
+    labels.show_part("assembled")  # no closure placed: falls back to the project's model
+    assert labels.workbench.session is not None, labels.status.text()
+    viewer = labels.assembled_viewer
+    assert viewer.isVisibleTo(labels)
+
+    def ids() -> list[str]:
+        return [item.object_id for item in viewer.service.scene.visible_objects()]
+
+    assert ids() == ["design-model"]
+    assert "0 of 0 label(s) drawn" in viewer.status.text()
+    viewer.orbit(40.0, 0.0)
+    camera = viewer.service.state.camera
+    labels.suggest_zone()
+    labels.add_zone()
+    assert len(labels.workbench.labels) == 1, labels.status.text()
+    assert ids() == ["design-model"]  # a zone is drawn once it has artwork
+    assert "0 of 1 label(s) drawn" in viewer.status.text()
+    assert viewer.service.state.camera == camera  # adding a label keeps the view
+    labels.project_changed()  # a project revision bump must not close the document
+    assert labels.workbench.session is not None and len(labels.workbench.labels) == 1
+    assert ids() == ["design-model"]
+
+    from tests.studio.test_labels_per_part import SVG
+
+    artwork = tmp_path / "art.svg"
+    artwork.write_bytes(SVG)
+    labels.choose_artwork_path = lambda: str(artwork)
+    labels.import_artwork()
+    assert "Saved in the project (labels" in labels.status.text(), labels.status.text()
+    assert ids() == ["design-model", "label-0"]
+    assert "1 of 1 label(s) drawn" in viewer.status.text()
+    assert viewer.service.state.camera == camera
+    saved = manager.part_labels("assembled")
+    assert saved["design_model_revision_id"] == labels.workbench.session.model.revision_id
+    assert len(saved["labels"]) == 1 and saved["labels"][0]["artwork"] is not None
+
+    entry = labels.workbench.labels[0]
+    labels.show_part(None)  # the Scene selection moving on must not lose the labels
+    assert len(labels.workbench.labels) == 1, labels.status.text()
+    assert labels.workbench.labels[0] is entry  # same document: not reopened and rebuilt
+    labels.show_part("body")  # no Body Design Model: nothing open, nothing drawn
+    assert labels.workbench.session is None and ids() == []
+    labels.show_part("assembled")
+    assert len(labels.workbench.labels) == 1 and ids() == ["design-model", "label-0"]
+
+    root = tmp_path / "project"
+    window.close_project()
+    window.open_project(root)  # labels survive closing and reopening the project
+    labels = window.route_stack.views[Route.LABELS]
+    labels.show_part("assembled")
+    assert len(labels.workbench.labels) == 1, labels.status.text()
+    assert labels.workbench.labels[0].artwork is not None
+
+    window.new_project(tmp_path / "other", "Other")  # another project: nothing carried over
+    labels.project_changed()
+    assert labels.workbench.session is None
+    assert [
+        item.object_id for item in labels.assembled_viewer.service.scene.visible_objects()
+    ] == []
