@@ -68,8 +68,8 @@ class PackageFamiliesView(QWidget):
         self.setObjectName("packlab.view.package-families")
         self.project_manager = project_manager
         self.job_manager = job_manager
-        # PL-0492: the oval section fit runs on a worker thread; the result shown to the
-        # owner is kept (Scan Master revision id, Scan Master, fit) and Create reuses it.
+        # PL-0492: the oval section fit runs on a worker thread; the last result is kept
+        # (Scan Master revision id, Scan Master, fit) so Create again does not refit.
         self._oval_fit: tuple[str, Any, Any] | None = None
         self._fit_thread: threading.Thread | None = None
         self._fit_cancel = threading.Event()
@@ -115,9 +115,6 @@ class PackageFamiliesView(QWidget):
         self.open_button = button(
             "Open the project's current Design Model", "open-current", self.open_current
         )
-        # PL-0492: the oval fit classifies the body; the owner confirms it before Create.
-        self.confirm_shape = QCheckBox(tr("Owner confirms the detected section shape"))
-        self.confirm_shape.setObjectName("packlab.families.confirm-shape")
         self.cancel_fit_button = button("Cancel the section fit", "cancel-fit", self.cancel_fit)
         self.cancel_fit_button.hide()
         self.show_closure = QCheckBox("Show closure / head")
@@ -155,7 +152,6 @@ class PackageFamiliesView(QWidget):
         family_form.addRow("Start from", self.source)
         family_form.addRow("Preset", self.preset)
         family_form.addRow("Actor", self.actor)
-        family_form.addRow(self.confirm_shape)
         family_form.addRow(self.cancel_fit_button)
         closure_box = QGroupBox("Closure workflow")
         closure_form = QFormLayout(closure_box)
@@ -218,8 +214,7 @@ class PackageFamiliesView(QWidget):
             self.viewer.redraw()
             self.details.setText("Choose a package family.")
         if self._oval_fit is not None and self._selected_scan_master_id() != self._oval_fit[0]:
-            self._oval_fit = None  # another Scan Master: the owner must see and confirm anew
-            self.confirm_shape.setChecked(False)
+            self._oval_fit = None  # another Scan Master: fit it anew
         if self.design is None and current is not None:
             self._preset_changed()
 
@@ -306,8 +301,6 @@ class PackageFamiliesView(QWidget):
             spin.setSuffix("" if name == "thread_starts" else " mm")
             self.spins[name] = spin
             self.parameters_form.addRow(tr(label), spin)
-        self.confirm_shape.setVisible(family == "oval_bottle")
-        self.confirm_shape.setChecked(False)
         self._oval_fit = None
         self._preset_changed()
 
@@ -453,7 +446,7 @@ class PackageFamiliesView(QWidget):
     # ------------------------------------------------------------------ oval fit (PL-0492)
 
     def _create_oval(self) -> None:
-        """Create from the fit the owner saw; without one, run the fit in the background."""
+        """One press: fit in the background (or reuse the cached fit), then create."""
         if self._fit_thread is not None and self._fit_thread.is_alive():
             self.status.setText(tr("Create: the section fit is still running."))
             return
@@ -496,14 +489,12 @@ class PackageFamiliesView(QWidget):
         self._fit_thread.start()
 
     def _adopt_oval(self, scan_master: Any, fit: Any) -> str:
-        design = pf.fit_oval_bottle_on_scan_master(
-            scan_master,
-            actor_id=self._actor(),
-            owner_confirmed=self.confirm_shape.isChecked(),
-            fit=fit,
-        )
+        design = pf.fit_oval_bottle_on_scan_master(scan_master, actor_id=self._actor(), fit=fit)
         self._adopt(design)
-        return f"created {design.model.revision_id[:34]}… ({design.provenance}); not saved yet"
+        return (
+            f"detected {pf.section_fit_summary(fit)} (software-detected, not owner-confirmed); "
+            f"created {design.model.revision_id[:34]}… ({design.provenance}); not saved yet"
+        )
 
     def _fit_job_start(self) -> str | None:
         manager = self.job_manager
@@ -556,7 +547,6 @@ class PackageFamiliesView(QWidget):
             self.status.setText(tr("Create: the selection changed during the fit; press Create."))
             return
         self._oval_fit = (revision_id, scan_master, fit)
-        self.confirm_shape.setChecked(False)  # the owner confirms the shape shown below
         self._run("Create", lambda: self._adopt_oval(scan_master, fit))
 
     def cancel_fit(self) -> None:

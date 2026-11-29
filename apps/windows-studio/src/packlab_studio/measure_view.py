@@ -14,7 +14,6 @@ import numpy as np
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -29,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import measure_design as md
+from . import package_families as pf
 from .i18n import tr
 from .model_viewer import MODEL_FILTER, POINT_DISPLAY_BUDGET, ModelViewerView
 from .scan_master_promotion import ScanMasterPromotionAction, ScanMasterPromotionRequest
@@ -46,6 +46,21 @@ def _display(points: np.ndarray) -> tuple[tuple[float, float, float], ...]:
     front faces the owner and +X reads to the viewer's left, as seen from outside.
     """
     return tuple((float(-x), float(z), float(y)) for x, y, z in points)
+
+
+def _dims(design: md.DesignState | pf.FamilyDesign) -> tuple[float, float, float]:
+    """(height, width, depth) mm_unverified; a revolved model has width == depth."""
+    if isinstance(design, md.DesignState):
+        return design.height, design.diameter, design.diameter
+    values = design.parameters
+    return float(values["height"]), float(values["width"]), float(values["depth"])
+
+
+def _size_text(design: md.DesignState | pf.FamilyDesign) -> str:
+    height, width, depth = _dims(design)
+    if isinstance(design, md.DesignState):
+        return f"H {height:.2f}, Ø {width:.2f} mm_unverified"
+    return f"H {height:.2f}, W {width:.2f} × D {depth:.2f} mm_unverified"
 
 
 def _colors(colors: np.ndarray | None, count: int) -> tuple[tuple[int, int, int], ...]:
@@ -90,7 +105,12 @@ class MeasureDesignView(QWidget):
         self.frame: md.Frame | None = None
         self.measurements: md.Measurements | None = None
         self.scan_master: Any = None
-        self.design: md.DesignState | None = None
+        # Revolved model (round) or lofted section model (oval / rounded rectangle).
+        self.design: md.DesignState | pf.FamilyDesign | None = None
+        # The measured frame that was promoted and the Scan Master revision it became.
+        self._promoted: tuple[md.Frame, str] | None = None
+        self._model_project: str | None = None  # project the loaded model was opened in
+        self._saved: tuple[str, str] | None = None  # (revision id, status) of the last save
         self.saved_design_path: Path | None = None
         self.dirty = False
         self._project_seen: str | None = None
@@ -147,11 +167,18 @@ class MeasureDesignView(QWidget):
         self.actor = QLineEdit(os.environ.get("USERNAME") or os.environ.get("USER") or "owner")
         self.reason = QLineEdit("Isolated, scaled jar from the built model.")
         self.promote_button = button("Promote Scan Master", "promote", self.promote)
-        self.owner_review = QCheckBox("Owner review: accept partial scan / straight jar")
         self.fit_button = button("4. Fit Design Model", "fit", self.fit_design)
+        self.fit_button.setToolTip(
+            tr(
+                "One step: promotes the measured part to the Scan Master if needed, detects "
+                "the section shape (round, oval, rounded rectangle), builds the Design Model "
+                "and saves it to the project."
+            )
+        )
         self.height_mm = QDoubleSpinBox()
         self.diameter_mm = QDoubleSpinBox()
-        for spin in (self.height_mm, self.diameter_mm):
+        self.depth_mm = QDoubleSpinBox()  # short side of a non-round section
+        for spin in (self.height_mm, self.diameter_mm, self.depth_mm):
             spin.setRange(1.0, 2000.0)
             spin.setDecimals(2)
             spin.setSuffix(" mm")
@@ -160,7 +187,7 @@ class MeasureDesignView(QWidget):
         self.project_design = QLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
         self.project_design.setWordWrap(True)
-        for spin in (self.height_mm, self.diameter_mm):
+        for spin in (self.height_mm, self.diameter_mm, self.depth_mm):
             spin.valueChanged.connect(lambda _value: self._mark_dirty())
         self.results = QLabel("Open the built model (dense PLY or textured OBJ).")
         self.results.setObjectName("packlab.measure.results")
@@ -186,10 +213,10 @@ class MeasureDesignView(QWidget):
         design_box = QGroupBox("Design Model (editable)")
         design_form = QFormLayout(design_box)
         design_form.addRow(self.project_design)
-        design_form.addRow(self.owner_review)
         design_form.addRow(self.fit_button)
         design_form.addRow("Height", self.height_mm)
-        design_form.addRow("Diameter", self.diameter_mm)
+        design_form.addRow(tr("Diameter / width (long side)"), self.diameter_mm)
+        design_form.addRow(tr("Depth (short side, non-round only)"), self.depth_mm)
         design_form.addRow(self.apply_button)
         design_form.addRow(self.save_button)
 
@@ -241,6 +268,7 @@ class MeasureDesignView(QWidget):
         if project_id != self._project_seen:
             self._project_seen = project_id
             self.design, self.dirty = None, False
+            self._promoted = self._saved = None  # another project's revisions
             try:
                 self.scan_master = (
                     None if current is None else manager.selected_scan_master_revision()
@@ -272,9 +300,15 @@ class MeasureDesignView(QWidget):
             return
         record, _document = selected
         size = record.get("overall_dimensions_mm_unverified") or {}
+        width, depth = size.get("width"), size.get("depth")
+        section = (
+            f"W {float(width):.2f} × D {float(depth):.2f} "
+            if width is not None and depth is not None and width != depth
+            else f"Ø {float(size.get('diameter', 0)):.2f} "
+        )
         self.project_design.setText(
             f"Project Design Model (current): {record['revision_id'][:34]}… "
-            f"H {float(size.get('height', 0)):.2f} × Ø {float(size.get('diameter', 0)):.2f} "
+            f"H {float(size.get('height', 0)):.2f} × {section}"
             + (
                 f"mm_unverified; fitted to {str(record.get('scan_master_revision_id'))[:24]}…; "
                 if record.get("scan_master_revision_id")
@@ -292,9 +326,9 @@ class MeasureDesignView(QWidget):
             "contract": "packlab.studio-design-draft.v1",
             "scan_master_revision_id": self.design.model.fitted_to_scan_master_revision_id,
             "base_design_model_revision_id": self.design.model.revision_id,
-            "owner_review": self.owner_review.isChecked(),
             "height_mm": self.height_mm.value(),
             "diameter_mm": self.diameter_mm.value(),
+            "depth_mm": self.depth_mm.value(),
         }
 
     def restore_draft(self, draft: dict[str, Any]) -> bool:
@@ -309,24 +343,18 @@ class MeasureDesignView(QWidget):
             ):
                 raise md.MeasureDesignError("the draft's Scan Master is no longer selected")
             actor = self.actor.text().strip() or "owner"
-            owner_review = bool(draft.get("owner_review"))
             self.scan_master = scan_master
-            self.owner_review.setChecked(owner_review)
-            fitted = md.fit_design_model(scan_master, actor_id=actor, owner_review=owner_review)
-            self.design = md.edit_dimensions(
-                fitted,
-                height=float(draft["height_mm"]),
-                diameter=float(draft["diameter_mm"]),
-                actor_id=actor,
+            fitted, _detected = md.fit_design_automatically(scan_master, actor_id=actor)
+            self._adopt(
+                self._edited(
+                    fitted,
+                    float(draft["height_mm"]),
+                    float(draft["diameter_mm"]),
+                    float(draft.get("depth_mm", draft["diameter_mm"])),
+                )
             )
-            self.height_mm.setValue(self.design.height)
-            self.diameter_mm.setValue(self.design.diameter)
-            self._show_scan_master(self._design_geometry())
-            self._mark_dirty()
-            return (
-                f"restored autosaved draft H {self.design.height:.2f} × "
-                f"Ø {self.design.diameter:.2f} mm_unverified (not saved yet)"
-            )
+            assert self.design is not None
+            return f"restored autosaved draft {_size_text(self.design)} (not saved yet)"
 
         return self._run("Recover draft", action)
 
@@ -385,9 +413,11 @@ class MeasureDesignView(QWidget):
         self.measure_button.setEnabled(self.frame is not None)
         self.report_button.setEnabled(self.measurements is not None)
         self.promote_button.setEnabled(self.frame is not None)
-        self.fit_button.setEnabled(self.scan_master is not None)
+        # Fit is never a dead end: it promotes the measured part itself, and without
+        # anything to fit it says what is missing.
         for widget in (self.height_mm, self.diameter_mm, self.apply_button, self.save_button):
             widget.setEnabled(self.design is not None)
+        self.depth_mm.setEnabled(isinstance(self.design, pf.FamilyDesign))
 
     def _run(self, label: str, action: Callable[[], str]) -> bool:
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -472,6 +502,9 @@ class MeasureDesignView(QWidget):
             self.cameras = md.read_colmap_cameras(self.workspace[1]) if self.workspace else ()
             self.isolation = self.scale = self.frame = self.measurements = None
             self.scan_master = self.design = None
+            self._promoted = self._saved = None
+            current = getattr(self.project_manager, "current", None)
+            self._model_project = None if current is None else current.project_id
             stride = max(1, len(self.model.points) // POINT_DISPLAY_BUDGET)
             service = ViewportService(self.viewer.service.adapter)
             service.add_geometry(
@@ -722,50 +755,70 @@ class MeasureDesignView(QWidget):
             self.status.setText("Promote: open or create a project first (File menu).")
             return
 
-        def action() -> str:
-            request = self.promotion_request(self.actor.text().strip(), self.reason.text().strip())
-            if request is None:
-                raise md.MeasureDesignError("isolate and scale the object first")
-            assert self.model is not None and self.frame is not None
-            # PL-0487: the cloud -> Scan Master (= Design Model) frame, so placed parts can be
-            # composed into Design Model frames later.
-            source_frame = {
-                "source_cloud_sha256": self.model.sha256,
-                "source_frame": (
-                    "part_combine_mat_frame_mm"
-                    if self.part_record is not None
-                    else "reconstruction_units"
-                ),
-                "part": self.loaded_part,
-                "source_to_scan_master": [float(v) for v in self.frame.matrix.ravel()],
-            }
-            revision = ScanMasterPromotionAction(manager).promote(
-                request,
-                expected_project_revision=manager.current.revision,
-                source_frame=source_frame,
-            )
-            self.scan_master = revision
-            self._show_scan_master()
-            return (
-                f"Scan Master {revision.revision_id[:24]}… selected; "
-                f"{len(revision.mesh.triangles):,} triangles; DEFERRED_OWNER_VALIDATION"
-            )
+        if self._frame_is_selected_scan_master():
+            self.status.setText("Promote: this measurement is already the Scan Master.")
+            return
+        self._run("Promote", self._promote)
 
-        self._run("Promote", action)
+    def _frame_is_selected_scan_master(self) -> bool:
+        """True while the measured frame's own promotion is the project's selected one."""
+        manager = self.project_manager
+        if self._promoted is None or self._promoted[0] is not self.frame:
+            return False
+        if getattr(manager, "current", None) is None:
+            return False
+        return bool(manager.selected_scan_master_revision_id() == self._promoted[1])
+
+    def _promote(self) -> str:
+        manager = self.project_manager
+        if manager is None or getattr(manager, "current", None) is None:
+            raise md.MeasureDesignError("open or create a project first (File menu)")
+        request = self.promotion_request(self.actor.text().strip(), self.reason.text().strip())
+        if request is None:
+            raise md.MeasureDesignError("isolate and scale the object first")
+        assert self.model is not None and self.frame is not None
+        # PL-0487: the cloud -> Scan Master (= Design Model) frame, so placed parts can be
+        # composed into Design Model frames later.
+        source_frame = {
+            "source_cloud_sha256": self.model.sha256,
+            "source_frame": (
+                "part_combine_mat_frame_mm"
+                if self.part_record is not None
+                else "reconstruction_units"
+            ),
+            "part": self.loaded_part,
+            "source_to_scan_master": [float(v) for v in self.frame.matrix.ravel()],
+        }
+        revision = ScanMasterPromotionAction(manager).promote(
+            request,
+            expected_project_revision=manager.current.revision,
+            source_frame=source_frame,
+        )
+        self.scan_master = revision
+        self._promoted = (self.frame, revision.revision_id)
+        self.design = None  # a fit of the previous Scan Master is not this one's
+        self._show_scan_master()
+        return (
+            f"Scan Master {revision.revision_id[:24]}… selected; "
+            f"{len(revision.mesh.triangles):,} triangles; DEFERRED_OWNER_VALIDATION"
+        )
 
     def _show_scan_master(self, design: MeshGeometry | None = None) -> None:
         service = ViewportService(self.viewer.service.adapter)
+        points = None
         if self.measurements is not None:
             points = self.measurements.points_mm[
                 :: max(1, len(self.measurements.points_mm) // POINT_DISPLAY_BUDGET)
             ]
+        elif self.scan_master is not None:
+            points = np.asarray(self.scan_master.mesh.vertices)
+        if points is not None:
+            if design is not None and isinstance(self.design, pf.FamilyDesign):
+                # The section loft has its own frame (long side on X): show the scan in it.
+                matrix = pf.scan_master_to_design_matrix(self.design.as_dict())
+                points = np.asarray(points) @ matrix[:3, :3].T + matrix[:3, 3]
             service.add_geometry(
                 "scan", SceneObjectKind.SCAN_MESH, PointCloudGeometry(_display(points))
-            )
-        elif self.scan_master is not None:
-            vertices = np.asarray(self.scan_master.mesh.vertices)
-            service.add_geometry(
-                "scan", SceneObjectKind.SCAN_MESH, PointCloudGeometry(_display(vertices))
             )
         if design is not None:
             service.add_geometry(_DESIGN_COLOR, SceneObjectKind.DESIGN_MODEL, design)
@@ -773,31 +826,125 @@ class MeasureDesignView(QWidget):
         self._show(service)
 
     def _design_geometry(self) -> MeshGeometry:
-        assert self.design is not None
-        mesh = self.design.preview_mesh()
+        design = self.design
+        assert design is not None
+        if isinstance(design, md.DesignState):
+            mesh = design.preview_mesh()
+        else:
+            mesh = design.parts[0].preview.mesh
         return MeshGeometry(_display(np.asarray(mesh.vertices)), mesh.triangles)
 
-    def fit_design(self) -> None:
-        scan_master = self.scan_master
-        if scan_master is None:
-            return
+    def _adopt(self, design: md.DesignState | pf.FamilyDesign) -> None:
+        """Make ``design`` the edited model: spins, overlay, unsaved until saved."""
+        self.design = design
+        height, width, depth = _dims(design)
+        self.height_mm.setValue(height)
+        self.diameter_mm.setValue(width)
+        self.depth_mm.setValue(depth)
+        self._show_scan_master(self._design_geometry())
+        self._mark_dirty()
 
-        def action() -> str:
-            self.design = md.fit_design_model(
-                scan_master,
-                actor_id=self.actor.text().strip() or "owner",
-                owner_review=self.owner_review.isChecked(),
+    def _edited(
+        self,
+        design: md.DesignState | pf.FamilyDesign,
+        height: float,
+        width: float,
+        depth: float,
+    ) -> md.DesignState | pf.FamilyDesign:
+        actor = self.actor.text().strip() or "owner"
+        if isinstance(design, md.DesignState):
+            return md.edit_dimensions(design, height=height, diameter=width, actor_id=actor)
+        if (height, width, depth) == _dims(design):
+            return design
+        return pf.edit(design, {"height": height, "width": width, "depth": depth}, actor_id=actor)
+
+    def _scan_master_for_fit(self) -> str:
+        """Promote the measured part when it is not the Scan Master yet; else use the
+        project's selected one. Returns a status prefix; raises when nothing can be fitted."""
+        manager = self.project_manager
+        current = getattr(manager, "current", None)
+        if current is None:
+            raise md.MeasureDesignError("open or create a project first (File menu)")
+        if self.model is not None:
+            # A model is on screen: only ever fit that model, never an older Scan Master.
+            if self._model_project != current.project_id:
+                raise md.MeasureDesignError(
+                    "this model was opened in another project; open it again in this one"
+                )
+            if self.frame is None:
+                raise md.MeasureDesignError(
+                    "the loaded model is not measured yet: press 1. Isolate object and "
+                    "2. Scale, then Fit again"
+                )
+            if self._promoted is None or self._promoted[0] is not self.frame:
+                return self._promote() + ". "
+            if not self._frame_is_selected_scan_master():
+                raise md.MeasureDesignError(
+                    "this measurement's Scan Master is no longer the selected one "
+                    "(Edit > Undo changed it): use Edit > Redo, or press 2. Scale again"
+                )
+            if getattr(self.scan_master, "revision_id", None) != self._promoted[1]:
+                self.scan_master = manager.selected_scan_master_revision()
+            return ""
+        self.scan_master = manager.selected_scan_master_revision()
+        if self.scan_master is None:
+            raise md.MeasureDesignError(
+                "nothing to fit yet. Open the built model (or use the selected part), press "
+                "1. Isolate object and 2. Scale; this button then promotes the Scan Master, "
+                "detects the shape and builds the Design Model in one step"
             )
-            self.height_mm.setValue(self.design.height)
-            self.diameter_mm.setValue(self.design.diameter)
-            self._show_scan_master(self._design_geometry())
-            self._mark_dirty()
-            notes = "; ".join(self.design.notes)
+        return ""
+
+    def _design_is_current(self) -> bool:
+        """The shown design is saved, unedited, fitted to the Scan Master in use and still
+        the project's current Design Model."""
+        design, manager = self.design, self.project_manager
+        if design is None or self._saved is None or self._saved[0] != design.model.revision_id:
+            return False
+        if design.model.fitted_to_scan_master_revision_id != getattr(
+            self.scan_master, "revision_id", None
+        ):
+            return False
+        selected = manager.selected_design_model()
+        return selected is not None and selected[0]["revision_id"] == design.model.revision_id
+
+    def fit_design(self) -> None:
+        def action() -> str:
+            promoted = self._scan_master_for_fit()
+            if self._design_is_current() and self.design is not None:
+                return (  # pressing Fit again must not pile up identical revisions
+                    f"already fitted and saved: Design Model "
+                    f"{self.design.model.revision_id[:26]}… ({_size_text(self.design)}) is the "
+                    "project's current one"
+                )
+            design, detected = md.fit_design_automatically(
+                self.scan_master, actor_id=self.actor.text().strip() or "owner"
+            )
+            self._adopt(design)
+            notes = "; ".join(design.notes) if isinstance(design, md.DesignState) else ""
+            kind = (
+                "revolved (round) model"
+                if isinstance(design, md.DesignState)
+                else "lofted section model"
+            )
+            manager = self.project_manager
+            if getattr(manager, "current", None) is None:
+                saved = "Not saved (no project open): Save Design Model revision writes a file."
+            else:
+                try:  # the fit itself stands even if the project refuses the write
+                    saved = (
+                        self._save()
+                        + ". Labels > Use project Design Model opens it; Apply dimensions "
+                        "then Save Design Model revision records an edit."
+                    )
+                except Exception as error:
+                    saved = f"NOT saved automatically ({error}); press Save Design Model revision."
             return (
-                f"Design Model {self.design.model.revision_id[:26]}… fitted "
-                f"(H {self.design.height:.2f}, Ø {self.design.diameter:.2f} mm_unverified)"
+                f"{promoted}detected {detected} (software-detected, not owner-confirmed). "
+                f"Design Model {design.model.revision_id[:26]}… fitted as a {kind} "
+                f"({_size_text(design)})"
                 + (f"; {notes}" if notes else "")
-                + ". Overlay: yellow = Design Model, cyan = scan."
+                + f". {saved} Overlay: yellow = Design Model, cyan = scan."
             )
 
         self._run("Fit Design Model", action)
@@ -808,53 +955,67 @@ class MeasureDesignView(QWidget):
             return
 
         def action() -> str:
-            self.design = md.edit_dimensions(
-                design,
-                height=self.height_mm.value(),
-                diameter=self.diameter_mm.value(),
-                actor_id=self.actor.text().strip() or "owner",
+            self._adopt(
+                self._edited(
+                    design,
+                    self.height_mm.value(),
+                    self.diameter_mm.value(),
+                    self.depth_mm.value(),
+                )
             )
-            self._show_scan_master(self._design_geometry())
-            self._mark_dirty()
+            assert self.design is not None
             return (
-                f"revision {self.design.model.revision_id[:26]}… "
-                f"H {self.design.height:.2f} mm, Ø {self.design.diameter:.2f} mm; Scan Master unchanged"
+                f"revision {self.design.model.revision_id[:26]}… {_size_text(self.design)}; "
+                "Scan Master unchanged; not saved yet (Save Design Model revision)"
             )
 
         self._run("Edit dimensions", action)
 
     def save_design(self) -> None:
+        if self.design is not None:
+            self._run("Save Design Model", self._save)
+
+    def _save(self) -> str:
         design = self.design
-        if design is None:
-            return
+        assert design is not None
+        if self._saved is not None and self._saved[0] == design.model.revision_id:
+            # Fit saved it; pressing Save again is not an error - but only claim it is the
+            # project's current model while it still is (Edit > Undo may have moved on).
+            if getattr(self.project_manager, "current", None) is None:
+                return "already " + self._saved[1]  # file-only save, no project authority
+            selected = self.project_manager.selected_design_model()
+            if selected is not None and selected[0]["revision_id"] == design.model.revision_id:
+                return "already " + self._saved[1]
+            raise md.MeasureDesignError(
+                "this revision was saved earlier but is no longer the project's current "
+                "Design Model: Edit > Redo selects it again"
+            )
         name = design.model.revision_id.split(":")[-1][:32] + ".json"
         manager = self.project_manager
 
-        def action() -> str:
-            if getattr(manager, "current", None) is not None:
-                # Project authority writes derived/design_model/<id>.json create-only and
-                # selects it as the project's current Design Model (lineage: Scan Master).
-                part = self.loaded_part
-                record = manager.persist_design_model_revision(
-                    design.as_dict(),
-                    expected_revision=manager.current.revision,
-                    **({"part": part} if part else {}),
-                )
-                target = manager.layout.root / record["artifact_path"]
-                note = "now the project's current Design Model"
-                if part:
-                    note += tr(" and the {part} Design Model").format(part=tr(part.capitalize()))
-            else:
-                chosen = self._choose_save(self, f"design-model-{name}")
-                if not chosen:
-                    return "cancelled"
-                target = Path(chosen)
-                with target.open("x", encoding="utf-8") as handle:  # append-only
-                    json.dump(design.as_dict(), handle, sort_keys=True, indent=1, default=str)
-                note = "no project open: file only, not in project authority"
-            self.saved_design_path = target
-            self.dirty = False
-            self.draft_saved.emit()
-            return f"saved {target}; {note}"
-
-        self._run("Save Design Model", action)
+        if getattr(manager, "current", None) is not None:
+            # Project authority writes derived/design_model/<id>.json create-only and
+            # selects it as the project's current Design Model (lineage: Scan Master).
+            part = self.loaded_part
+            record = manager.persist_design_model_revision(
+                design.as_dict(),
+                expected_revision=manager.current.revision,
+                **({"part": part} if part else {}),
+            )
+            target = manager.layout.root / record["artifact_path"]
+            note = "now the project's current Design Model"
+            if part:
+                note += tr(" and the {part} Design Model").format(part=tr(part.capitalize()))
+        else:
+            chosen = self._choose_save(self, f"design-model-{name}")
+            if not chosen:
+                return "cancelled"
+            target = Path(chosen)
+            with target.open("x", encoding="utf-8") as handle:  # append-only
+                json.dump(design.as_dict(), handle, sort_keys=True, indent=1, default=str)
+            note = "no project open: file only, not in project authority"
+        self.saved_design_path = target
+        self.dirty = False
+        self.draft_saved.emit()
+        self._saved = (design.model.revision_id, f"saved {target}; {note}")
+        return self._saved[1]

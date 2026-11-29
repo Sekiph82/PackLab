@@ -186,11 +186,10 @@ def test_measure_design_buttons_drive_the_full_flow(window, tmp_path) -> None:
         view.scan_master.revision_id
     )
 
-    view.fit_button.click()  # straight jar: core zone rules need owner review
-    assert view.design is None and "owner review" in view.status.text()
-    view.owner_review.setChecked(True)
-    view.fit_button.click()
+    view.fit_button.click()  # one press: the software decides the straight-jar partition
     assert view.design is not None, view.status.text()
+    assert "software-detected, not owner-confirmed" in view.status.text()
+    assert "software-decided (not owner-reviewed) jar zone partition" in view.status.text()
     first_revision = view.design.model.revision_id
     view.height_mm.setValue(view.design.height + 5.0)
     view.apply_button.click()
@@ -562,7 +561,6 @@ def _promoted_design(window, tmp_path, root_name: str = "project"):
     view.marker_button.click()
     view.promote_button.click()
     assert view.scan_master is not None, view.status.text()
-    view.owner_review.setChecked(True)
     view.fit_button.click()
     assert view.design is not None, view.status.text()
     return view
@@ -616,15 +614,20 @@ def test_design_model_revisions_are_project_authority_with_undo_redo(window, tmp
     window.undo()
     assert manager.selected_design_model()[0]["revision_id"] == first
     window.undo()
-    assert manager.selected_design_model() is None  # before the first save
+    fitted = manager.selected_design_model()[0]["revision_id"]  # the revision Fit saved
+    assert fitted not in (first, second, third)
+    window.undo()
+    assert manager.selected_design_model() is None  # before the Fit
     _, state = manager._read_authority(manager.layout)
     # Records stay append-only; undo/redo only moved the pointer and logged events.
     assert [item["revision_id"] for item in state["design_model_revisions"]] == [
+        fitted,
         first,
         second,
         third,
     ]
     assert [event["reason"] for event in state["design_model_selection_events"]] == [
+        "saved",
         "saved",
         "saved",
         "undo",
@@ -633,8 +636,10 @@ def test_design_model_revisions_are_project_authority_with_undo_redo(window, tmp
         "saved",
         "undo",
         "undo",
+        "undo",
     ]
-    window.redo()  # back to first, then third (the superseded second is skipped)
+    window.redo()  # back to the fit, first, then third (the superseded second is skipped)
+    window.redo()
     window.redo()
     assert manager.selected_design_model()[0]["revision_id"] == third
 
@@ -666,7 +671,9 @@ def test_design_model_registration_refuses_foreign_lineage(window, tmp_path) -> 
     document["mold_use_authorized"] = True
     with pytest.raises(ProjectError, match="invalid"):
         manager.persist_design_model_revision(document, expected_revision=manager.current.revision)
-    assert not (tmp_path / "project" / "derived" / "design_model").exists()
+    # Only the revision the Fit itself saved exists; neither refused document was written.
+    saved = list((tmp_path / "project" / "derived" / "design_model").glob("*.json"))
+    assert len(saved) == 1 and view.design.model.revision_id.split(":")[-1][:8] in saved[0].name
 
 
 def test_autosave_crash_recovery_dialog_and_portability(window, tmp_path) -> None:
@@ -734,11 +741,17 @@ def test_failed_commit_leaves_no_file_refusals_and_tamper(window, tmp_path) -> N
     manager = window.project_manager
     design_dir = tmp_path / "project" / "derived" / "design_model"
     # M1: the authority commit fails (disk full) -> no orphan file; the retry succeeds.
+    fitted = set(design_dir.glob("*.json"))  # the Fit saved its own revision
+    assert len(fitted) == 1
+    view.save_button.click()  # same revision again: not an error, nothing written
+    assert "already saved" in view.status.text(), view.status.text()
+    view.height_mm.setValue(view.design.height + 3.0)
+    view.apply_button.click()
     reader = manager._free_space_reader
     manager._free_space_reader = lambda _path: 0
     view.save_button.click()
     assert "insufficient disk space" in view.status.text()
-    assert not any(design_dir.glob("*.json"))
+    assert set(design_dir.glob("*.json")) == fitted
     manager._free_space_reader = reader
     first = _save_with_height(view, view.design.height)
     second = _save_with_height(view, 50.0)
@@ -759,9 +772,10 @@ def test_failed_commit_leaves_no_file_refusals_and_tamper(window, tmp_path) -> N
 
     # Undoing past the Scan Master promotion clears the view's Scan Master (Fit disabled).
     assert window.undo() is not None and window.undo() is not None  # second, first
+    assert window.undo() is not None  # the revision Fit saved
     assert window.undo() is not None  # Scan Master selection
     assert manager.selected_scan_master_revision_id() is None
-    assert view.scan_master is None and not view.fit_button.isEnabled()
+    assert view.scan_master is None  # Fit stays enabled: it says what is missing
     window.redo()
     assert view.scan_master is not None and view.fit_button.isEnabled()
 
@@ -798,3 +812,52 @@ def test_invalid_autosave_checkpoint_can_only_be_discarded(window, tmp_path) -> 
         assert studio.route_stack.views[Route.MEASURE_DESIGN].design is None  # not restored
     finally:
         studio.close()
+
+
+def test_fit_never_fits_an_older_scan_master_for_a_freshly_loaded_model(window, tmp_path) -> None:
+    """Review H1: with a model loaded but not measured, Fit must not fall back to the
+    project's previous Scan Master (and save it under the loaded part)."""
+    view = _promoted_design(window, tmp_path)
+    manager = window.project_manager
+    before = manager.selected_design_model()[0]["revision_id"]
+    assert view.load(view.model.path)  # a fresh load: no frame yet
+    view.loaded_part = "closure"
+    view.fit_button.click()
+    assert view.design is None
+    assert "not measured yet" in view.status.text(), view.status.text()
+    assert manager.selected_design_model()[0]["revision_id"] == before
+    assert manager.part_design_model("closure") is None
+
+
+def test_fit_again_and_save_after_undo_stay_truthful(window, tmp_path) -> None:
+    """Review M1/M2/M4/L1: no duplicate revisions, no stale "current" claim, no dead end."""
+    view = _promoted_design(window, tmp_path)
+    manager = window.project_manager
+    fitted = view.design.model.revision_id
+    _, state = manager._read_authority(manager.layout)
+    count = len(state["design_model_revisions"])
+
+    view.fit_button.click()  # nothing changed: no new revision
+    assert "already fitted and saved" in view.status.text(), view.status.text()
+    _, state = manager._read_authority(manager.layout)
+    assert len(state["design_model_revisions"]) == count
+    view.promote_button.click()
+    assert "already the Scan Master" in view.status.text(), view.status.text()
+
+    window.undo()  # the Design Model the Fit saved
+    assert manager.selected_design_model() is None
+    view.save_button.click()
+    assert "no longer the project's current" in view.status.text(), view.status.text()
+    window.redo()
+    view.save_button.click()
+    assert "already saved" in view.status.text(), view.status.text()
+    assert manager.selected_design_model()[0]["revision_id"] == fitted
+
+    window.undo()
+    window.undo()  # the Scan Master selection
+    assert manager.selected_scan_master_revision_id() is None
+    view.fit_button.click()
+    assert "no longer the selected one" in view.status.text(), view.status.text()
+    window.redo()
+    view.fit_button.click()  # fits again (the design was cleared by the undo) and saves
+    assert view.design is not None, view.status.text()

@@ -18,7 +18,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -88,6 +88,7 @@ from packlab_core.object_mask_lifting import (
     LiftVisibilityPolicy,
     ObjectCaptureGeometry,
 )
+from packlab_core.oval_section_fit import SectionShapeClass
 from packlab_core.reconstruction import (
     ReconstructionBackendId,
     ReconstructionOutputManifest,
@@ -107,6 +108,9 @@ from packlab_core.scan_master import (
 from packlab_core.scan_master_profile import extract_scan_master_vertical_profile
 
 from .scan_master_promotion import ScanMasterPromotionRequest
+
+if TYPE_CHECKING:
+    from .package_families import FamilyDesign
 
 ISOLATION_METHOD = "camera_lookat_base_plane_seeded_ransac_dbscan_cylinder_v2"
 TARGET_FRAME = "packlab_right_handed_x_right_y_front_z_up_v1"
@@ -1573,10 +1577,22 @@ def robust_axis_roundness(mesh: TriangleMeshData) -> AxisRoundness:
 
 
 def fit_design_model(
-    scan_master: ScanMasterRevision, *, actor_id: str, owner_review: bool = False
+    scan_master: ScanMasterRevision,
+    *,
+    actor_id: str,
+    owner_review: bool = False,
+    automatic: bool = False,
 ) -> DesignState:
-    """Core M11 chain: Scan Master profile -> fit -> zones -> strategy -> revolve + dimensions."""
+    """Core M11 chain: Scan Master profile -> fit -> zones -> strategy -> revolve + dimensions.
 
+    ``owner_review`` and ``automatic`` both allow the bounded jar partition and revolve
+    policy below; they differ only in what is recorded. ``automatic`` is the software's own
+    decision from the roundness evidence and is never recorded as an owner review.
+    """
+
+    relaxed = owner_review or automatic
+    who = "owner-reviewed" if owner_review else "software-decided (not owner-reviewed)"
+    code = "owner_reviewed" if owner_review else "software_decided"
     created = _now()
     vertices = np.asarray(scan_master.mesh.vertices)
     radial = np.linalg.norm(vertices[:, :2], axis=1)
@@ -1615,7 +1631,7 @@ def fit_design_model(
         )
     zones = detect_design_profile_zones(fit, expected_fit_id=fit.fit_id, component_id="container")
     notes: list[str] = []
-    if zones.review_required and owner_review:
+    if zones.review_required and relaxed:
         # Core zone rules expect a bottle (base flare, shoulder, neck); a straight jar has
         # none. Record an attributed jar partition: base 8%, body to 85%, lid step, lid top.
         start, end = fit.profile.domain
@@ -1630,21 +1646,21 @@ def fit_design_model(
                     item,
                     start_axial=cuts[index],
                     end_axial=cuts[index + 1],
-                    evidence_codes=("owner_reviewed_jar_partition",),
+                    evidence_codes=(f"{code}_jar_partition",),
                 )
                 for index, item in enumerate(zones.boundaries)
             ),
             actor_id=actor_id,
-            reason="Owner review: straight jar partition ("
+            reason=f"{who.capitalize()}: straight jar partition ("
             + ", ".join(zones.uncertainty_codes)
             + ")",
             created_at_utc=created,
         )
-        notes.append("owner-reviewed jar zone partition (core bottle zone rules were ambiguous)")
+        notes.append(f"{who} jar zone partition (core bottle zone rules were ambiguous)")
     elif zones.review_required:
         raise MeasureDesignError(
             "core profile zones need review (" + ", ".join(zones.uncertainty_codes) + "). "
-            "Tick owner review to accept a jar partition."
+            "Strict mode: the bounded jar partition was not applied."
         )
     strategy = recommend_fitting_strategy(
         scan_master,
@@ -1654,9 +1670,9 @@ def fit_design_model(
         created_at_utc=created,
         upright_axis=PrincipalAxis.Z,  # the Scan Master frame is base-plane upright
     )
-    if strategy.strategy is not FittingStrategy.AXISYMMETRIC_REVOLVE and owner_review:
+    if strategy.strategy is not FittingStrategy.AXISYMMETRIC_REVOLVE and relaxed:
         # Core section CV is centred on each section's centroid, which a partial ring drags
-        # off-axis. Allow an owner-reviewed, recorded policy only when the scan really is round
+        # off-axis. Allow a recorded, bounded policy only when the scan really is round
         # about the measured axis.
         roundness = robust_axis_roundness(scan_master.mesh)
         if roundness.slices_used < ROUNDNESS_MIN_SLICES:
@@ -1671,8 +1687,7 @@ def fit_design_model(
                 f"not round about the measured axis (radial CV {roundness.radial_cv:.3f} > "
                 f"{OWNER_REVIEW_MAX_AXIS_CV} on the side wall, "
                 f"{roundness.axis_inlier_fraction:.0%} of side points on one circle). "
-                "Either the package is not round (an oval or flat bottle: use Package families > "
-                "Oval / flat bottle), or "
+                "Either the package is not round, or "
                 + SIDE_RECAPTURE_ADVICE[0].lower()
                 + SIDE_RECAPTURE_ADVICE[1:]
             )
@@ -1685,13 +1700,13 @@ def fit_design_model(
             scan_master,
             expected_scan_master_revision_id=scan_master.revision_id,
             actor_id=actor_id,
-            reason=f"Owner-reviewed revolve policy; roundness {evidence}.",
+            reason=f"{who.capitalize()} revolve policy; roundness {evidence}.",
             created_at_utc=created,
             policy=policy,
             upright_axis=PrincipalAxis.Z,
         )
         notes.append(
-            f"owner-reviewed strategy policy: angular coverage >= "
+            f"{who} strategy policy: angular coverage >= "
             f"{policy.minimum_angular_coverage}, section CV <= "
             f"{policy.maximum_axisymmetric_radial_cv} (radial CV {roundness.radial_cv:.3f} "
             f"about a robust axis {math.hypot(*roundness.axis_xy_mm):.1f} mm from the "
@@ -1711,10 +1726,11 @@ def fit_design_model(
             f"core fitting strategy is {strategy.strategy.value} "
             f"({', '.join(strategy.uncertainty_codes)}). "
             + (
-                f"Exceeds the owner-review bounds (coverage >= {OWNER_REVIEW_MIN_ANGULAR_COVERAGE},"
+                f"Exceeds the {'owner-review' if owner_review else 'automatic-fit'} bounds "
+                f"(coverage >= {OWNER_REVIEW_MIN_ANGULAR_COVERAGE},"
                 f" section CV <= {OWNER_REVIEW_MAX_SECTION_CV}).{worst} {SIDE_RECAPTURE_ADVICE}"
-                if owner_review
-                else "Tick owner review to accept a partial scan as round, or recapture."
+                if relaxed
+                else "Strict mode: the bounded partial-scan policy was not applied."
             )
         )
     revolved = build_axisymmetric_revolved_design_model(
@@ -1756,6 +1772,49 @@ def fit_design_model(
         (revolved.model.revision_id, model.revision_id),
         tuple(notes),
     )
+
+
+def fit_design_automatically(
+    scan_master: ScanMasterRevision, *, actor_id: str
+) -> tuple[DesignState | FamilyDesign, str]:
+    """One-step Design Model: the software detects the section shape and picks the model.
+
+    Returns ``(design, detected)``. The core section fit (``oval_section_fit``) classifies the
+    body: ROUND gives the revolved model, OVAL / ROUNDED_RECTANGLE (square and rectangular
+    sections included, via the superellipse exponent) the lofted section model. Nothing is
+    asked of the owner and nothing is recorded as owner-confirmed. When the section fit
+    refuses (too little of the circumference seen, tilt not determined) the bounded
+    roundness check of the revolved fit still decides a round jar; when both refuse, the
+    error names both reasons.
+    """
+    from . import package_families as pf  # late import: keeps the module import order free
+
+    fit, refusal = None, ""
+    try:
+        fit = pf.oval_section_fit(scan_master)
+    except pf.PackageFamilyError as error:
+        refusal = str(error)
+    if fit is not None and fit.classification is not SectionShapeClass.ROUND:
+        loft = pf.fit_oval_bottle_on_scan_master(scan_master, actor_id=actor_id, fit=fit)
+        return loft, pf.section_fit_summary(fit)
+    detected = (
+        pf.section_fit_summary(fit)
+        if fit is not None
+        else f"ROUND by the side-wall roundness check (section-shape detection: {refusal})"
+    )
+    try:
+        state = fit_design_model(scan_master, actor_id=actor_id, automatic=True)
+    except (MeasureDesignError, ValueError) as error:
+        if fit is None:
+            raise MeasureDesignError(
+                "the software could not work out the package shape from this scan. "
+                f"Section-shape detection: {refusal}. Round (revolved) fit: {error}"
+            ) from error
+        # Round sections but no single revolve profile: loft the fitted round sections.
+        loft = pf.fit_oval_bottle_on_scan_master(scan_master, actor_id=actor_id, fit=fit)
+        return loft, f"{detected}; lofted from sections because the revolved fit refused ({error})"
+    note = f"section shape software-detected, not owner-confirmed: {detected}"
+    return replace(state, notes=(*state.notes, note)), detected
 
 
 def edit_dimensions(
