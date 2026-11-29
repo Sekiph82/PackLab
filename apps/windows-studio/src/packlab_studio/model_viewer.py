@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from .viewport import (
     Geometry,
+    MeshGeometry,
     PointCloudGeometry,
     SceneObjectKind,
     SurfacePointsGeometry,
@@ -51,6 +52,36 @@ _cache: OrderedDict[tuple[str, int, int], tuple[Geometry, str, int]] = OrderedDi
 _cache_lock = threading.Lock()
 
 
+def _is_part_artifact(path: str) -> bool:
+    """A project part file (``derived/parts``): stored in the mat frame, mm, Z up."""
+    parts = Path(path).parent
+    return parts.name == "parts" and parts.parent.name == "derived"
+
+
+def _turned(values: object) -> np.ndarray:
+    """Z-up coordinates -> the viewer's Y-up frame: (x, y, z) -> (-x, z, y), a rotation
+    (no mirror), the same one Measure & Design and Labels show their models with."""
+    array = np.asarray(values)
+    return np.stack([-array[:, 0], array[:, 2], array[:, 1]], axis=1)
+
+
+def _upright(geometry: Geometry) -> Geometry:
+    """The same geometry standing up in the view. Display only: the file is untouched."""
+    if isinstance(geometry, SurfacePointsGeometry):
+        return replace(
+            geometry,
+            points=_turned(geometry.points).astype(np.float32),  # type: ignore[arg-type]
+            normals=_turned(geometry.normals).astype(np.float32),
+        )
+    if isinstance(geometry, PointCloudGeometry):
+        return replace(geometry, points=tuple(map(tuple, _turned(geometry.points).tolist())))
+    return MeshGeometry(
+        tuple(map(tuple, _turned(geometry.vertices).tolist())),
+        geometry.triangles,
+        tuple(map(tuple, _turned(geometry.normals).tolist())) if geometry.normals else (),
+    )
+
+
 def _display(path: str, mtime_ns: int, size: int) -> tuple[Geometry, str]:
     """Read and decimate one model file; cached per file version so re-showing is instant."""
     key = (path, mtime_ns, size)
@@ -72,6 +103,9 @@ def _display(path: str, mtime_ns: int, size: int) -> tuple[Geometry, str]:
         # numpy arrays, about 28 bytes a point against ~215 for tuples
         note = f"{Path(path).name}: {count:,} photo-coloured surface points"
         count //= 8
+    if _is_part_artifact(path):
+        shown = _upright(shown)
+        note += ", shown upright"
     with _cache_lock:
         _cache[key] = (shown, note, count)
         while len(_cache) > 1 and sum(item[2] for item in _cache.values()) > CACHE_POINT_BUDGET:
