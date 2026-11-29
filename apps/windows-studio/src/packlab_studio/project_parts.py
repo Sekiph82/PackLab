@@ -22,7 +22,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import math
 import os
 import tempfile
 import threading
@@ -392,7 +391,18 @@ def depth_ranges(bands: list[dict[str, Any]], key: str) -> str:
 # ---------------------------------------------------------------- combine job
 
 
+# Bump when the scale estimate changes in a way the key below cannot see (the estimator
+# or isolation code itself): the key covers the inputs and constants, not the code.
 MARKER_SCALE_CACHE = "marker_scale_cache_v1"
+MARKER_SCALE_MAX = 1e6  # mm per reconstruction unit; anything larger is not a scan scale
+
+
+def _cv2_version() -> str:
+    try:
+        import cv2
+    except ImportError:
+        return "no-cv2"
+    return str(cv2.__version__)
 
 
 def marker_scale(model: Any) -> tuple[float, str, float]:
@@ -416,6 +426,16 @@ def marker_scale(model: Any) -> tuple[float, str, float]:
                 str(model.free_space_method),
                 md.ISOLATION_METHOD,
                 md.MAT_REFERENCE_ID,
+                # the mat constants and the marker detector the estimate is built on
+                repr(
+                    (
+                        md.MAT_MARKER_SIDE_MM,
+                        md.MAT_REFERENCE_BAR_MM,
+                        md.MAT_PRINT_UNCERTAINTY_MM,
+                        md.CORNER_PIXEL_SIGMA,
+                    )
+                ),
+                _cv2_version(),
             )
         ).encode()
     ).hexdigest()[:16]
@@ -427,9 +447,8 @@ def marker_scale(model: Any) -> tuple[float, str, float]:
             type(scale) is float
             and type(uncertainty) is float
             and isinstance(source, str)
-            and math.isfinite(scale)
-            and math.isfinite(uncertainty)
-            and scale > 0
+            and 0 < scale < MARKER_SCALE_MAX
+            and 0 <= uncertainty < scale
         ):
             return scale, source, uncertainty
     except (OSError, ValueError, KeyError, TypeError):

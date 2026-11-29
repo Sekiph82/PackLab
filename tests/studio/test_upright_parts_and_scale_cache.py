@@ -136,6 +136,11 @@ def test_marker_scale_is_recomputed_when_anything_it_depends_on_changes(scan) ->
         '{"mm_per_unit": -1.0, "source": "mat_markers", "uncertainty": 0.75}',
         '{"mm_per_unit": NaN, "source": "mat_markers", "uncertainty": 0.75}',
         '{"mm_per_unit": 128.25, "source": 7, "uncertainty": 0.75}',
+        '{"mm_per_unit": 128.25, "source": "mat_markers", "uncertainty": -0.75}',
+        '{"mm_per_unit": 128.25, "source": "mat_markers", "uncertainty": 500.0}',
+        '{"mm_per_unit": 1e300, "source": "mat_markers", "uncertainty": 0.75}',
+        '{"mm_per_unit": 128, "source": "mat_markers", "uncertainty": 0.75}',
+        '{"mm_per_unit": true, "source": "mat_markers", "uncertainty": 0.75}',
         "[1, 2, 3]",
     ],
 )
@@ -159,3 +164,23 @@ def test_a_folder_that_cannot_be_written_still_gives_the_scale(scan, monkeypatch
     assert pp.marker_scale(scan.model()) == (128.25, "mat_markers", 0.75)
     assert pp.marker_scale(scan.model()) == (128.25, "mat_markers", 0.75)
     assert len(scan.calls) == 2 and not list(scan.mvs.glob("*.tmp"))
+
+
+def test_the_cache_key_follows_the_mat_constants_and_the_detector(scan, monkeypatch) -> None:
+    pp.marker_scale(scan.model())
+    monkeypatch.setattr(md, "CORNER_PIXEL_SIGMA", md.CORNER_PIXEL_SIGMA + 0.25)
+    pp.marker_scale(scan.model())
+    monkeypatch.setattr(pp, "_cv2_version", lambda: "another-opencv")
+    pp.marker_scale(scan.model())
+    monkeypatch.setattr(pp, "MARKER_SCALE_CACHE", "marker_scale_cache_next")
+    pp.marker_scale(scan.model())
+    assert len(scan.calls) == 4
+
+
+def test_a_coloured_part_cloud_keeps_its_colours_when_turned() -> None:
+    from packlab_studio.viewport import PointCloudGeometry as Cloud
+
+    cloud = Cloud(((1.0, 2.0, 3.0), (4.0, 5.0, 6.0)), ((1, 2, 3), (4, 5, 6)))
+    turned = mv._upright(cloud)
+    assert turned.points == ((-1.0, 3.0, 2.0), (-4.0, 6.0, 5.0))
+    assert turned.colors == cloud.colors
