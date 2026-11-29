@@ -743,8 +743,9 @@ class QtRasterViewportAdapter:
         """Grid and axes underneath, then every object depth-tested against every other.
 
         All mesh faces share one far-to-near painter's order; all points share one
-        far-to-near splat buffer, and a point behind the nearest filled face (solved per
-        pixel on that face's plane) is dropped. So overlap never depends on object order.
+        far-to-near splat buffer, and a point behind the nearest opaque (SHADED) face,
+        solved per pixel on that face's plane, is dropped. Translucent faces hide no points.
+        So overlap never depends on object order.
         """
         image = QImage(size, QImage.Format.Format_ARGB32)
         if size.width() < 1 or size.height() < 1:
@@ -837,8 +838,8 @@ class QtRasterViewportAdapter:
     ) -> _Occluders | None:
         """Every mesh's faces in one far-to-near order; same projection as ``_project``.
 
-        Returns the nearest filled face per pixel for the point pass, or None when no
-        points need it or the faces are wireframe only.
+        Returns the nearest opaque (SHADED) face per pixel for the point pass, or None
+        when no points need it or the faces are see-through (SOLID, NORMALS, WIREFRAME).
         """
         mode = state.render_mode
         camera = state.camera
@@ -894,7 +895,9 @@ class QtRasterViewportAdapter:
                     painter.setPen(pens[last])
                     painter.setBrush(brushes[last])
                 painter.drawPolygon(polygon)
-        if not need_depth or mode is ViewportRenderMode.WIREFRAME:
+        if not need_depth or mode is not ViewportRenderMode.SHADED:
+            # Only opaque faces hide points: translucent SOLID/NORMALS fills keep the
+            # scan visible behind a design overlay (Measure & Design), wireframe too.
             return None
         # Face-ID buffer: Qt fills the same far-to-near polygons without antialiasing,
         # so each pixel ends up holding its nearest face (ID 0 = no face). Shifted half a

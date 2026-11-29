@@ -97,8 +97,8 @@ def _label(z_sign: float, color, radius: float = 40.0) -> PointCloudGeometry:
     return PointCloudGeometry(tuple(map(tuple, points.tolist())), (color,) * len(points))
 
 
-@pytest.mark.parametrize("mode", [ViewportRenderMode.SOLID, ViewportRenderMode.SHADED])
-def test_a_back_label_is_hidden_by_the_jar_and_a_front_label_shows(mode) -> None:
+def test_a_back_label_is_hidden_by_the_opaque_jar_and_a_front_label_shows() -> None:
+    mode = ViewportRenderMode.SHADED  # opaque: the mode Labels > Assembled renders in
     body = ("body", SceneObjectKind.DESIGN_MODEL, _jar())
     back = _service(
         [body, ("body-label-0", SceneObjectKind.LABEL, _label(-1, _RED))], render_mode=mode
@@ -120,15 +120,57 @@ def test_a_back_label_is_hidden_by_the_jar_and_a_front_label_shows(mode) -> None
     assert _rgb(both) == _GREEN
 
 
-def test_wireframe_mesh_does_not_hide_points() -> None:
+@pytest.mark.parametrize(
+    "mode", [ViewportRenderMode.SOLID, ViewportRenderMode.NORMALS, ViewportRenderMode.WIREFRAME]
+)
+def test_see_through_meshes_do_not_hide_points(mode) -> None:
     service = _service(
         [
             ("body", SceneObjectKind.DESIGN_MODEL, _jar()),
             ("body-label-0", SceneObjectKind.LABEL, _label(-1, _RED)),
         ],
-        render_mode=ViewportRenderMode.WIREFRAME,
+        render_mode=mode,
     )
     assert _RED in {_rgb(service, x, y) for x in range(90, 111, 2) for y in range(90, 111, 2)}
+
+
+def _capped_cylinder(radius: float, height: float = 100.0, segments: int = 96) -> MeshGeometry:
+    theta = np.linspace(0, 2 * math.pi, segments, endpoint=False)
+    vertices = [
+        (radius * math.cos(a), y, radius * math.sin(a)) for y in (0.0, height) for a in theta
+    ] + [(0.0, 0.0, 0.0), (0.0, height, 0.0)]
+    triangles = []
+    for i in range(segments):
+        j = (i + 1) % segments
+        triangles += [(i, j, segments + j), (i, segments + j, segments + i)]
+        triangles += [(2 * segments, j, i), (2 * segments + 1, segments + i, segments + j)]
+    return MeshGeometry(tuple(vertices), tuple(triangles))
+
+
+def test_measure_scan_stays_visible_inside_a_larger_translucent_design() -> None:
+    """Measure & Design: scan r 40 mm against a see-through (SOLID) design r 42 mm."""
+    rng = np.random.default_rng(3)
+    theta, height = rng.uniform(0, 2 * math.pi, 20_000), rng.uniform(0, 100, 20_000)
+    points = np.column_stack([40 * np.cos(theta), height, 40 * np.sin(theta)])
+    scan = PointCloudGeometry(tuple(map(tuple, points.tolist())))
+
+    def scan_pixels(mode, with_design: bool) -> int:
+        service = ViewportService(QtRasterViewportAdapter())
+        service.add_geometry("scan", SceneObjectKind.SCAN_MESH, scan)
+        if with_design:
+            service.add_geometry("design", SceneObjectKind.DESIGN_MODEL, _capped_cylinder(42.0))
+            service.select("design")  # yellow, so scan cyan stays countable
+        camera = ViewportCamera(yaw_degrees=0.0, pitch_degrees=20.0).fit(
+            _capped_cylinder(42.0).bounds
+        )  # one camera for every render, so pixel counts compare
+        service.state = service._state(
+            camera=camera, grid_visible=False, axes_visible=False, render_mode=mode
+        )
+        return _count(service, (0x4C, 0xC9, 0xF0))
+
+    alone = scan_pixels(ViewportRenderMode.SOLID, False)
+    assert scan_pixels(ViewportRenderMode.SOLID, True) >= 0.95 * alone  # see-through
+    assert scan_pixels(ViewportRenderMode.SHADED, True) < 0.05 * alone  # opaque hides it
 
 
 def test_overlays_stay_on_top_and_axes_stay_underneath() -> None:
@@ -242,7 +284,7 @@ def test_back_of_a_capped_jar_label_is_hidden_and_the_front_kept(capped_jar, yaw
     colors = (_GREEN,) * len(front) + (_MAGENTA,) * len(back)
     label = PointCloudGeometry(tuple(map(tuple, np.vstack([front, back]).tolist())), colors)
     alone = PointCloudGeometry(tuple(map(tuple, front.tolist())), (_GREEN,) * len(front))
-    for mode in (ViewportRenderMode.SOLID, ViewportRenderMode.SHADED):
+    for mode in (ViewportRenderMode.SHADED,):  # opaque, as Labels > Assembled renders
         scene = [
             ("body", SceneObjectKind.DESIGN_MODEL, body),
             ("body-label-0", SceneObjectKind.LABEL, label),

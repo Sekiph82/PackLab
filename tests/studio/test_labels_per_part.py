@@ -23,6 +23,7 @@ from packlab_studio.design_workbench import (
 )
 from packlab_studio.navigation import Route
 from packlab_studio.shell import StudioMainWindow
+from packlab_studio.viewport import ViewportRenderMode
 
 SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40" viewBox="0 0 200 40">'
@@ -307,6 +308,8 @@ def test_assembled_shows_both_parts_labels_with_the_placement(app, tmp_path, mon
         labels.show_part("body")
         labels.show_part("assembled")
         assert labels.assembled_viewer.isVisibleTo(labels)
+        # Opaque, so the body hides labels on its far side (SOLID is see-through).
+        assert labels.assembled_viewer.service.state.render_mode is ViewportRenderMode.SHADED
         assert not labels.render_button.isEnabled()
         assert "one Design Model at a time" in labels.status.text()
         shown = {object_id: geometry for object_id, _kind, geometry in labels.assembled_geometry}
