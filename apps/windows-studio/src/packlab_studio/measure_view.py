@@ -117,8 +117,8 @@ class MeasureDesignView(QWidget):
         self._promoted: tuple[md.Frame, str] | None = None
         self._model_project: str | None = None  # project the loaded model was opened in
         self._saved: tuple[str, str] | None = None  # (revision id, status) of the last save
-        # The fit in flight: (token, Scan Master revision id, project id), or None.
-        self._fit_job: tuple[object, str, str | None] | None = None
+        # The fit in flight: (token, Scan Master revision id, project id, part), or None.
+        self._fit_job: tuple[object, str, str | None, str | None] | None = None
         self._fit_done.connect(self._fit_finished)
         self.saved_design_path: Path | None = None
         self.dirty = False
@@ -946,6 +946,7 @@ class MeasureDesignView(QWidget):
         if self._fit_job is not None:
             self.status.setText(f"{label}: still working on the last press")
             return
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)  # promoting writes a mesh
         try:
             promoted = self._scan_master_for_fit()
             if self._design_is_current() and self.design is not None:
@@ -959,6 +960,7 @@ class MeasureDesignView(QWidget):
             self.status.setText(f"{label} failed: {error}")
             return
         finally:
+            QGuiApplication.restoreOverrideCursor()
             self._sync_buttons()
         scan_master, actor = self.scan_master, self.actor.text().strip() or "owner"
         if not self.background_fit:
@@ -970,7 +972,12 @@ class MeasureDesignView(QWidget):
             )
             return
         current = getattr(self.project_manager, "current", None)
-        job = (object(), scan_master.revision_id, None if current is None else current.project_id)
+        job = (
+            object(),
+            scan_master.revision_id,
+            None if current is None else current.project_id,
+            self.loaded_part,
+        )
         self._fit_job = job
         self.status.setText(
             f"{label}: {promoted}working out the shape… the window stays usable; the other "
@@ -988,22 +995,31 @@ class MeasureDesignView(QWidget):
             except RuntimeError:
                 pass  # the view was closed while fitting
 
-        threading.Thread(target=work, name="packlab-fit-design", daemon=True).start()
+        try:
+            threading.Thread(target=work, name="packlab-fit-design", daemon=True).start()
+        except Exception as error:  # no thread to be had: never leave the steps locked
+            self._fit_job = None
+            self.status.setText(f"{label} failed: could not start the work ({error})")
+            self._sync_buttons()
 
     def _fit_finished(self, job: object, promoted: str, result: object) -> None:
         label = "Fit Design Model"
         if self._fit_job is None or job is not self._fit_job:
             return  # a stale worker (the view moved on)
-        _token, revision_id, project_id = self._fit_job
+        _token, revision_id, project_id, part = self._fit_job
         self._fit_job = None
         current = getattr(self.project_manager, "current", None)
         same_project = (None if current is None else current.project_id) == project_id
-        if not same_project or getattr(self.scan_master, "revision_id", None) != revision_id:
-            # Another project, model or Scan Master was chosen meanwhile: this result is for
-            # something no longer on screen and must not be saved under it.
+        if (
+            not same_project
+            or getattr(self.scan_master, "revision_id", None) != revision_id
+            or self.loaded_part != part  # the save goes under the part on screen
+        ):
+            # Another project, part, model or Scan Master was chosen meanwhile: this result
+            # is for something no longer on screen and must not be saved under it.
             self.status.setText(
-                f"{label}: not used - the Scan Master changed while the shape was being "
-                "worked out. Press 4. Fit Design Model again."
+                f"{label}: not used - the part or its Scan Master changed while the shape was "
+                "being worked out. Press 4. Fit Design Model again."
             )
             self._sync_buttons()
             return

@@ -116,3 +116,31 @@ def test_a_fit_finishing_in_another_project_is_not_saved_there(window, measured,
     assert "not used" in view.status.text()
     assert view.design is None
     assert window.project_manager.selected_design_model() is None
+
+
+def test_a_fit_is_not_saved_under_a_part_chosen_meanwhile(window, measured) -> None:  # noqa: F811
+    """The save goes under the part on screen: a result started for one part must not land
+    under another that happens to show the same Scan Master."""
+    view, gate, threads = measured
+    manager = window.project_manager
+    view.fit_button.click()
+    _pump(lambda: threads)
+    view.loaded_part = "closure"
+    gate.set()
+    _pump(lambda: view._fit_job is None)
+    assert "not used" in view.status.text() and view.design is None
+    assert manager.selected_design_model() is None
+    assert manager.part_design_model("closure") is None
+
+
+def test_no_worker_to_be_had_leaves_the_steps_usable(measured, monkeypatch) -> None:
+    view, _gate, threads = measured
+
+    def no_thread(*_args, **_kwargs):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading, "Thread", no_thread)
+    view.fit_button.click()
+    assert view._fit_job is None and not threads
+    assert "could not start the work" in view.status.text()
+    assert view.fit_button.isEnabled() and view.promote_button.isEnabled()
