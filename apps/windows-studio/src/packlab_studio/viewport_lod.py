@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .viewport import Geometry, MeshGeometry, PointCloudGeometry
+from .viewport import Geometry, MeshGeometry, PointCloudGeometry, SurfacePointsGeometry
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +68,9 @@ def display_geometry(geometry: Geometry, policy: LODPolicy) -> tuple[Geometry, L
     """Return an immutable display representation and leave source geometry untouched."""
 
     source_count = geometry_count(geometry)
+    if isinstance(geometry, SurfacePointsGeometry):
+        # Thinned per frame by the renderer (random order): never decimated here.
+        return geometry, LODPolicy(max(policy.display_budget, source_count)).plan(source_count)
     plan = policy.plan(source_count)
     if plan.stride == 1:
         return geometry, plan

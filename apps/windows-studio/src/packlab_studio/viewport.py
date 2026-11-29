@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Self
+from typing import Self, cast
 
 import numpy as np
 from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPolygonF
 
+from packlab_core.photo_surface import PLY_MARK
 from packlab_core.visual_reference import VisualReferenceRecord
 
 
@@ -71,6 +73,38 @@ class PointCloudGeometry:
     @property
     def bounds(self) -> Bounds:
         return _bounds(self.points)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SurfacePointsGeometry(PointCloudGeometry):
+    """An oriented surface sampling (packlab_core.photo_surface): millions of points.
+
+    Kept as numpy arrays, not tuples (``points`` is a float32 (N, 3) array and ``colors``
+    stays empty; the colours are in ``packed``). The points are in random order, so any
+    leading part is an even, thinner sampling: a frame draws only as many as the zoom
+    can show, and none whose outward normal points away from the viewer - the far side
+    of the part never shows through the gaps of the near side.
+    """
+
+    packed: np.ndarray = field(default_factory=lambda: np.empty(0, np.uint32))  # ARGB
+    normals: np.ndarray = field(default_factory=lambda: np.empty((0, 3), np.float32))
+    spacing: float = 0.0  # mean distance between neighbouring samples, model units
+
+    # Arrays cannot be compared field by field: one geometry is equal only to itself.
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    def __hash__(self) -> int:
+        return id(self)
+
+    @property
+    def bounds(self) -> Bounds:
+        values = np.asarray(self.points)
+        low, high = values.min(axis=0), values.max(axis=0)
+        return Bounds(
+            (float(low[0]), float(low[1]), float(low[2])),
+            (float(high[0]), float(high[1]), float(high[2])),
+        )
 
 
 Geometry = MeshGeometry | PointCloudGeometry
@@ -178,12 +212,17 @@ def _load_ply(data: bytes) -> Geometry:
     newline = data.find(b"\n", marker)
     body_start = newline + 1 if newline >= 0 else len(data)
     fmt = ""
+    surface_spacing: float | None = None  # set by PackLab's oriented surface samplings
     elements: list[PlyElement] = []
     for raw in data[:marker].decode("ascii", "replace").splitlines()[1:]:
         parts = raw.split()
         try:
             if parts[:1] == ["format"]:
                 fmt = parts[1]
+            elif parts[:1] == ["comment"]:
+                if parts[1:3] == [PLY_MARK, "spacing"]:
+                    with contextlib.suppress(IndexError, ValueError):  # a comment is never fatal
+                        surface_spacing = float(parts[3])
             elif parts[:1] == ["element"]:
                 elements.append((parts[1], int(parts[2]), []))
             elif parts[:2] == ["property", "list"]:
@@ -207,6 +246,22 @@ def _load_ply(data: bytes) -> Geometry:
         raise ViewportLoadError(ViewportErrorCode.EMPTY, "PLY has no vertices")
     if not np.isfinite(xyz).all():
         raise _ply_corrupt("PLY vertex positions are not finite")
+    surface_columns = ("nx", "ny", "nz", "red", "green", "blue")
+    if (
+        surface_spacing is not None
+        and 0 < surface_spacing < _SURFACE_MAX_SPACING
+        and not len(faces)
+        and all(name in columns for name in surface_columns)
+    ):
+        normals = np.stack([columns[name] for name in ("nx", "ny", "nz")], axis=1)
+        red, green, blue = (columns[name].astype(np.uint32) & 255 for name in surface_columns[3:])
+        return SurfacePointsGeometry(
+            cast("tuple[Point3, ...]", xyz.astype(np.float32)),
+            (),
+            (0xFF000000 | (red << 16) | (green << 8) | blue).astype(np.uint32),
+            np.nan_to_num(normals.astype(np.float32)),
+            surface_spacing,
+        )
     vertices: tuple[Point3, ...] = tuple(map(tuple, xyz.tolist()))
     if len(faces):
         triangles: list[Triangle] = []
@@ -654,6 +709,49 @@ def _geometry_points(geometry: Geometry) -> tuple[Point3, ...]:
     return geometry.vertices if isinstance(geometry, MeshGeometry) else geometry.points
 
 
+# Oriented surface samplings: neighbouring drawn samples are kept about this many
+# pixels apart (thinner when zoomed out), and each is splatted wide enough to close the
+# gaps a random sampling leaves.
+_SURFACE_SPACING_PX = 0.7
+_SURFACE_SPLAT_PER_SPACING = 2.5
+_SURFACE_MAX_SPLAT_PX = 9
+_SURFACE_MAX_SPACING = 1e6  # model units; a larger header value is not a sampling
+
+
+def _facing_surface(
+    geometry: SurfacePointsGeometry, camera: ViewportCamera, size: QSize
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """What to draw of an oriented surface sampling this frame: (points, packed colours,
+    splat size in pixels). Thinned to the zoom, and without the samples turned away."""
+
+    points = np.asarray(geometry.points)
+    total = len(points)
+    if not total:
+        return points, geometry.packed, 1
+    pixels_per_unit = min(size.width(), size.height()) * 0.8 / max(camera.distance, 1e-9)
+    spacing_px = geometry.spacing * pixels_per_unit  # between neighbours, all samples drawn
+    share = min(1.0, spacing_px / _SURFACE_SPACING_PX) ** 2
+    count = max(1, min(total, math.ceil(total * share)))
+    drawn_px = spacing_px * math.sqrt(total / count)
+    splat = min(_SURFACE_MAX_SPLAT_PX, max(1, math.ceil(drawn_px * _SURFACE_SPLAT_PER_SPACING)))
+    # The eye in model coordinates: the view is rigid, so its rows come from three probes.
+    tx, ty, tz = camera.target
+    origin = np.array(_view(tx, ty, tz, camera))
+    rotation = np.array(
+        [
+            np.array(_view(tx + ax, ty + ay, tz + az, camera)) - origin
+            for ax, ay, az in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        ]
+    )  # row i: model axis i in (right, up, depth)
+    eye = np.array([tx, ty, tz]) + rotation @ (
+        np.array([-camera.pan_x, -camera.pan_y, 0.0]) - origin
+    )
+    points = points[:count]
+    toward = np.einsum("ij,ij->i", geometry.normals[:count], eye.astype(np.float32) - points)
+    keep = toward > 0
+    return points[keep], geometry.packed[:count][keep], splat
+
+
 def _view(x, y, z, camera: ViewportCamera):  # floats or numpy arrays
     """Model point -> camera (right, up, depth): the one view transform every path uses.
 
@@ -801,6 +899,8 @@ class QtRasterViewportAdapter:
         return QPointF(sx, sy)
 
     def _cached(self, geometry: Geometry) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+        if isinstance(geometry, SurfacePointsGeometry):  # already arrays: nothing to convert
+            return np.asarray(geometry.points), geometry.packed, np.empty((0, 3), np.int64)
         cached = self._arrays.pop(id(geometry), None)  # re-inserted last: LRU order
         if cached is None or cached[0] is not geometry:
             points = np.asarray(_geometry_points(geometry), dtype=np.float64).reshape(-1, 3)
@@ -957,8 +1057,12 @@ class QtRasterViewportAdapter:
         ``_project``. Points behind the nearest filled mesh face are dropped."""
 
         arrays, colors = [], []
+        size_px = max(1, state.point_size)
         for geometry, color in clouds:
             points, packed, _faces = self._cached(geometry)
+            if isinstance(geometry, SurfacePointsGeometry):
+                points, packed, splat = _facing_surface(geometry, state.camera, size)
+                size_px = max(size_px, splat)
             arrays.append(points)
             colors.append(
                 packed if packed is not None else np.full(len(points), color.rgba(), np.uint32)
@@ -976,7 +1080,6 @@ class QtRasterViewportAdapter:
         visible &= (sx > -2) & (sx < width + 2) & (sy > -2) & (sy < height + 2)
         order = np.nonzero(visible)[0]
         order = order[np.argsort(-z2[order], kind="stable")]  # far first, near wins
-        size_px = max(1, state.point_size)
         half = size_px // 2
         # A margin wider than any splat lets every offset write without bounds checks
         # (visible points are within 2 px of the frame); the margin is cropped after.

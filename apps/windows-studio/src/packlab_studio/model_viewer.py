@@ -27,6 +27,7 @@ from .viewport import (
     Geometry,
     PointCloudGeometry,
     SceneObjectKind,
+    SurfacePointsGeometry,
     ViewportCamera,
     ViewportLoadError,
     ViewportService,
@@ -67,6 +68,10 @@ def _display(path: str, mtime_ns: int, size: int) -> tuple[Geometry, str]:
     shown_note = "" if plan.stride == 1 else f", showing {plan.display_count:,}"
     note = f"{Path(path).name}: {geometry_count(geometry):,}{colored} {kind}{shown_note}"
     count = len(shown.points if isinstance(shown, PointCloudGeometry) else shown.vertices)
+    if isinstance(shown, SurfacePointsGeometry):
+        # numpy arrays, about 28 bytes a point against ~215 for tuples
+        note = f"{Path(path).name}: {count:,} photo-coloured surface points"
+        count //= 8
     with _cache_lock:
         _cache[key] = (shown, note, count)
         while len(_cache) > 1 and sum(item[2] for item in _cache.values()) > CACHE_POINT_BUDGET:
@@ -88,7 +93,13 @@ def _fit_box(geometries: list[Geometry]) -> Box | None:
     A few far SfM outliers cannot shrink the model or push it off-centre."""
     arrays = [
         np.asarray(
-            item.points if isinstance(item, PointCloudGeometry) else item.vertices, dtype=float
+            # random order: the first 200k of a surface sampling stand for all of it
+            item.points[:200_000]
+            if isinstance(item, SurfacePointsGeometry)
+            else item.points
+            if isinstance(item, PointCloudGeometry)
+            else item.vertices,
+            dtype=float,
         ).reshape(-1, 3)
         for item in geometries
     ]

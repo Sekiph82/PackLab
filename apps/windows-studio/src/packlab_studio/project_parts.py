@@ -19,6 +19,7 @@ Body cloud used by Measure & Design is unchanged.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import tempfile
@@ -89,6 +90,9 @@ class PartState:
     cloud: Path | None  # what the viewer shows for this part
     record: dict[str, Any] | None
     interior: PartScan | None = None  # newest body-interior scan (Body only)
+    # Photo-coloured display surface of the combined part (visual only; ``cloud`` stays
+    # the geometry everything is measured on).
+    photo: Path | None = None
 
 
 def part_scans(
@@ -209,7 +213,17 @@ def part_states(
                 reason = tr("merged cloud missing or changed on disk; combine again")
                 states[part] = PartState(part, up, fl, "ready", reason, up.model, None)
             else:
-                states[part] = PartState(part, up, fl, "combined", "", cloud, record)
+                photo = None
+                if record.get("photo_artifact_path"):
+                    with contextlib.suppress(Exception):
+                        photo = layout.path(
+                            "derived", str(record["photo_artifact_path"]).removeprefix("derived/")
+                        )
+                    if photo is not None and not (
+                        photo.is_file() and _stat(photo) == record.get("photo_stat")
+                    ):
+                        photo = None  # missing or changed: the cloud is shown instead
+                states[part] = PartState(part, up, fl, "combined", "", cloud, record, photo=photo)
     for part, scans_of_part in scans.items():
         if "interior" in scans_of_part:
             states[part] = replace(states[part], interior=scans_of_part["interior"])
@@ -424,6 +438,56 @@ def write_cloud(folder: Path, part: str, points: np.ndarray, colors: np.ndarray 
     return _write_atomic(folder, part, lambda path: o3d.io.write_point_cloud(path, cloud))
 
 
+def write_photo_surface(
+    folder: Path,
+    part: str,
+    mesh: Path,
+    builds: list[tuple[Path, np.ndarray, int]],
+    cancelled: Callable[[], bool] = lambda: False,
+) -> tuple[Path | None, dict[str, Any]]:
+    """The scans' photos laid on the merged part surface, for looking at (labels, print).
+
+    ``builds``: per source scan its Build-model ``outputs/mvs`` folder, the 4x4 matrix
+    from that scan's units into the merged frame, and a rank (0 = the reference scan,
+    whose photos are used wherever they show the surface). Returns the file (None when
+    there is nothing to show) and the record fields describing it. Visual only.
+    """
+    import open3d as o3d
+
+    from packlab_core import photo_surface as ps
+
+    views = []
+    for mvs_dir, matrix, rank in builds:
+        views += ps.build_views(mvs_dir, np.linalg.inv(np.asarray(matrix, dtype=float)), rank)
+    if not views:
+        return None, {"photo_unavailable": "the scans' depth maps and photos were not found"}
+    surface_mesh = o3d.io.read_triangle_mesh(mesh)
+    surface = ps.photo_surface(
+        np.asarray(surface_mesh.vertices),
+        np.asarray(surface_mesh.triangles),
+        views,
+        cancelled=cancelled,
+    )
+    if not len(surface.points):
+        return None, {"photo_unavailable": "no photo shows the part surface"}
+
+    def write(path: Path) -> bool:
+        ps.write_ply(path, surface)
+        return True
+
+    target = _write_atomic(folder, f"{part}-photo", write)
+    return target, {
+        "photo_artifact_path": f"derived/parts/{target.name}",
+        "photo_stat": _stat(target),
+        "photo_status": "visual_only_not_a_measurement",
+        "photo_method": ps.METHOD,
+        "photo_point_count": len(surface.points),
+        "photo_spacing_mm": round(float(surface.spacing), 4),
+        "photo_views": len(views),
+        "photo_full_resolution_views": sum(view.source is not None for view in views),
+    }
+
+
 MESH_METHOD = "open3d_poisson_depth8_outward_normals_bbox_crop_2mm_v2"
 
 
@@ -625,6 +689,8 @@ class ScenePanel(QWidget):
         part = self.view["part"]
         state = self.states.get(part or "")
         paths = [state.cloud] if state is not None and state.cloud is not None else []
+        if paths and state is not None and state.photo is not None:
+            paths = [state.photo]  # same part, same frame, with the photos on it
         if part == "body" and self.interior[0] == "merged":
             paths = [cast(Path, self.interior[2])]  # Body + scanned interior
         if part == "assembled":
@@ -1102,6 +1168,38 @@ class ScenePanel(QWidget):
                     return finish("cancelled")
                 mesh = write_mesh(folder, part, result.points)
                 written.append(mesh)
+                if cancelled():
+                    return finish("cancelled")
+                jobs.update_progress(job_id, 0.94, tr("Laying the photos on the part surface"))
+                try:  # display only: a failure here never fails the combine
+                    folders = {
+                        item.scan_id: cast(PartScan, scan).model.parent
+                        for item, scan in zip(inputs, (state.upright, state.flipped), strict=True)
+                    }
+                    photo, photo_fields = write_photo_surface(
+                        folder,
+                        part,
+                        mesh,
+                        [
+                            (
+                                folders[item.scan_id],
+                                item.matrix,
+                                0 if item.scan_id == result.reference_id else 1,
+                            )
+                            for item in result.alignments
+                        ],
+                        cancelled,
+                    )
+                except Exception as error:
+                    # the error text can hold local paths: only its kind is stored
+                    photo, photo_fields = None, {"photo_unavailable": type(error).__name__}
+                if cancelled():
+                    if photo is not None:
+                        written.append(photo)
+                    return finish("cancelled")
+                if photo is not None:
+                    written.append(photo)
+                record.update(photo_fields)
                 verification = str(getattr(result, "verification", "GATE_PASSED"))
                 record["verification"] = verification
                 if verification == OWNER_CONFIRMED:
@@ -1525,11 +1623,19 @@ class ScenePanel(QWidget):
                 committed = True
             except Exception as failure:
                 outcome, error = "failed", str(failure)
+        layout = self.projects.layout
         if not committed:
             self._discard(written)
-        elif previous and previous.get("artifact_path") and self.projects.layout is not None:
-            old = str(previous["artifact_path"]).removeprefix("derived/")
-            self._discard([self.projects.layout.path("derived", old)])  # replaced: orphaned
+        elif layout is not None:
+            if previous and previous.get("artifact_path"):
+                old = str(previous["artifact_path"]).removeprefix("derived/")
+                self._discard([layout.path("derived", old)])  # replaced: orphaned
+            # The photo surface is display only and large: keep only the stored one.
+            current = Path(str((record or {}).get("photo_artifact_path"))).name
+            for stale in layout.path("derived", "parts").glob(f"{part}-photo-*.ply"):
+                if stale.name != current:
+                    with contextlib.suppress(OSError):
+                        stale.unlink()
         if outcome == "cancelled":
             self.jobs.finish_cancel(job_id)
         elif outcome == "failed":
@@ -1555,7 +1661,7 @@ class ScenePanel(QWidget):
         kept = {
             str(record.get(key))
             for record in (self.projects.part_merges() if root is not None else {}).values()
-            for key in ("artifact_path", "mesh_artifact_path")
+            for key in ("artifact_path", "mesh_artifact_path", "photo_artifact_path")
         }
         placement = self.projects.part_placement() if root is not None else None
         kept |= {str(path) for path in (placement or {}).get("artifacts", {}).values()}

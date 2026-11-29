@@ -61,6 +61,7 @@ class DepthMap:
     rotation: np.ndarray  # 3x3 world -> camera
     center: np.ndarray  # camera centre in world units
     depth: np.ndarray  # (height, width) float32, 0 where unknown
+    image: str = ""  # the photo's file name as OpenMVS stored it (may hold a folder)
 
 
 def read_dmap(path: Path) -> DepthMap:
@@ -74,6 +75,7 @@ def read_dmap(path: Path) -> DepthMap:
         image_w, image_h, width, height = struct.unpack_from("<4I", data, 4)
         offset = 4 + 16 + 8  # sizes, then depth range (2 x float32)
         (name_size,) = struct.unpack_from("<H", data, offset)
+        image = data[offset + 2 : offset + 2 + name_size].decode("utf-8", "replace")
         offset += 2 + name_size
         (neighbours,) = struct.unpack_from("<I", data, offset)
         offset += 4 + 4 * neighbours
@@ -90,7 +92,7 @@ def read_dmap(path: Path) -> DepthMap:
         raise FreeSpaceFilterError(f"{Path(path).name}: empty depth map")
     intrinsics[0] *= width / image_w
     intrinsics[1] *= height / image_h
-    return DepthMap(intrinsics, rotation, center, depth)
+    return DepthMap(intrinsics, rotation, center, depth, image)
 
 
 def write_dmap(path: Path, view: DepthMap, image_size: tuple[int, int] | None = None) -> None:
@@ -103,11 +105,13 @@ def write_dmap(path: Path, view: DepthMap, image_size: tuple[int, int] | None = 
     intrinsics[1] *= image_h / height
     valid = view.depth[view.depth > 0]
     low, high = (float(valid.min()), float(valid.max())) if len(valid) else (0.0, 0.0)
+    name = view.image.encode("utf-8")
     Path(path).write_bytes(
         struct.pack("<HBB", _DMAP_MAGIC, _HAS_DEPTH, 0)
         + struct.pack("<4I", image_w, image_h, width, height)
         + struct.pack("<2f", low, high)
-        + struct.pack("<H", 0)
+        + struct.pack("<H", len(name))
+        + name
         + struct.pack("<I", 0)
         + intrinsics.tobytes()
         + view.rotation.astype("<f8").tobytes()
