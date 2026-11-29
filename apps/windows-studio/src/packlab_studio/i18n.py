@@ -609,6 +609,7 @@ TURKISH: dict[str, str] = {
     "Re-apply labels to the new Design Model": "Etiketleri yeni Tasarım Modeline yeniden uygula",
     "The Blender mockup renders one Design Model at a time: select Body or Closure to render each part. Assembled shows both parts with their labels below.": "Blender maketi aynı anda tek bir Tasarım Modeli işler: her parçayı işlemek için Gövde veya Kapak seçin. Kapaklı ambalaj, iki parçayı etiketleriyle birlikte aşağıda gösterir.",
     "Assembled preview: Body + Closure Design Models, mm_unverified; visual only.": "Kapaklı önizleme: Gövde + Kapak Tasarım Modelleri, mm_unverified (ölçü henüz doğrulanmadı); yalnızca görsel.",
+    "Preview: Design Model, {count} of {zones} label(s) drawn (a label shows once it has artwork); mm_unverified, visual only.": "Önizleme: Tasarım Modeli, {zones} etiketten {count} tanesi çizildi (etiket, görseli eklenince görünür); mm_unverified (ölçü henüz doğrulanmadı), yalnızca görsel.",
     "Open a project with Body and Closure parts first.": "Önce Gövde ve Kapak parçaları olan bir proje açın.",
     "{part}: {count} label(s) restored on Design Model {revision}.": "{part}: {count} etiket Tasarım Modeli {revision} üzerine geri yüklendi.",
     "Saved in the project ({part} labels, Design Model {revision}).": "Projeye kaydedildi ({part} etiketleri, Tasarım Modeli {revision}).",

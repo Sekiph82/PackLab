@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -276,13 +277,14 @@ class LabelsView(QWidget):
         left.addWidget(model_box)
         left.addWidget(zone_box)
         left.addWidget(labels_box)
-        # Assembled (PL-0487): both parts' Design Models + labels, placed (preview only).
+        # 3D preview (visual only): the open Design Model with its labels, or - for
+        # Assembled with a placed closure (PL-0487) - both parts' models and labels.
         self.assembled_viewer = ModelViewerView()
         self.assembled_viewer.setObjectName("packlab.labels.assembled-viewer")
         self.assembled_viewer.open_button.hide()
         self.assembled_viewer.reload_button.hide()
         self.assembled_viewer.setMinimumSize(QSize(320, 320))
-        self.assembled_viewer.hide()
+        self._preview_model: str | None = None  # revision the preview camera was fitted to
         right = QVBoxLayout()
         right.addWidget(render_box)
         right.addWidget(self.assembled_viewer, 1)
@@ -319,6 +321,53 @@ class LabelsView(QWidget):
             self.status.setText(action())
         except Exception as error:  # every core refusal is shown, never swallowed
             self.status.setText(f"Not done: {_text_error(error)}")
+        self._show_model_preview()
+
+    def _show_model_preview(self) -> None:
+        """Live 3D preview of the open Design Model with its label zones and artwork.
+
+        Visual only, mm_unverified. Opaque (SHADED), so the body hides labels on its far
+        side. The camera is fitted when another model is opened and kept while labels change.
+        """
+        session = self.workbench.session
+        if session is None:
+            return
+        service = ViewportService(self.assembled_viewer.service.adapter)
+        mesh = session.label_preview.mesh
+        service.add_geometry(
+            "design-model",
+            SceneObjectKind.DESIGN_MODEL,
+            MeshGeometry(_display(np.asarray(mesh.vertices)), mesh.triangles),
+        )
+        count = 0
+        for index, entry in enumerate(self.workbench.labels):
+            points, colors = label_preview_points(session, entry)
+            if not len(points):
+                continue
+            service.add_geometry(
+                f"label-{index}",
+                SceneObjectKind.LABEL,
+                PointCloudGeometry(_display(points), tuple(map(tuple, colors.tolist()))),
+            )
+            count += 1
+        service.set_render_mode(ViewportRenderMode.SHADED)
+        revision = session.model.revision_id
+        if revision == self._preview_model:
+            service.state = replace(
+                service.state, camera=self.assembled_viewer.service.state.camera
+            )
+        self.assembled_viewer.service = service
+        if revision == self._preview_model:
+            self.assembled_viewer.redraw()
+        else:
+            self.assembled_viewer.fit()
+            self._preview_model = revision
+        self.assembled_viewer.status.setText(
+            tr(
+                "Preview: Design Model, {count} of {zones} label(s) drawn (a label shows "
+                "once it has artwork); mm_unverified, visual only."
+            ).format(count=count, zones=len(self.workbench.labels))
+        )
 
     @property
     def selected_entry(self) -> LabelZoneEntry | None:
@@ -540,7 +589,6 @@ class LabelsView(QWidget):
         self._loaded_project_key = None
         self.stale_document = None
         self._set_kinds(part)
-        self.assembled_viewer.setVisible(part == "assembled")
         self.mockup_preview.setVisible(part != "assembled")
         self.project_changed()
 
@@ -681,12 +729,6 @@ class LabelsView(QWidget):
         <- closure_design. Preview only; geometry authority stays with each Design Model.
         The result is cached until a Design Model, label document or placement changes.
         """
-        self.assembled_geometry = []
-        self.assembled_viewer.service = ViewportService(self.assembled_viewer.service.adapter)
-        self.assembled_viewer.redraw()
-        if self.workbench.session is not None:
-            self.workbench.close_document()  # editing happens on Body / Closure
-        self._loaded_project_key = None
         mockup_note = tr(
             "The Blender mockup renders one Design Model at a time: select Body or Closure "
             "to render each part. Assembled shows both parts with their labels below."
@@ -696,15 +738,42 @@ class LabelsView(QWidget):
             return
         status, record, _placed = self.placement_provider()
         if status != "placed" or record is None:
-            self.status.setText(
-                tr(
-                    "Assembled labels need the closure placed on the body: select Assembled "
-                    "in Scene and use Place closure on body."
-                )
-                + " "
-                + mockup_note
+            # No separate Body + Closure placement (e.g. the package was scanned only as
+            # one assembled part): label the project's own Design Model, with its preview.
+            self.assembled_geometry = []
+            manager = self.project_manager
+            separate_parts = any(
+                manager.part_design_model(part) is not None for part in ("body", "closure")
             )
+            if not separate_parts:
+                self.use_project_model(automatic=True)
+            elif self.workbench.session is not None:
+                self.workbench.close_document()  # editing happens on Body / Closure
+                self._loaded_project_key = None
+            if separate_parts or self.workbench.session is None:
+                self.assembled_viewer.service = ViewportService(
+                    self.assembled_viewer.service.adapter
+                )
+                self.assembled_viewer.redraw()
+                self._preview_model = None
+                self.status.setText(
+                    tr(
+                        "Assembled labels need the closure placed on the body: select "
+                        "Assembled in Scene and use Place closure on body."
+                    )
+                    + " "
+                    + mockup_note
+                )
+            else:
+                self._show_model_preview()
             return
+        self.assembled_geometry = []
+        self.assembled_viewer.service = ViewportService(self.assembled_viewer.service.adapter)
+        self.assembled_viewer.redraw()
+        self._preview_model = None
+        if self.workbench.session is not None:
+            self.workbench.close_document()  # editing happens on Body / Closure
+        self._loaded_project_key = None
         try:
             key = self._assembled_key(record)
             if self._assembled_cache is not None and self._assembled_cache[0] == key:
