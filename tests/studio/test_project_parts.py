@@ -136,9 +136,9 @@ def test_combine_part_runs_off_ui_thread_persists_and_reopens(app, project, tmp_
 
     threads = []
 
-    def aligner(*scans):
+    def aligner(*scans, **options):
         threads.append(threading.current_thread())
-        return align_part_pair(*scans)
+        return align_part_pair(*scans, **options)
 
     panel = _panel(project, entries, aligner=aligner)
     assert panel.states["body"].status == "ready"
@@ -155,6 +155,9 @@ def test_combine_part_runs_off_ui_thread_persists_and_reopens(app, project, tmp_
     assert state.status == "combined" and state.cloud.parent == root / "derived" / "parts"
     record = project.part_merges()["body"]
     assert record["metric_status"] == "METRIC_UNVERIFIED"
+    # a pair the gates accept carries no trace of a confirmation
+    assert record["verification"] == "GATE_PASSED"
+    assert not {"owner_confirmed_at", "confirmation", "confirmation_kind"} & set(record)
     assert [s["view"] for s in record["sources"]] == ["upright", "flipped"]
     assert record["sources"][1]["package_sha256"] == entries[1].package_sha256
     assert record["file_sha256"] == hashlib.sha256(state.cloud.read_bytes()).hexdigest()
@@ -182,7 +185,7 @@ def test_refused_alignment_is_stored_and_shown(app, project) -> None:
         _entry(_build(root, "lid-flip", _jar(rng, True)), "closure_flipped"),
     ]
 
-    def refuse(*_scans):
+    def refuse(*_scans, **_options):
         raise MultiScanAlignmentError("height profile mismatch 4.0 mm > 1.0 mm")
 
     panel = _panel(project, entries, aligner=refuse)
@@ -210,7 +213,7 @@ def test_cancel_discards_the_result(app, project) -> None:
     ]
     entered, release = threading.Event(), threading.Event()
 
-    def slow(*_scans):
+    def slow(*_scans, **_options):
         entered.set()
         release.wait(10)
         raise AssertionError("result must be discarded")  # never reaches the project
@@ -400,7 +403,7 @@ def test_combined_part_measures_promotes_and_fits_in_its_mat_frame(app, tmp_path
             "disagreements": [{"kind": "coverage"}, {"kind": "scale"}, {"kind": "height"}],
         }
         view.isolate_button.click()
-        assert "owner-confirmed, UNVERIFIED (3 differences)" in view.results.text()
+        assert "combined on the scan roles, UNVERIFIED (3 differences)" in view.results.text()
         assert view.scale is not None and "(3 differences" in view.scale.details
     finally:
         window.close()
@@ -472,7 +475,7 @@ def test_late_cancel_discards_result_and_files(app, project) -> None:
     merged = _jar(rng, False)
     merged = merged[merged[:, 2] > 0.5]
 
-    def quick(*_scans):
+    def quick(*_scans, **_options):
         return SimpleNamespace(
             points=merged, colors=None, reference_id="r", surface_coverage={}, alignments=()
         )
@@ -587,7 +590,7 @@ def test_combine_records_scan_heights_and_shows_them_per_build(app, project) -> 
         _entry(_build(root, "body-flip", _jar(rng, True)), "body_flipped"),
     ]
 
-    def refuse(*scans):
+    def refuse(*scans, **_options):
         error = MultiScanAlignmentError("height mismatch 72.0 vs 80.0 mm")
         error.heights_mm = {scans[0].scan_id: 80.0, scans[1].scan_id: 72.0}
         raise error
@@ -634,22 +637,29 @@ def test_owner_can_combine_anyway_only_when_offered_and_it_stays_unverified(app,
     assert "Combine anyway is not offered" not in panel.details.text()  # no reason recorded
     assert panel.combine_anyway("body") is None and not asked  # not offered: no override
 
-    # The real core decides offers (tests/core): a one-scan mid-body lug is offered with the lug
-    # listed as a measured difference ...
+    # The real core decides (tests/core): a pair with a one-scan mid-body lug is merged on the
+    # scan roles, never called verified, with the lug stored as a measured difference - and
+    # nobody is asked anything.
     panel.aligner = align_part_pair
     panel.combine("body")
     _pump(app, lambda: len(outcomes) == 2, timeout=180)
     record = project.part_merges()["body"]
-    assert outcomes[-1] == "refused" and record.get("override") and "override_tier" not in record
+    assert outcomes[-1] == "combined" and not asked, record.get("reason")
+    assert owner_confirmed(record) and record["confirmation_kind"] == "scan_roles"
+    assert "no physical check recorded" in record["confirmation"]
     assert any(
-        item["kind"] == "difference" and item["direction"] == "proud" for item in record["override"]
+        item["kind"] == "difference" and item["direction"] == "proud"
+        for item in record["disagreements"]
     )
-    assert panel.anyway_button.isVisibleTo(panel) and "proud of" in panel.details.text()
+    assert not panel.anyway_button.isVisibleTo(panel) and "proud of" in panel.details.text()
+    assert "gave both scans to this part" in panel.details.text()
 
-    # ... and a stand-in for the core's offer (fast) drives the confirm and persistence path.
+    # A stand-in for the core (fast) drives the persistence path the same way.
     disagreement = {"kind": "patch", "area_mm2": 120.0, "z_mm": [70.0, 78.0]}
+    calls: list[bool] = []
 
     def offering(*scans, owner_confirmed=False):
+        calls.append(owner_confirmed)
         if not owner_confirmed:
             error = MultiScanAlignmentError("a 120 mm^2 patch of side wall has no counterpart")
             error.override_disagreements = (disagreement,)
@@ -673,23 +683,16 @@ def test_owner_can_combine_anyway_only_when_offered_and_it_stays_unverified(app,
     panel.aligner = offering
     panel.combine("body")
     _pump(app, lambda: len(outcomes) == 3, timeout=180)
-    record = project.part_merges()["body"]
-    assert outcomes[-1] == "refused" and record["override"], record
-    assert panel.anyway_button.isVisibleTo(panel)
-    assert "The two scans disagree" in panel.details.text()
-
-    panel.combine_anyway("body")
-    _pump(app, lambda: len(outcomes) == 4, timeout=180)
-    assert outcomes[-1] == "combined" and asked and "patch" in asked[0]
+    assert outcomes[-1] == "combined" and calls == [True] and not asked
     record = project.part_merges()["body"]
     assert owner_confirmed(record) and record["disagreements"] and record["owner_confirmed_at"]
     assert record["metric_status"] == "METRIC_UNVERIFIED"
     assert "verification_tier" not in record
-    assert "owner-confirmed, UNVERIFIED (1 differences)" in panel.items["body"].text(1)
+    assert "combined on the scan roles, UNVERIFIED (1 differences)" in panel.items["body"].text(1)
     assert "OWNER_CONFIRMED_UNVERIFIED (1 differences)" in panel.details.text()
     model = md.load_model(root / record["artifact_path"])
     scale = md.part_combine_scale(model, record)
-    assert "owner-confirmed, UNVERIFIED (1 differences" in scale.details
+    assert "combined on the scan roles, UNVERIFIED (1 differences" in scale.details
     assert "OWNER_CONFIRMED_UNVERIFIED" in scale.details
     assert all(
         ref["evidence_class"] == "owner_confirmed_unverified_combine"
@@ -734,14 +737,19 @@ def test_owner_confirmed_parts_carry_the_badge_into_placement_and_interior(app, 
     cloud = root / "working/reconstruction/x/outputs/mvs/scene_dense.ply"
     _build(root, "x", _jar(rng, False))
     differences = [{"kind": "scale", "ratio": 1.012, "limit": 0.0085}, {"kind": "coverage"}]
-    record = {"status": "combined", "verification": OWNER_CONFIRMED, "disagreements": differences}
+    record = {
+        "status": "combined",
+        "verification": OWNER_CONFIRMED,
+        "disagreements": differences,
+        "confirmation_kind": "scan_roles",
+    }
     scan = PartScan("0" * 64, cloud, 0.0)
     state = PartState("body", scan, scan, "combined", "", cloud, record, interior=scan)
     panel = _panel(project, [])
     source: dict = {}
     panel._part_input("body", state, source)
     assert source["verification"] == OWNER_CONFIRMED  # the placement record keeps it
-    assert source["difference_count"] == 2
+    assert source["difference_count"] == 2 and source["confirmation_kind"] == "scan_roles"
     placement = {"status": "placed", "sources": {"body": source}, "reason": ""}
     panel.placement = ("refused", placement, ())
     assert "OWNER_CONFIRMED_UNVERIFIED parts in this placement" not in " ".join(
@@ -781,3 +789,54 @@ def test_every_combine_anyway_needs_the_physical_check(app) -> None:
     assert not accept.isEnabled()
     texts = [label.text() for label in dialog.findChildren(QLabel)]
     assert "differences" in texts  # the full difference list is shown
+
+
+def test_a_stored_refusal_can_still_be_confirmed_through_the_dialog(app, project) -> None:
+    """Records from before the no-dialog merge (refused, with an offer) keep their button;
+    confirming there is recorded as the dialog it was."""
+    from dataclasses import replace
+
+    from packlab_core.multiscan_alignment import ScanInput, align_part_pair
+    from packlab_studio.project_parts import owner_confirmed
+
+    rng = np.random.default_rng(8)
+    root = project.layout.root
+    entries = [
+        _entry(_build(root, "body-up", _jar(rng, False)), "body"),
+        _entry(_build(root, "body-flip", _jar(rng, True)), "body_flipped"),
+    ]
+    disagreement = {"kind": "patch", "area_mm2": 120.0, "z_mm": [70.0, 78.0]}
+    asked: list[str] = []
+    calls: list[bool] = []
+
+    def old_core(*_scans, owner_confirmed=False):  # offers once, like a stored old refusal
+        calls.append(owner_confirmed)
+        if len(calls) == 1:
+            error = MultiScanAlignmentError("a 120 mm^2 patch of side wall has no counterpart")
+            error.override_disagreements = (disagreement,)
+            raise error
+        rng2 = np.random.default_rng(2)
+        result = align_part_pair(
+            ScanInput("u", _jar(rng2, False)), ScanInput("f", _jar(rng2, True))
+        )
+        return replace(
+            result, verification="OWNER_CONFIRMED_UNVERIFIED", disagreements=(disagreement,)
+        )
+
+    def confirm(_parent, text):
+        asked.append(text)
+        return True
+
+    panel = _panel(project, entries, aligner=old_core, confirm=confirm)
+    outcomes: list[str] = []
+    panel.combine_finished.connect(lambda part, outcome: outcomes.append(outcome))
+    panel.tree.setCurrentItem(panel.items["body"])
+    panel.combine("body")
+    _pump(app, lambda: outcomes, timeout=180)
+    assert outcomes == ["refused"] and panel.anyway_button.isVisibleTo(panel) and not asked
+    panel.combine_anyway("body")
+    _pump(app, lambda: len(outcomes) == 2, timeout=180)
+    record = project.part_merges()["body"]
+    assert outcomes[-1] == "combined" and asked and calls == [True, True]
+    assert owner_confirmed(record) and record["confirmation_kind"] == "dialog"
+    assert "physical part was checked" in record["confirmation"]

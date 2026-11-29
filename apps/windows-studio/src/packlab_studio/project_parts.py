@@ -236,6 +236,14 @@ def owner_confirmed(record: dict[str, Any] | None) -> bool:
     return bool(record) and record.get("verification") == OWNER_CONFIRMED  # type: ignore[union-attr]
 
 
+def _confirmation_kind(record: dict[str, Any] | None) -> dict[str, str]:
+    """How an unverified merge came about ("scan_roles": no dialog; "dialog": the owner
+    ticked the physical check), for records that copy its status. Empty for records made
+    before the kind was stored."""
+    kind = (record or {}).get("confirmation_kind")
+    return {"confirmation_kind": kind} if isinstance(kind, str) else {}
+
+
 def difference_count(record: dict[str, Any] | None) -> int:
     """Number of measured differences the owner overrode (0 for a gate-passed combine)."""
     return len((record or {}).get("disagreements") or [])
@@ -717,7 +725,7 @@ class ScenePanel(QWidget):
                 )
                 text = tr(STATUS_TEXT[status])
                 if status == "combined" and state is not None and owner_confirmed(state.record):
-                    text = tr("combined - owner-confirmed, UNVERIFIED ({n} differences)").format(
+                    text = tr("combined on the scan roles, UNVERIFIED ({n} differences)").format(
                         n=difference_count(state.record)
                     )
                 if state is not None and state.reason and status in ("single", "refused"):
@@ -827,8 +835,8 @@ class ScenePanel(QWidget):
         if record and state.status == "combined" and owner_confirmed(record):
             lines.append(
                 tr(
-                    "OWNER_CONFIRMED_UNVERIFIED ({n} differences): combined on the owner's "
-                    "confirmation ({time}); the scans disagree:"
+                    "OWNER_CONFIRMED_UNVERIFIED ({n} differences): combined because the owner "
+                    "gave both scans to this part ({time}); not verified, the scans disagree:"
                 ).format(
                     n=difference_count(record),
                     time=record.get("owner_confirmed_at", ""),
@@ -1201,11 +1209,14 @@ class ScenePanel(QWidget):
                 "artifact_path": None,
             }
             try:
-                if confirm:
-                    confirmed_at = datetime.now(UTC).isoformat()
-                    result = aligner(inputs[0], inputs[1], owner_confirmed=True)
-                else:
-                    result = aligner(inputs[0], inputs[1])
+                # Owner decision (2026-11-30): giving two scans the roles of one part is the
+                # owner's statement that they show the same part, so a pair the gates refuse
+                # but whose differences are bounded (the core's override offer) is merged
+                # without a dialog. It is never called verified: OWNER_CONFIRMED_UNVERIFIED,
+                # with every measured difference stored and shown. A pair with no offer
+                # (plainly another part, or no usable pose) is still refused.
+                confirmed_at = datetime.now(UTC).isoformat()
+                result = aligner(inputs[0], inputs[1], owner_confirmed=True)
             except MultiScanAlignmentError as error:
                 record.update(status="refused", reason=str(error))
                 offer = getattr(error, "override_disagreements", None)
@@ -1272,7 +1283,13 @@ class ScenePanel(QWidget):
                 if verification == OWNER_CONFIRMED:
                     record.update(
                         owner_confirmed_at=confirmed_at,
-                        confirmation="owner confirmed both scans are the same part",
+                        confirmation=(
+                            "owner ticked that the physical part was checked"
+                            if confirm
+                            else "owner gave both scans to this part (scan roles); merged "
+                            "without a separate confirmation, no physical check recorded"
+                        ),
+                        confirmation_kind="dialog" if confirm else "scan_roles",
                         disagreements=[
                             {key: _jsonable(value) for key, value in item.items()}
                             for item in result.disagreements
@@ -1479,6 +1496,7 @@ class ScenePanel(QWidget):
                 source.update(
                     verification=OWNER_CONFIRMED, difference_count=difference_count(state.record)
                 )
+                source.update(_confirmation_kind(state.record))
             return PartInput(f"{part}-{model.sha256[:12]}", model.points, model.colors)
         if upright_only and (state.upright is None or state.cloud != state.upright.model):
             raise PartPlacementError(
@@ -1559,6 +1577,7 @@ class ScenePanel(QWidget):
                     {
                         "verification": OWNER_CONFIRMED,
                         "difference_count": difference_count(body.record),
+                        **_confirmation_kind(body.record),
                     }
                     if owner_confirmed(body.record)
                     else {}

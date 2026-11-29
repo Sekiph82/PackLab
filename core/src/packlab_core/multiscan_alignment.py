@@ -2277,8 +2277,8 @@ def _owner_confirmed_merge(
     ]
     agree = float(np.mean(profile)) if profile else float("nan")
     limitations = (
-        f"{OWNER_CONFIRMED_UNVERIFIED} ({difference_summary(details)}): the owner checked the "
-        "physical part and confirmed both scans show it; "
+        f"{OWNER_CONFIRMED_UNVERIFIED} ({difference_summary(details)}): the owner gave both "
+        "scans to this part; the software could not verify that they show the same part; "
         "the scans disagree (" + "; ".join(disagreement_text(d) for d in details) + ")",
         f"above {z0:.0f} mm from upright scan {reference.scan_id}, below {z1:.0f} mm from "
         f"upside-down scan {other.scan_id} (blended where the walls agree best, "
