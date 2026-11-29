@@ -1304,3 +1304,147 @@ def test_reconstruction_manifest_carries_verification_as_a_field():
     assert forced["verification"] == "OWNER_CONFIRMED_UNVERIFIED"
     with pytest.raises(ValueError):
         manifest(verification="VERIFIED_BY_OWNER")
+
+
+# ---------------------------------------------------------------- silhouette fringe (merge only)
+
+
+def _unfiltered(monkeypatch, *args, **kwargs):
+    """The same merge without the fringe rule (the rule runs after every gate)."""
+    import packlab_core.multiscan_alignment as module
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_without_fringe", lambda result, *_: result)
+        return align_part_pair(*args, **kwargs)
+
+
+def _removed(raw, result):
+    """Points of ``raw`` the fringe rule left out of ``result`` (traced by scan and row)."""
+    keys = raw.source_index * 10_000_000 + raw.point_index
+    kept = result.source_index * 10_000_000 + result.point_index
+    assert np.isin(kept, keys).all()  # nothing added, only left out
+    return raw.points[~np.isin(keys, kept)]
+
+
+def fringed(shape, seed, count=100):
+    """``shape`` plus OpenMVS silhouette bleed as on the owner's real pair (sparse points 3-7 mm
+    outside the wall along both long-axis sides): ``count`` points 3.5-7 mm out along the wall
+    normal, ellipse parameter within +-0.6 rad of the two sides, z 5 mm to 5 mm below the top.
+    Own seed for the bleed. (Bleed within the 3 mm support ball of the wall reads as surface
+    and stays: the rule's known limit.)"""
+
+    def wrapped(rng):
+        height, faces = shape(rng)
+        local = np.random.default_rng(seed)
+        a, b = (31.5, 17.0) if shape is oval else (40.0, 40.0)
+        t = local.uniform(-0.6, 0.6, count) + np.pi * (local.random(count) < 0.5)
+        normal = np.c_[b * np.cos(t), a * np.sin(t)]
+        normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+        out = np.c_[a * np.cos(t), b * np.sin(t)] + local.uniform(3.5, 7.0, (count, 1)) * normal
+        faces["fringe"] = np.c_[out, local.uniform(5.0, height - 5.0, count)]
+        return height, faces
+
+    wrapped.__name__ = shape.__name__
+    return wrapped
+
+
+def _object_box(result, truth):
+    """Bounding box (mm) of the merged cloud in the part's own frame (``truth``: object -> the
+    upright scan's camera), so scans drawn with other random camera poses compare."""
+    return np.ptp(_apply(np.linalg.inv(result.alignments[0].matrix @ truth), result.points), axis=0)
+
+
+@pytest.mark.parametrize("shape", [cylinder, oval])
+def test_merge_drops_silhouette_fringe(monkeypatch, shape):
+    """Planted bleed on both sides of both scans widens the merged box by over 3 mm; the merge
+    drops it (counted in the result and its limitations) and the box returns within 0.5 mm of
+    the same part scanned without bleed (itself within 1 mm of the true 80 x 80 x 80 /
+    63 x 34 x 100 mm: 0.15 mm noise). The rule runs after the gates: same pose."""
+    extra = {"paint": label} if shape is oval else {}
+    limits = OVAL if shape is oval else AlignmentThresholds()
+    (up, t_up), (fl, _) = scan(shape, False, 1, **extra), scan(shape, True, 2, **extra)
+    clean = align_part_pair(up, fl, limits)
+    truth = _object_box(clean, t_up)
+    exact = np.array([80.0, 80.0, 80.0]) if shape is cylinder else np.array([63.0, 34.0, 100.0])
+    assert np.abs(truth - exact)[:2].max() < 1.0, truth  # x, y (z: cap and base noise)
+    (up, t_up), (fl, _) = (
+        scan(fringed(shape, 11), False, 1, **extra),
+        scan(fringed(shape, 12), True, 2, **extra),
+    )
+    raw = _unfiltered(monkeypatch, up, fl, limits)
+    result = align_part_pair(up, fl, limits)
+    assert (_object_box(raw, t_up) - truth).max() > 3.0  # the bleed widens the box
+    assert np.abs(_object_box(result, t_up) - truth).max() <= 0.5
+    assert np.allclose(result.alignments[1].relative, raw.alignments[1].relative)
+    gone = _removed(raw, result)
+    assert result.fringe_removed == len(gone) > 0
+    note = result.alignments[-1].limitations[-1]
+    assert note.startswith(f"{len(gone)} silhouette-fringe points left out of the merged cloud")
+    assert result.metric_status == METRIC_STATUS and result.verification == "GATE_PASSED"
+    assert clean.fringe_removed == 0 and clean.alignments[-1].limitations == ()
+
+
+def handled(rng):
+    """Jar body with a handle opposite the boss: a 6 x 8 mm bar standing 10 mm off the wall
+    (outer face at r 56) on two 6 mm arms, z 25-55."""
+    height, faces = body(rng)
+    box = []
+    for x0, x1, z0, z1 in ((39.0, 50.0, 25.0, 31.0), (39.0, 50.0, 49.0, 55.0), (50, 56, 25, 55)):
+        box += [_rect(rng, x1, -4, 4, z0, z1), _wall(rng, -4, x0, x1, z0, z1)]
+        box += [_wall(rng, 4, x0, x1, z0, z1), _cap(rng, x0, x1, -4, 4, z0)]
+        box += [_cap(rng, x0, x1, -4, 4, z1), _rect(rng, x0, -4, 4, z0, z1)]
+    faces["handle"] = np.concatenate(box) * [-1, 1, 1]
+    return height, faces
+
+
+@pytest.mark.parametrize(
+    "shape, box",
+    [
+        (lugged(10, 20, 4.0), (-45.0, -38.0, -6.0, 6.0, 39.0, 61.0)),  # 10 x 20 x 4 mm lug
+        (lugged(10, 10, 10.0), (-51.0, -38.0, -6.0, 6.0, 39.0, 51.0)),  # 10 mm proud lug
+        (lugged(2, 30, 3.0), (-44.0, -38.0, -2.0, 2.0, 39.0, 71.0)),  # 2 mm rib, 3 mm proud
+        (lugged(2, 10, 2.0), (-43.0, -38.0, -2.0, 2.0, 39.0, 51.0)),  # 2 x 10 mm, 2 mm proud
+        (handled, (-57.0, -38.0, -5.0, 5.0, 24.0, 56.0)),  # handle 10-16 mm off the wall
+        (necked, (-41.0, 41.0, -41.0, 41.0, 66.0, 79.0)),  # shoulder step, neck and cap
+        (flared, (-46.0, 46.0, -46.0, 46.0, -1.0, 7.0)),  # flared (petaloid-like) foot
+        (bottle, (-41.0, 41.0, -41.0, 41.0, 60.0, 81.0)),  # shoulder, neck, cap
+    ],
+    ids=["lug", "lug10", "rib", "small_rib", "handle", "neck", "foot", "bottle"],
+)
+def test_fringe_rule_keeps_lugs_ribs_handles_and_steps(monkeypatch, shape, box):
+    """Features 2-16 mm proud of the wall, steps and feet are dense surfaces: the fringe rule
+    leaves out no point of them (``box``: object frame x0, x1, y0, y1, z0, z1)."""
+    (up, t_up), (fl, _) = scan(shape, False, 1), scan(shape, True, 2)
+    raw = _unfiltered(monkeypatch, up, fl)
+    result = align_part_pair(up, fl)
+    gone = _removed(raw, result)
+    assert len(gone) <= 0.001 * len(raw.points), len(gone)
+    to_object = np.linalg.inv(result.alignments[0].matrix @ t_up)
+    local = _apply(to_object, gone)
+    x0, x1, y0, y1, z0, z1 = box
+    inside = np.all((local > [x0, y0, z0]) & (local < [x1, y1, z1]), axis=1)
+    assert not inside.any(), local[inside]
+
+
+@pytest.mark.parametrize(
+    "shape, box",
+    [
+        (recessed_flat, (-11.0, 11.0, 10.0, 18.5, 73.0, 87.0)),  # 3 mm deep, sheet walls
+        (deep_recess, (-11.0, 11.0, 8.0, 18.5, 39.0, 57.0)),  # 8 mm deep walled pocket
+    ],
+    ids=["shallow", "deep"],
+)
+def test_fringe_rule_leaves_recesses_alone(monkeypatch, shape, box):
+    """Owner-confirmed merges of a recessed flat side: nothing at the recess is left out (the
+    rule never judges points inside the wall), and the listing is unchanged."""
+    (up, t_up), (fl, _) = scan(shape, False, 1, paint=label), scan(curtained, True, 2, paint=label)
+    raw = _unfiltered(monkeypatch, up, fl, owner_confirmed=True)
+    result = align_part_pair(up, fl, owner_confirmed=True)
+    assert result.verification == "OWNER_CONFIRMED_UNVERIFIED"
+    assert result.disagreements == raw.disagreements
+    gone = _removed(raw, result)
+    assert len(gone) == result.fringe_removed <= 3
+    local = _apply(np.linalg.inv(result.alignments[0].matrix @ t_up), gone)
+    x0, x1, y0, y1, z0, z1 = box
+    inside = np.all((local > [x0, y0, z0]) & (local < [x1, y1, z1]), axis=1)
+    assert not inside.any(), local[inside]
