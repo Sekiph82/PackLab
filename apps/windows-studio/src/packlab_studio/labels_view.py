@@ -44,7 +44,13 @@ from .jobs import JobManager
 from .model_viewer import ModelViewerView
 from .preferences import documents_folder
 from .project import LABEL_PARTS, PROJECT_PARTS
-from .viewport import MeshGeometry, PointCloudGeometry, SceneObjectKind, ViewportService
+from .viewport import (
+    MeshGeometry,
+    PointCloudGeometry,
+    SceneObjectKind,
+    ViewportRenderMode,
+    ViewportService,
+)
 
 if TYPE_CHECKING:
     from .shell import StudioMainWindow
@@ -807,6 +813,8 @@ class LabelsView(QWidget):
         service = ViewportService(self.assembled_viewer.service.adapter)
         for object_id, kind, geometry in self.assembled_geometry:
             service.add_geometry(object_id, kind, geometry)
+        # Opaque, so the body hides labels on its far side (translucent SOLID hides none).
+        service.set_render_mode(ViewportRenderMode.SHADED)
         self.assembled_viewer.service = service
         self.assembled_viewer.fit()
         self.assembled_viewer.status.setText(

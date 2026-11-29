@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Self
 
 import numpy as np
-from PySide6.QtCore import QPointF, QSize
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPolygonF
 
 from packlab_core.visual_reference import VisualReferenceRecord
 
@@ -681,7 +681,40 @@ def _screen(right, up, depth, camera: ViewportCamera, size: QSize):
     )
 
 
-_SPLAT_THRESHOLD = 20_000  # uncolored clouds above this use the vectorized splat path
+# A point is hidden by a mesh face only if it lies this fraction of the camera distance
+# behind it, so label/scan points lying on a design surface stay visible.
+_DEPTH_TOLERANCE = 0.01
+# Converted-array cache budget in points + faces, not entries: one Model Viewer cloud can
+# be 400k points, and each entry also keeps its source geometry tuples alive.
+_CACHE_BUDGET = 1_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class _Occluders:
+    """Nearest filled mesh face at each pixel sample, and every face's view-space plane."""
+
+    face: np.ndarray  # (height, width) face index at screen point (col, row), -1 for none
+    limit: np.ndarray  # (height, width) that face's depth there + tolerance, inf for none
+    normal: np.ndarray  # (faces, 3) in (right, up, depth)
+    offset: np.ndarray  # (faces,) plane: normal . (depth * (ax, ay, 1)) = offset
+    nearest: np.ndarray  # (faces,) corner depth range, which bounds the plane solution
+    farthest: np.ndarray
+    unit: float  # _screen pixels per right/up unit at depth 1
+    width: int
+    height: int
+    tolerance: float
+
+    def depth(self, face: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarray:
+        """Depth limit of ``face`` (-1: none, inf) along the ray of screen point (sx, sy)."""
+        index = np.maximum(face, 0)
+        normal = self.normal[index]
+        ax = (sx - self.width / 2) / self.unit
+        ay = (self.height / 2 - sy) / self.unit
+        with np.errstate(divide="ignore", invalid="ignore"):
+            plane = self.offset[index] / (normal[:, 0] * ax + normal[:, 1] * ay + normal[:, 2])
+        nearest, farthest = self.nearest[index], self.farthest[index]
+        plane = np.clip(np.where(np.isfinite(plane), plane, farthest), nearest, farthest)
+        return np.where(face >= 0, plane + self.tolerance, np.inf)
 
 
 class QtRasterViewportAdapter:
@@ -689,8 +722,9 @@ class QtRasterViewportAdapter:
     backend_version = "PySide6/Qt QImage-QPainter"
 
     def __init__(self) -> None:
-        # Recently splatted clouds' numpy arrays (cloud kept alive so id() stays valid).
-        self._arrays: dict[int, tuple[PointCloudGeometry, np.ndarray, np.ndarray]] = {}
+        # Recent geometries' numpy arrays (geometry kept alive so id() stays valid):
+        # (geometry, points, packed per-point colors or None, triangles).
+        self._arrays: dict[int, tuple[Geometry, np.ndarray, np.ndarray | None, np.ndarray]] = {}
 
     def load(self, path: str | Path) -> Geometry:
         return load_geometry(path)
@@ -706,7 +740,16 @@ class QtRasterViewportAdapter:
     def render(
         self, scene: SceneModel, state: ViewportState, size: QSize = QSize(960, 640)
     ) -> QImage:
+        """Grid and axes underneath, then every object depth-tested against every other.
+
+        All mesh faces share one far-to-near painter's order; all points share one
+        far-to-near splat buffer, and a point behind the nearest opaque (SHADED) face,
+        solved per pixel on that face's plane, is dropped. Translucent faces hide no points.
+        So overlap never depends on object order.
+        """
         image = QImage(size, QImage.Format.Format_ARGB32)
+        if size.width() < 1 or size.height() < 1:
+            return image  # null image: nothing to paint, and no depth buffer to read
         image.fill(QColor("#101820"))
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -714,9 +757,28 @@ class QtRasterViewportAdapter:
             self._draw_grid(painter, state.camera, size, show_label=state.scale_cues_visible)
         if state.axes_visible:
             self._draw_axes(painter, state.camera, size)
+        meshes: list[tuple[MeshGeometry, QColor, bool]] = []
+        clouds: list[tuple[Geometry, QColor]] = []
+        drawn: set[int] = set()
         for item in scene.visible_objects():
-            if item.geometry is not None:
-                self._draw_geometry(painter, item, state, size)
+            if item.geometry is None:
+                continue
+            drawn.add(id(item.geometry))
+            selected = item.object_id == state.selected_object_id
+            color = QColor("#ffd166") if selected else QColor("#4cc9f0")
+            if (
+                isinstance(item.geometry, PointCloudGeometry)
+                or state.render_mode is ViewportRenderMode.POINT_CLOUD
+            ):
+                clouds.append((item.geometry, color))
+            else:
+                meshes.append((item.geometry, color, selected))
+        depth = self._draw_meshes(painter, meshes, state, size, need_depth=bool(clouds))
+        if clouds:
+            self._splat_points(painter, clouds, state, size, depth)
+        if state.render_mode is ViewportRenderMode.NORMALS:
+            for mesh, color, _selected in meshes:
+                self._draw_normals(painter, mesh, state.camera, size, color)
         has_visible_ai_reference = any(
             item.kind is SceneObjectKind.AI_VISUAL_REFERENCE for item in scene.visible_objects()
         )
@@ -728,6 +790,7 @@ class QtRasterViewportAdapter:
             painter.drawText(16, 26, "AI Visual Reference · GENERATED")
             painter.drawText(16, 44, "Unseen geometry may be invented.")
         painter.end()
+        self._trim_cache(drawn)
         return image
 
     def _project(self, point: Point3, camera: ViewportCamera, size: QSize) -> QPointF | None:
@@ -737,108 +800,171 @@ class QtRasterViewportAdapter:
         sx, sy = _screen(right, up, depth, camera, size)
         return QPointF(sx, sy)
 
-    def _draw_geometry(
-        self, painter: QPainter, item: SceneObject, state: ViewportState, size: QSize
-    ) -> None:
-        assert item.geometry is not None
-        selected = item.object_id == state.selected_object_id
-        color = QColor("#ffd166") if selected else QColor("#4cc9f0")
-        if isinstance(item.geometry, PointCloudGeometry) and (
-            item.geometry.colors or len(item.geometry.points) > _SPLAT_THRESHOLD
-        ):
-            self._splat_points(painter, item.geometry, state, size, color)
-            return
-        if (
-            isinstance(item.geometry, PointCloudGeometry)
-            or state.render_mode is ViewportRenderMode.POINT_CLOUD
-        ):
-            painter.setPen(QPen(color, state.point_size))
-            for point in _geometry_points(item.geometry):
-                projected = self._project(point, state.camera, size)
-                if projected is not None:
-                    painter.drawPoint(projected)
-            return
-        if state.render_mode is ViewportRenderMode.SHADED:
-            self._shade_mesh(painter, item.geometry, state.camera, size, color)
-            return
-        painter.setPen(QPen(color, 1.5 if selected else 1.0))
-        for triangle in item.geometry.triangles:
-            points = [
-                self._project(item.geometry.vertices[index], state.camera, size)
-                for index in triangle
-            ]
-            if any(point is None for point in points):
-                continue
-            polygon = QPolygonF([point for point in points if point is not None])
-            if state.render_mode is ViewportRenderMode.WIREFRAME:
-                painter.drawPolygon(polygon)
-            else:
-                painter.setBrush(QColor(color.red(), color.green(), color.blue(), 80))
-                painter.drawPolygon(polygon)
-        if state.render_mode is ViewportRenderMode.NORMALS:
-            self._draw_normals(painter, item.geometry, state.camera, size, color)
+    def _cached(self, geometry: Geometry) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+        cached = self._arrays.pop(id(geometry), None)  # re-inserted last: LRU order
+        if cached is None or cached[0] is not geometry:
+            points = np.asarray(_geometry_points(geometry), dtype=np.float64).reshape(-1, 3)
+            packed = None
+            if isinstance(geometry, PointCloudGeometry) and geometry.colors:
+                if len(geometry.colors) == len(points):
+                    rgb = np.asarray(geometry.colors, dtype=np.uint32).reshape(-1, 3)
+                    packed = 0xFF000000 | (rgb[:, 0] << 16) | (rgb[:, 1] << 8) | rgb[:, 2]
+                    packed = packed.astype(np.uint32)
+            triangles = geometry.triangles if isinstance(geometry, MeshGeometry) else ()
+            faces = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+            cached = (geometry, points, packed, faces)
+        self._arrays[id(geometry)] = cached
+        return cached[1], cached[2], cached[3]
 
-    def _shade_mesh(
+    def _trim_cache(self, keep: set[int]) -> None:
+        """Drop least recently drawn geometries past the budget; this frame's ones stay,
+        so multi-object scenes (Assembled: body, cap, labels) never re-convert per frame."""
+        total = sum(len(entry[1]) + len(entry[3]) for entry in self._arrays.values())
+        for key in list(self._arrays):
+            if total <= _CACHE_BUDGET:
+                break
+            if key not in keep:
+                entry = self._arrays.pop(key)
+                total -= len(entry[1]) + len(entry[3])
+
+    def _draw_meshes(
         self,
         painter: QPainter,
-        mesh: MeshGeometry,
-        camera: ViewportCamera,
+        meshes: list[tuple[MeshGeometry, QColor, bool]],
+        state: ViewportState,
         size: QSize,
-        color: QColor,
-    ) -> None:
-        """Far-to-near filled faces, headlight-lit; same projection as ``_project``."""
-        if not mesh.triangles:
-            return
-        x, y, z = np.asarray(mesh.vertices, dtype=np.float64).T
-        view = np.stack(_view(x, y, z, camera), axis=1)
-        faces = np.asarray(mesh.triangles, dtype=np.int64).reshape(-1, 3)
-        corners = view[faces]
-        visible = (corners[:, :, 2] > 0.001).all(axis=1)
+        *,
+        need_depth: bool,
+    ) -> _Occluders | None:
+        """Every mesh's faces in one far-to-near order; same projection as ``_project``.
+
+        Returns the nearest opaque (SHADED) face per pixel for the point pass, or None
+        when no points need it or the faces are see-through (SOLID, NORMALS, WIREFRAME).
+        """
+        mode = state.render_mode
+        camera = state.camera
+        parts, owners, outward = [], [], []
+        for index, (mesh, _color, _selected) in enumerate(meshes):
+            points, _packed, faces = self._cached(mesh)
+            if len(faces):
+                parts.append(
+                    np.stack(_view(points[:, 0], points[:, 1], points[:, 2], camera), axis=1)[faces]
+                )
+                owners.append(np.full(len(faces), index))
+                # Signed volume > 0: triangles wind counter-clockwise seen from outside.
+                model = points[faces]
+                volume = np.einsum("ij,ij->i", model[:, 0], np.cross(model[:, 1], model[:, 2]))
+                outward.append(1.0 if volume.sum() >= 0 else -1.0)
+        if not parts:
+            return None
+        corners = np.concatenate(parts)
+        owner = np.concatenate(owners)
+        visible = np.nonzero((corners[:, :, 2] > 0.001).all(axis=1))[0]
+        order = visible[np.argsort(-corners[visible, :, 2].mean(axis=1), kind="stable")]
+        sx, sy = _screen(corners[:, :, 0], corners[:, :, 1], corners[:, :, 2], camera, size)
+        polygons = [
+            QPolygonF([QPointF(sx[face, k], sy[face, k]) for k in range(3)])
+            for face in order.tolist()
+        ]
+        if mode is ViewportRenderMode.SHADED:
+            normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+            length = np.linalg.norm(normal, axis=1)
+            shade = 0.35 + 0.65 * np.abs(normal[:, 2]) / np.where(length > 0, length, 1.0)
+            for polygon, face in zip(polygons, order.tolist()):
+                color = meshes[owner[face]][1]
+                fill = QColor.fromRgbF(
+                    color.redF() * shade[face],
+                    color.greenF() * shade[face],
+                    color.blueF() * shade[face],
+                )
+                painter.setPen(QPen(fill, 0.8))  # same-colour edge hides seams, not outlines
+                painter.setBrush(fill)
+                painter.drawPolygon(polygon)
+        else:
+            pens = [QPen(color, 1.5 if selected else 1.0) for _mesh, color, selected in meshes]
+            brushes = [
+                QBrush(Qt.BrushStyle.NoBrush)
+                if mode is ViewportRenderMode.WIREFRAME
+                else QBrush(QColor(color.red(), color.green(), color.blue(), 80))
+                for _mesh, color, _selected in meshes
+            ]
+            last = -1
+            for polygon, face in zip(polygons, order.tolist()):
+                if owner[face] != last:
+                    last = int(owner[face])
+                    painter.setPen(pens[last])
+                    painter.setBrush(brushes[last])
+                painter.drawPolygon(polygon)
+        if not need_depth or mode is not ViewportRenderMode.SHADED:
+            # Only opaque faces hide points: translucent SOLID/NORMALS fills keep the
+            # scan visible behind a design overlay (Measure & Design), wireframe too.
+            return None
+        # Face-ID buffer: Qt fills the same far-to-near polygons without antialiasing,
+        # so each pixel ends up holding its nearest face (ID 0 = no face). Shifted half a
+        # pixel so pixel (i, j) samples screen point (i, j), where splats round to.
+        # Faces turned toward the camera go last: on a closed mesh the nearest surface
+        # always faces the viewer, which fixes the painter's sort where big faces (the
+        # centre-to-rim fans capping a revolved jar) overlap the wall behind them.
         normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-        length = np.linalg.norm(normal, axis=1)
-        light = np.abs(normal[:, 2]) / np.where(length > 0, length, 1.0)
-        shade = 0.35 + 0.65 * light
-        depth = np.where(visible, corners[:, :, 2].mean(axis=1), 0.0)
-        for index in np.argsort(-depth):
-            if not visible[index]:
-                continue
-            polygon = QPolygonF(
-                [QPointF(*_screen(px, py, pz, camera, size)) for px, py, pz in corners[index]]
-            )
-            fill = QColor.fromRgbF(
-                color.redF() * shade[index],
-                color.greenF() * shade[index],
-                color.blueF() * shade[index],
-            )
-            painter.setPen(QPen(fill, 0.8))  # same-colour edge hides seams, not outlines
-            painter.setBrush(fill)
-            painter.drawPolygon(polygon)
+        eye = np.array([-camera.pan_x, -camera.pan_y, 0.0])
+        # (right, up, depth) is left-handed, so a face toward the eye has a negative dot.
+        toward = np.einsum("ij,ij->i", normal, eye - corners[:, 0]) * np.asarray(outward)[owner]
+        layered = np.argsort(toward[order] < 0, kind="stable")  # back-facing first
+        ids = QImage(size, QImage.Format.Format_RGB32)
+        ids.fill(0)
+        id_painter = QPainter(ids)
+        id_painter.translate(0.5, 0.5)
+        id_painter.setPen(Qt.PenStyle.NoPen)
+        for polygon, face in zip([polygons[i] for i in layered], order[layered].tolist()):
+            value = face + 1
+            id_painter.setBrush(QColor((value >> 16) & 255, (value >> 8) & 255, value & 255))
+            id_painter.drawPolygon(polygon)
+        id_painter.end()
+        width, height = size.width(), size.height()
+        raw = np.frombuffer(ids.constBits(), dtype=np.uint32).reshape(
+            height, ids.bytesPerLine() // 4
+        )[:, :width]
+        face = (raw & 0xFFFFFF).astype(np.int64) - 1
+        # Plane normal . (right, up, depth) = offset, shifted by the pan so that a screen
+        # point's ray depth * (ax, ay, 1) - (pan_x, pan_y, 0) can be solved directly.
+        offset = np.einsum("ij,ij->i", normal, corners[:, 0])
+        offset += normal[:, 0] * camera.pan_x + normal[:, 1] * camera.pan_y
+        occluders = _Occluders(
+            face,
+            np.full((height, width), np.inf),
+            normal,
+            offset,
+            corners[:, :, 2].min(axis=1),
+            corners[:, :, 2].max(axis=1),
+            min(width, height) * 0.8,
+            width,
+            height,
+            _DEPTH_TOLERANCE * camera.distance,
+        )
+        rows, cols = np.nonzero(face >= 0)
+        occluders.limit[rows, cols] = occluders.depth(face[rows, cols], cols, rows)
+        return occluders
 
     def _splat_points(
         self,
         painter: QPainter,
-        cloud: PointCloudGeometry,
+        clouds: list[tuple[Geometry, QColor]],
         state: ViewportState,
         size: QSize,
-        color: QColor,
+        occluders: _Occluders | None,
     ) -> None:
-        """Vectorized far-to-near square splats; same projection as ``_project``."""
+        """All clouds as one vectorized far-to-near square splat; same projection as
+        ``_project``. Points behind the nearest filled mesh face are dropped."""
 
-        cached = self._arrays.get(id(cloud))
-        if cached is None or cached[0] is not cloud:
-            points = np.asarray(cloud.points, dtype=np.float64).reshape(-1, 3)
-            if cloud.colors and len(cloud.colors) == len(cloud.points):
-                rgb = np.asarray(cloud.colors, dtype=np.uint32).reshape(-1, 3)
-                packed = 0xFF000000 | (rgb[:, 0] << 16) | (rgb[:, 1] << 8) | rgb[:, 2]
-            else:
-                packed = np.full(len(points), color.rgba(), dtype=np.uint32)
-            # One entry per cloud, so multi-cloud scenes (Assembled) redraw without
-            # re-converting every cloud each frame; old entries drop past 8.
-            self._arrays[id(cloud)] = (cloud, points, packed.astype(np.uint32))
-            while len(self._arrays) > 8:
-                self._arrays.pop(next(iter(self._arrays)))
-            cached = self._arrays[id(cloud)]
-        _, points, packed = cached
+        arrays, colors = [], []
+        for geometry, color in clouds:
+            points, packed, _faces = self._cached(geometry)
+            arrays.append(points)
+            colors.append(
+                packed if packed is not None else np.full(len(points), color.rgba(), np.uint32)
+            )
+        points = arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+        packed = colors[0] if len(colors) == 1 else np.concatenate(colors)
         camera = state.camera
         width, height = size.width(), size.height()
         x, y, z = points.T
@@ -850,16 +976,49 @@ class QtRasterViewportAdapter:
         visible &= (sx > -2) & (sx < width + 2) & (sy > -2) & (sy < height + 2)
         order = np.nonzero(visible)[0]
         order = order[np.argsort(-z2[order], kind="stable")]  # far first, near wins
-        px = np.round(sx[order]).astype(np.int64)
-        py = np.round(sy[order]).astype(np.int64)
+        size_px = max(1, state.point_size)
+        half = size_px // 2
+        # A margin wider than any splat lets every offset write without bounds checks
+        # (visible points are within 2 px of the frame); the margin is cropped after.
+        pad = half + 3
+        padded_width = width + 2 * pad
+        base = (np.round(sy[order]).astype(np.int64) + pad) * padded_width
+        base += np.round(sx[order]).astype(np.int64) + pad
         values = packed[order]
-        buffer = np.zeros((height, width), dtype=np.uint32)
-        half = max(1, state.point_size) // 2
-        for dy in range(-half, max(1, state.point_size) - half):
-            for dx in range(-half, max(1, state.point_size) - half):
-                cx, cy = px + dx, py + dy
-                inside = (cx >= 0) & (cx < width) & (cy >= 0) & (cy < height)
-                buffer[cy[inside], cx[inside]] = values[inside]
+        depth = z2[order]
+        limit = None
+        if occluders is not None:
+            # Exact test per point: the planes of the faces at the four pixel samples
+            # around it, solved along its own ray. A hidden point draws nothing, so its
+            # splat cannot bleed past the edge of the surface in front of it.
+            face = np.pad(occluders.face, pad, constant_values=-1).ravel()
+            cell = (np.floor(sy[order]).astype(np.int64) + pad) * padded_width
+            cell += np.floor(sx[order]).astype(np.int64) + pad
+            px, py = sx[order], sy[order]
+            nearest = np.full(len(order), np.inf)
+            first = face[cell]
+            for step in (0, 1, padded_width, padded_width + 1):
+                sample = face[cell + step]
+                todo = np.nonzero((sample >= 0) & ((sample != first) | (step == 0)))[0]
+                if len(todo):  # a face shared with the first sample gives the same plane
+                    surface = occluders.depth(sample[todo], px[todo], py[todo])
+                    nearest[todo] = np.minimum(nearest[todo], surface)
+            keep = depth <= nearest
+            base, values, depth = base[keep], values[keep], depth[keep]
+            # The rest of the splat is depth-tested per pixel, like a z-buffer.
+            limit = np.pad(occluders.limit, pad, constant_values=np.inf).ravel()
+        padded = np.zeros((height + 2 * pad) * padded_width, dtype=np.uint32)
+        for dy in range(-half, size_px - half):
+            for dx in range(-half, size_px - half):
+                index = base + (dy * padded_width + dx)
+                if limit is None or dx == dy == 0:
+                    padded[index] = values
+                else:
+                    near = depth <= limit[index]
+                    padded[index[near]] = values[near]
+        buffer = np.ascontiguousarray(
+            padded.reshape(-1, padded_width)[pad : pad + height, pad : pad + width]
+        )
         image = QImage(buffer.data, width, height, width * 4, QImage.Format.Format_ARGB32)
         painter.drawImage(0, 0, image)
 
