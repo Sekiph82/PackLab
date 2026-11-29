@@ -326,7 +326,7 @@ def test_assembled_shows_both_parts_labels_with_the_placement(app, tmp_path, mon
         workbench, _note = labels._part_workbench("closure")
         unplaced, _colors = label_preview_points(workbench.session, workbench.labels[1])
         expected = unplaced @ _yaw(YAW_DEG)[:3, :3].T + (0.0, 0.0, SEAT_MM)
-        assert np.allclose(top, [(x, z, -y) for x, y, z in expected])
+        assert np.allclose(top, [(-x, z, y) for x, y, z in expected])  # front +Y to viewer
         # viewer is y-up: y = Design Model z (mm). Closure seated at the placement height.
         closure = np.asarray(shown["closure"].vertices)
         assert np.hypot(closure[:, 0], closure[:, 2]).max() == pytest.approx(45.0, abs=1e-3)
