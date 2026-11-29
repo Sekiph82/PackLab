@@ -42,6 +42,7 @@ PREVIEW = MeshGeometry(
 
 class _CameraRecordingAdapter(QtRasterViewportAdapter):
     def __init__(self) -> None:
+        super().__init__()
         self.rendered_cameras = []
 
     def render(self, scene, state, size=QSize(960, 640)):
