@@ -668,11 +668,10 @@ def packaging_asset_from_canonical_json(text: str) -> PackagingAsset:
             preferred_design_model_revision_id=links["preferred_design_model_revision_id"],
             contract=doc["contract"],
         )
+        stored = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (KeyError, TypeError, ValueError) as error:
         raise PackagingAssetError("packaging_asset_document_invalid") from error
-    if asset.canonical_json != json.dumps(
-        doc, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ):
+    if asset.canonical_json != stored:
         raise PackagingAssetError("packaging_asset_document_not_canonical")
     return asset
 

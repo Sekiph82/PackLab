@@ -16,7 +16,15 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QItemSelectionModel,
+    QSize,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -356,10 +364,15 @@ class PackagingLibraryBrowserService:
         snapshot = self.audit_store.snapshot()
         pairs: list[tuple[PackagingSkuRevision, PackagingAsset]] = []
         for asset in self._assets(snapshot, summaries):
-            skus = [s for s in snapshot.skus if s.packaging_asset_revision_id == asset.revision_id]
+            skus = [
+                s
+                for s in snapshot.skus
+                if s.packaging_asset_revision_id == asset.revision_id
+                and s.status is PackagingSkuStatus.ACTIVE
+            ]
             if not skus:
                 raise PackagingLibraryBrowserError(
-                    f"library_asset_has_no_sku: {asset.display_name}"
+                    f"library_asset_has_no_active_sku: {asset.display_name}"
                 )
             pairs.extend((sku, asset) for sku in skus)
         return tuple(pairs)
@@ -924,6 +937,7 @@ class PackagingLibraryBrowserView(QWidget):
         self.service = service
         self._summaries: tuple[PackagingLibraryAssetSummary, ...] = ()
         self._selected_asset_id: str | None = None
+        self.last_dialog: QDialog | None = None
         self.display_state = BrowserDisplayState.LOADING
 
         self.mode_selector = QComboBox(self)
@@ -946,10 +960,14 @@ class PackagingLibraryBrowserView(QWidget):
         self.create_sku_button.setObjectName("packlab.library.create-sku")
         self.compare_button = QPushButton("Compare suppliers…", self)
         self.compare_button.setObjectName("packlab.library.compare-suppliers")
-        self.compare_button.setToolTip("Select two or more assets (Ctrl+click) to compare them.")
+        self.compare_button.setToolTip(
+            tr("Select two or more assets (Ctrl+click) to compare them.")
+        )
         self.lineup_button = QPushButton("Shelf lineup…", self)
         self.lineup_button.setObjectName("packlab.library.shelf-lineup")
-        self.lineup_button.setToolTip("Select 2 to 12 assets that have SKUs (Ctrl+click).")
+        self.lineup_button.setToolTip(
+            tr("Select assets whose active SKUs (2 to 12 in total) should stand side by side.")
+        )
         self.selection_summary = WrapLabel("No asset selected.", self)
         self.selection_summary.setObjectName("packlab.library.selection")
         self.item_view = QListWidget(self)
@@ -997,8 +1015,6 @@ class PackagingLibraryBrowserView(QWidget):
         toolbar.addWidget(self.search_field, 1)
         toolbar.addWidget(self.refresh_button)
         toolbar.addWidget(self.create_sku_button)
-        toolbar.addWidget(self.compare_button)
-        toolbar.addWidget(self.lineup_button)
         toolbar.addStretch(1)
         filter_toolbar = QHBoxLayout()
         for combo in (
@@ -1012,6 +1028,11 @@ class PackagingLibraryBrowserView(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(toolbar)
         layout.addLayout(filter_toolbar)
+        compare_row = QHBoxLayout()
+        compare_row.addWidget(self.compare_button)
+        compare_row.addWidget(self.lineup_button)
+        compare_row.addStretch(1)
+        layout.addLayout(compare_row)
         layout.addWidget(self.state_view, 1)
         layout.addWidget(self.selection_summary)
 
@@ -1030,6 +1051,7 @@ class PackagingLibraryBrowserView(QWidget):
         self.compare_button.clicked.connect(self._compare_suppliers)
         self.lineup_button.clicked.connect(self._shelf_lineup)
         self.item_view.currentItemChanged.connect(self._selection_changed)
+        self.item_view.itemSelectionChanged.connect(self._multi_selection_changed)
         self.related_asset_view.itemClicked.connect(self._navigate_related_asset)
         self.refresh()
 
@@ -1389,6 +1411,19 @@ class PackagingLibraryBrowserView(QWidget):
         self.selection_changed.emit(asset_id)
         self._show_details(asset_id)
 
+    def _multi_selection_changed(self) -> None:
+        """Keep the details pane on a selected item; say how many are selected."""
+        selected = self.item_view.selectedItems()
+        current = self.item_view.currentItem()
+        if len(selected) == 1 and current is not selected[0]:
+            self.item_view.setCurrentItem(selected[0], QItemSelectionModel.SelectionFlag.NoUpdate)
+        elif len(selected) > 1:
+            self.selection_summary.setText(
+                tr("{count} assets selected.").format(count=len(selected))
+            )
+        elif not selected:
+            self.selection_summary.setText(tr("No asset selected."))
+
     def selected_summaries(self) -> tuple[PackagingLibraryAssetSummary, ...]:
         ids = [str(item.data(Qt.ItemDataRole.UserRole)) for item in self.item_view.selectedItems()]
         by_id = {item.asset_id: item for item in self._summaries}
@@ -1410,15 +1445,20 @@ class PackagingLibraryBrowserView(QWidget):
 
     def _shelf_lineup(self) -> None:
         summaries = self.selected_summaries()
-        if self.service is None or len(summaries) < 2:
+        if self.service is None or not summaries:
             self.selection_summary.setText(
-                tr("Select 2 to 12 assets that have SKUs (Ctrl+click) for a shelf lineup.")
+                tr("Select the assets whose active SKUs (2 to 12) should stand side by side.")
             )
             return
         try:
             plan = ShelfLineupPlan.create(self.service.shelf_lineup_sources(summaries))
         except Exception as error:
-            self.selection_summary.setText(tr("Unable to build the shelf lineup: ") + str(error))
+            text = str(error)
+            code, _, name = text.partition(": ")
+            readable = tr(_LINEUP_REFUSALS.get(code, text))
+            self.selection_summary.setText(
+                tr("Unable to build the shelf lineup: ") + readable + (f" ({name})" if name else "")
+            )
             return
         self._show_dialog(tr("Shelf lineup"), ShelfLineupWidget(plan))
 
@@ -1432,15 +1472,21 @@ class PackagingLibraryBrowserView(QWidget):
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
         dialog.resize(900, 600)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.last_dialog = dialog
         dialog.open()
 
     def _create_sku(self) -> None:
-        summary = next(
-            (item for item in self._summaries if item.asset_id == self.selected_asset_id), None
+        selected = self.selected_summaries()
+        summary = (
+            selected[0]
+            if len(selected) == 1 and selected[0].asset_id == self.selected_asset_id
+            else None
         )
         if summary is None or self.service is None:
-            self.selection_summary.setText("Select a packaging asset before creating a SKU.")
+            self.selection_summary.setText(
+                tr("Select exactly one packaging asset before creating a SKU.")
+            )
             return
         try:
             detail = self.service.asset_detail(summary)
@@ -1458,6 +1504,13 @@ class PackagingLibraryBrowserView(QWidget):
             return
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.refresh()
+
+
+_LINEUP_REFUSALS = {
+    "shelf_lineup_requires_2_to_12_skus": "a shelf lineup needs 2 to 12 active SKUs.",
+    "library_asset_has_no_active_sku": "this asset revision has no active SKU",
+    "library_asset_detail_revision_stale": "the library changed; press Refresh and select again.",
+}
 
 
 def _safe_relative_path(value: object) -> PurePosixPath:
