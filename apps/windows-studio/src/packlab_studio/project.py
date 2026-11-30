@@ -148,6 +148,12 @@ class ProjectManager:
         self.history: HistoryManager | None = None
         self.scan_part_roles_ignored = 0  # malformed role entries skipped on last read
         self._listeners: list[Callable[[ProjectMetadata | None], None]] = []
+        # The last Scan Master revisions loaded and verified, by what was verified: the
+        # project, the revision, the digests of both files' bytes and the record's geometry
+        # digest. Every load still reads both files and checks their digests against the
+        # record; only parsing and re-validating identical bytes is skipped (one promotion
+        # made three listeners reload the same 47k-triangle mesh, about a second).
+        self._verified_scan_masters: dict[tuple[str, ...], Any] = {}
 
     @property
     def current(self) -> ProjectMetadata | None:
@@ -393,6 +399,19 @@ class ProjectManager:
                 "reason": manifest.get("promotion_reason"),
             },
         ]
+        # Validated above and written byte for byte just now: the listeners of this commit
+        # need not parse it back from disk (their load still checks the files' digests).
+        while len(self._verified_scan_masters) >= 2:
+            self._verified_scan_masters.pop(next(iter(self._verified_scan_masters)))
+        self._verified_scan_masters[
+            (
+                self.metadata.project_id,
+                revision.revision_id,
+                mesh_file_digest,
+                manifest_file_digest,
+                str(record["mesh_sha256"]),
+            )
+        ] = revision
         committed = self.commit_edit(next_state, expected_revision=expected_revision)
         self._record_selection(
             "active_scan_master_revision_id",
@@ -435,8 +454,19 @@ class ProjectManager:
                 raise ProjectError("scan master mesh file digest mismatch")
             if hashlib.sha256(manifest_bytes).hexdigest() != record.get("manifest_file_sha256"):
                 raise ProjectError("scan master manifest file digest mismatch")
-            mesh_value = json.loads(mesh_bytes)
             manifest = json.loads(manifest_bytes)
+            verified = (
+                self.metadata.project_id,
+                revision_id,
+                hashlib.sha256(mesh_bytes).hexdigest(),
+                hashlib.sha256(manifest_bytes).hexdigest(),
+                str(record.get("mesh_sha256")),
+            )
+            known = self._verified_scan_masters.get(verified)
+            if known is not None:
+                self._scan_master_authority(record, manifest)
+                return known
+            mesh_value = json.loads(mesh_bytes)
             if mesh_value.get("contract") != "packlab.scan-master-mesh.v1":
                 raise ProjectError("scan master mesh contract invalid")
             mesh = TriangleMeshData(
@@ -455,18 +485,25 @@ class ProjectManager:
             _validate_revision_payload(revision, manifest, mesh)
             if mesh_sha256(mesh) != record.get("mesh_sha256"):
                 raise ProjectError("scan master geometry digest mismatch")
-            if (
-                record.get("physical_accuracy_validation_status") != "DEFERRED_OWNER_VALIDATION"
-                or record.get("mold_use_authorized") is not False
-                or record.get("scale_state") != manifest.get("scale_state")
-                or record.get("scale_provenance_id") != manifest.get("scale_provenance_id")
-            ):
-                raise ProjectError("scan master persisted authority state mismatch")
+            self._scan_master_authority(record, manifest)
+            while len(self._verified_scan_masters) >= 2:  # the selected one and its predecessor
+                self._verified_scan_masters.pop(next(iter(self._verified_scan_masters)))
+            self._verified_scan_masters[verified] = revision
             return revision
         except (OSError, KeyError, TypeError, ValueError) as error:
             if isinstance(error, ProjectError):
                 raise
             raise ProjectError("scan master artifact is corrupt") from error
+
+    @staticmethod
+    def _scan_master_authority(record: dict[str, Any], manifest: dict[str, Any]) -> None:
+        if (
+            record.get("physical_accuracy_validation_status") != "DEFERRED_OWNER_VALIDATION"
+            or record.get("mold_use_authorized") is not False
+            or record.get("scale_state") != manifest.get("scale_state")
+            or record.get("scale_provenance_id") != manifest.get("scale_provenance_id")
+        ):
+            raise ProjectError("scan master persisted authority state mismatch")
 
     def selected_scan_master_revision_id(self) -> str | None:
         """Cheap identity of the selected Scan Master (no mesh load or digest check)."""
