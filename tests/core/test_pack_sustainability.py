@@ -83,6 +83,9 @@ def test_units_per_pack_multiply_and_revision_is_stable() -> None:
         {"units_per_pack": 0},
         {"component_id": " "},
         {"material_family": "UNOBTAINIUM"},
+        {"mass_source": "GUESSED"},
+        {"product_contact": "no"},
+        {"name": 5},
     ],
 )
 def test_bad_components_are_refused(kwargs: dict[str, object]) -> None:
@@ -95,7 +98,7 @@ def test_bad_components_are_refused(kwargs: dict[str, object]) -> None:
         "product_contact": True,
     }
     values.update(kwargs)
-    with pytest.raises((PackSustainabilityError, ValueError)):
+    with pytest.raises(PackSustainabilityError):
         PackComponent(**values)  # type: ignore[arg-type]
 
 
@@ -106,3 +109,9 @@ def test_pack_level_refusals() -> None:
         pack_sustainability(_bottle_pack(), 0.0)
     with pytest.raises(PackSustainabilityError):
         pack_sustainability(_bottle_pack() + _bottle_pack()[:1], 1.0)
+
+
+def test_plain_strings_are_converted_to_the_enums() -> None:
+    part = PackComponent("c", "n", "PET", 1.0, "ESTIMATED", False)  # type: ignore[arg-type]
+    assert part.material_family is MaterialFamily.PET and part.mass_source is MassSource.ESTIMATED
+    assert pack_sustainability([part], 10.0)["figure_status"] == "ESTIMATE"

@@ -60,8 +60,19 @@ class PackComponent:
     units_per_pack: int = 1
 
     def __post_init__(self) -> None:
-        if not self.component_id.strip() or not self.name.strip():
-            raise PackSustainabilityError("component_id_and_name_required")
+        for text in (self.component_id, self.name):
+            if not isinstance(text, str) or not text.strip():
+                raise PackSustainabilityError("component_id_and_name_required")
+        if type(self.product_contact) is not bool:
+            raise PackSustainabilityError("product_contact_must_be_true_or_false")
+        try:
+            object.__setattr__(self, "material_family", MaterialFamily(self.material_family))
+        except ValueError as exc:
+            raise PackSustainabilityError("unknown_material_family") from exc
+        try:
+            object.__setattr__(self, "mass_source", MassSource(self.mass_source))
+        except ValueError as exc:
+            raise PackSustainabilityError("unknown_mass_source") from exc
         if not (math.isfinite(self.mass_g) and self.mass_g > 0.0):
             raise PackSustainabilityError("mass_must_be_positive")
         if type(self.units_per_pack) is not int or self.units_per_pack < 1:
@@ -69,8 +80,6 @@ class PackComponent:
         pct = self.recycled_content_pct
         if pct is not None and not (math.isfinite(pct) and 0.0 <= pct <= 100.0):
             raise PackSustainabilityError("recycled_content_out_of_range")
-        MaterialFamily(self.material_family)
-        MassSource(self.mass_source)
 
     def as_dict(self) -> dict[str, object]:
         return {
