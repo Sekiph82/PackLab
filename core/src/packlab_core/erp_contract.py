@@ -255,8 +255,12 @@ def spec_content(
         content["artifacts"] = arts
     mats = []
     for ref, component, mass_g in materials:
+        if isinstance(mass_g, bool) or not isinstance(mass_g, (int, float)) or not mass_g > 0:
+            raise ErpContractError("material_mass_must_be_positive")
         item: dict[str, Any] = {"material": dict(ref), "mass": quantity(mass_g, "g")}
         if component:
+            if len(component) > 100:
+                raise ErpContractError("material_component_name_too_long")
             item["component"] = component
         mats.append(item)
     if mats:
@@ -267,12 +271,17 @@ def spec_content(
         content["product_contact"] = product_contact
     if sustainability is not None:
         block: dict[str, Any] = {}
-        if sustainability.get("recycled_content_percent") is not None:
-            block["recycled_content_percent"] = decimal_text(
-                sustainability["recycled_content_percent"]
-            )
+        recycled = sustainability.get("recycled_content_percent")
+        if recycled is not None:
+            text = decimal_text(recycled)
+            if not 0 <= Decimal(text) <= 100:
+                raise ErpContractError("recycled_content_percent_out_of_range")
+            block["recycled_content_percent"] = text
         if sustainability.get("recyclability_class"):
-            block["recyclability_class"] = str(sustainability["recyclability_class"])
+            klass = str(sustainability["recyclability_class"])
+            if len(klass) > 40:
+                raise ErpContractError("recyclability_class_too_long")
+            block["recyclability_class"] = klass
         if sustainability.get("mass_per_pack_g") is not None:
             block["mass_per_pack"] = quantity(sustainability["mass_per_pack_g"], "g")
         if block:
@@ -284,8 +293,8 @@ def spec_digest(content: Mapping[str, Any]) -> str:
     """ERP 1.2.0 digest of a packaging spec: canonical JSON of the release without
     SPEC_DIGEST_EXCLUDED, artifacts replaced by the sorted list of their content_sha256."""
     body = {k: v for k, v in content.items() if k not in SPEC_DIGEST_EXCLUDED}
-    if "artifacts" in body:
-        body["artifacts"] = sorted(a["content_sha256"] for a in body["artifacts"])
+    # As ERP's own self-test does: an empty list when the release has no artifacts.
+    body["artifacts"] = sorted(a["content_sha256"] for a in body.get("artifacts", []))
     return canonical_sha256(body)
 
 
@@ -302,12 +311,12 @@ def packaging_spec_release(
     if approval.get("content_sha256") != digest or approval.get("decision") != "approved":
         raise ErpContractError("approval_not_bound_to_this_content")
     approver = approval.get("approver")
-    if (
-        not isinstance(approver, Mapping)
-        or not approver.get("user_id")
-        or not approver.get("display_name")
-    ):
+    if not isinstance(approver, Mapping) or not approver.get("display_name"):
         raise ErpContractError("approval_needs_a_named_human_approver")
+    try:  # the identity provider's subject UUID (ERP gate E3)
+        uuid.UUID(str(approver.get("user_id")))
+    except ValueError as exc:
+        raise ErpContractError("approver_user_id_must_be_an_idp_subject_uuid") from exc
     return {
         "release_id": release_id or str(uuid.uuid4()),
         **dict(content),
@@ -406,6 +415,8 @@ def packaging_bom_proposal(
     for number, (kind, ref, amount, unit) in enumerate(lines, start=1):
         if kind not in ("packaging_item", "material"):
             raise ErpContractError("bom_line_item_kind_invalid")
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not amount > 0:
+            raise ErpContractError("bom_line_quantity_must_be_positive")
         out_lines.append(
             {
                 "line_no": number,

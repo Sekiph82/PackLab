@@ -210,10 +210,16 @@ def test_golden_feed_page_and_cursor_expiry_lead_to_a_snapshot() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["packaging_spec_release.json", "packaging_spec_release__designed_jerrycan.json"]
+    "name",
+    [
+        "packaging_spec_release.json",
+        "packaging_spec_release__designed_jerrycan.json",
+        "packaging_spec_import_release_payload.json",
+    ],
 )
 def test_spec_digest_reproduces_the_erp_golden_fixtures(name: str) -> None:
     fixture = json.loads((V1 / "fixtures/valid" / name).read_text(encoding="utf-8"))
+    fixture = fixture.get("release", fixture)
     assert ec.spec_digest(fixture) == fixture["content_sha256"]
     assert fixture["approval"]["content_sha256"] == fixture["content_sha256"]
 
@@ -391,3 +397,51 @@ def test_snapshot_load_is_all_or_nothing_and_company_scoped() -> None:
     assert list(projection.records) == [("material", "r1")]
     with pytest.raises(ec.ErpContractError, match="another_company"):
         projection.load_snapshot("other", 30, [], "c1.30")
+
+
+def test_a_release_without_artifacts_digests_like_erp_self_test() -> None:
+    fixture = json.loads(
+        (V1 / "fixtures/valid/packaging_spec_release.json").read_text(encoding="utf-8")
+    )
+    fixture.pop("artifacts")
+    body = {
+        k: v
+        for k, v in fixture.items()
+        if k not in ("release_id", "released_at", "approval", "content_sha256")
+    }
+    body["artifacts"] = []  # ERP backend/tests/test_m57_contract_v1.py convention
+    assert ec.spec_digest(fixture) == ec.canonical_sha256(body)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "code"),
+    [
+        ({"sustainability": {"recycled_content_percent": -1}}, "recycled_content"),
+        ({"sustainability": {"recyclability_class": "x" * 41}}, "recyclability_class"),
+        ({"materials": [({"id": "a", "code": "b"}, "c" * 101, 1.0)]}, "component_name"),
+        ({"materials": [({"id": "a", "code": "b"}, None, 0.0)]}, "material_mass"),
+    ],
+)
+def test_builder_enforces_schema_limits(tmp_path: Path, kwargs: dict[str, Any], code: str) -> None:
+    with pytest.raises(ec.ErpContractError, match=code):
+        _content(tmp_path, **kwargs)
+
+
+def test_approver_must_be_an_idp_subject_uuid(tmp_path: Path) -> None:
+    content = _content(tmp_path)
+    approval = {
+        "decision": "approved",
+        "approver": {"user_id": "local-user-7", "display_name": "Engineer"},
+        "decided_at": "2026-11-30T09:00:00Z",
+        "content_sha256": ec.spec_digest(content),
+        "reason": "x",
+    }
+    with pytest.raises(ec.ErpContractError, match="idp_subject_uuid"):
+        ec.packaging_spec_release(content, approval=approval, released_at="2026-11-30T09:00:00Z")
+    with pytest.raises(ec.ErpContractError, match="quantity_must_be_positive"):
+        ec.packaging_bom_proposal(
+            parent={"id": "x", "code": "y"},
+            basis_pcs=1,
+            lines=[("material", {"id": "x", "code": "y"}, 0, "pcs")],
+            source_revision_id="r",
+        )

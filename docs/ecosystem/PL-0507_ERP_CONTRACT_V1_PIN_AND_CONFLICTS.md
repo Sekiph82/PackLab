@@ -23,6 +23,14 @@ release and its digest; `packaging_bom_proposal` builds `bom_propose_draft_paylo
 `packaging_spec.import_release`; `artifact_upload_request` announces a file; units `g/m2`,
 `kN/m`, `N` accepted; family `jerrycan` mapped.
 
+Open question for ERP after 1.2.0 (raised by the independent review V03):
+- **Digest of a release without artifacts.** The 1.2.0 rule says artifacts are replaced by the
+  sorted list of their digests but not what happens when there are none. ERP's self-test
+  (`backend/tests/test_m57_contract_v1.py`) always inserts an empty list; PackLab follows that.
+  Ask: state it in the schema/doc and add a golden fixture without artifacts.
+- ERP's production gate also requires first-article `metric_verified` QC evidence before a
+  `designed` spec is used in production (ERP S03.T006); PackLab sends no such release yet.
+
 Remaining after 1.2.0 (PackLab side, no new contract conflict):
 - The Packaging Library has no JERRYCAN family yet (jerrycans are stored as OTHER), so PackLab
   sends `other` for them until the library gains the family.
@@ -30,7 +38,7 @@ Remaining after 1.2.0 (PackLab side, no new contract conflict):
   crosswalk/feed (PL-0508), and approvals need ERP identity (gate E3): no release is sent before.
 - Load-planning messages: none in 1.2.0 (ERP S03.T008).
 
-## Earlier pin: 1.0.0 (history)
+## Earlier pin: 1.0.0 (history; superseded by the 1.2.0 section above)
 
 
 | Field | Value |
@@ -43,7 +51,7 @@ Remaining after 1.2.0 (PackLab side, no new contract conflict):
 | Hash check | recomputed by PackLab's own code, not by running ERP's script: `packlab_core.erp_contract.release_hash`, test `tests/core/test_erp_contract.py::test_vendored_contract_matches_the_pinned_release` |
 
 Nothing is downloaded at run time. A new ERP release is taken by replacing the vendored tree
-and the three pin constants in `packlab_core/erp_contract.py` in one reviewed change.
+and the pin constants (`CONTRACT_VERSION`, `CONTRACT_CONTENT_SHA256`, `CONTRACT_SOURCE`) in `packlab_core/erp_contract.py` in one reviewed change.
 
 ## What PackLab implements against v1 (`packlab_core.erp_contract`)
 
