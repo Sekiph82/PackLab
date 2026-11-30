@@ -948,6 +948,22 @@ def test_a_recovered_draft_stays_offered_until_the_restored_design_is_saved(
             app.processEvents()
             time.sleep(0.02)
         assert page.design is current
+        assert "not restored" in page.status.text()  # the skip is said, not silent
+        # An unreadable recovery record while waiting: nothing restored, the reason is said.
+        page._step = (object(), "Open", None, None, None)
+        assert third.accept_recovery(AUTOSAVE_DRAFT_JOB) is not None
+
+        def unreadable():
+            raise ValueError("bad record")
+
+        third.project_manager.recovery.inspect = unreadable  # instance attribute only
+        page._step = None
+        for _ in range(40):
+            app.processEvents()
+            time.sleep(0.02)
+        assert page.design is current
+        assert "cannot be read: bad record" in page.status.text()
+        del third.project_manager.recovery.inspect
     finally:
         third.hide()
 
