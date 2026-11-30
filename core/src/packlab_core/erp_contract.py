@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -26,23 +27,23 @@ CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release b77a43f, read at
 CONTRACT_DIRNAME = f"{CONTRACT_NAME}-{CONTRACT_VERSION}"
 
 UNITS = frozenset({"g", "kg", "t", "mg", "mL", "L", "m3", "mm", "cm", "m", "m2", "pcs", "%"})
-# PackLab family -> contract family. PackLab families the contract has no value for map to
-# "other" and are listed in the PL-0507 conflict review.
+# Packaging Library family (packlab_core.packaging_asset.PackagingFamily) -> contract family.
+# UNKNOWN is refused. Jerrycans, closures, triggers and pumps are stored as OTHER in the library
+# today (see the PL-0507 conflict review).
 FAMILY_MAP = {
-    "bottle": "bottle",
-    "jar": "jar",
-    "tube": "tube",
-    "pouch": "pouch",
-    "sachet": "pouch",
-    "cap": "cap",
-    "closure": "cap",
-    "trigger": "trigger",
-    "pump": "pump",
-    "label": "label",
-    "shipping_case": "carton",
-    "carton": "carton",
-    "jerrycan": "other",
+    "BOTTLE": "bottle",
+    "JAR": "jar",
+    "TUBE": "tube",
+    "POUCH": "pouch",
+    "CAN": "can",
+    "CARTON": "carton",
+    "OTHER": "other",
 }
+# ERP's approval digest covers exactly these fields (ERP backend/tests/test_m57_contract_v1.py,
+# reproduced from the golden fixture in tests/core/test_erp_contract.py).
+SPEC_DIGEST_FIELDS = ("packaging_item", "source", "family", "dimensions")
+_DIMENSION_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_DECIMAL = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
 
 
 class ErpContractError(ValueError):
@@ -64,8 +65,8 @@ def contract_root(repo_root: Path) -> Path:
 def release_hash(tree: Path) -> str:
     """ERP's release hash: per file ``<rel path>\\n<sha256 of bytes, CRLF->LF>\\n``, sorted."""
     digest = hashlib.sha256()
-    for path in sorted(p for p in Path(tree).rglob("*") if p.is_file()):
-        rel = path.relative_to(tree).as_posix()
+    files = {p.relative_to(tree).as_posix(): p for p in Path(tree).rglob("*") if p.is_file()}
+    for rel, path in sorted(files.items()):
         body = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         digest.update(f"{rel}\n{body}\n".encode())
     return digest.hexdigest()
@@ -98,6 +99,8 @@ def decimal_text(value: float | int | str | Decimal) -> str:
         raise ErpContractError("decimal_must_be_a_number")
     if isinstance(value, float) and not math.isfinite(value):
         raise ErpContractError("decimal_must_be_finite")
+    if isinstance(value, str) and not _DECIMAL.fullmatch(value):
+        raise ErpContractError("decimal_text_not_canonical")
     try:
         number = value if isinstance(value, Decimal) else Decimal(str(value))
     except ArithmeticError as exc:
@@ -131,6 +134,19 @@ class SpecDimension:
     calibration_ref: str | None = None
     standard_uncertainty_mm: float | None = None
     measured_at: str | None = None
+
+    def __post_init__(self) -> None:
+        if not _DIMENSION_NAME.fullmatch(self.name):
+            raise ErpContractError(f"dimension_name_invalid: {self.name}")
+        if not (math.isfinite(self.nominal_mm) and self.nominal_mm > 0):
+            raise ErpContractError(f"dimension_nominal_must_be_positive: {self.name}")
+        for value in (
+            self.tolerance_minus_mm,
+            self.tolerance_plus_mm,
+            self.standard_uncertainty_mm,
+        ):
+            if value is not None and not (math.isfinite(value) and value >= 0):
+                raise ErpContractError(f"dimension_tolerance_must_not_be_negative: {self.name}")
 
     def releasable(self) -> bool:
         return (self.provenance == "measured" and self.scale_state == "metric_verified") or (
@@ -198,6 +214,8 @@ def spec_content(
     if supplier is not None:
         content["supplier"] = dict(supplier)
     if nominal_volume is not None:
+        if nominal_volume[1] not in ("mL", "L"):
+            raise ErpContractError("nominal_volume_unit_must_be_mL_or_L")
         content["nominal_volume"] = quantity(*nominal_volume)
     if empty_weight_g is not None:
         content["empty_weight"] = quantity(empty_weight_g, "g")
@@ -205,6 +223,11 @@ def spec_content(
     if arts:
         content["artifacts"] = arts
     return content
+
+
+def spec_digest(content: Mapping[str, Any]) -> str:
+    """ERP's approval digest of a packaging spec: canonical JSON of SPEC_DIGEST_FIELDS only."""
+    return canonical_sha256({name: content[name] for name in SPEC_DIGEST_FIELDS})
 
 
 def packaging_spec_release(
@@ -216,9 +239,16 @@ def packaging_spec_release(
 ) -> dict[str, Any]:
     """Wrap approved content as the contract message. The approval must name a human from the
     shared identity provider (ERP gate E3) and be bound to this exact content digest."""
-    digest = canonical_sha256(dict(content))
+    digest = spec_digest(content)
     if approval.get("content_sha256") != digest or approval.get("decision") != "approved":
         raise ErpContractError("approval_not_bound_to_this_content")
+    approver = approval.get("approver")
+    if (
+        not isinstance(approver, Mapping)
+        or not approver.get("user_id")
+        or not approver.get("display_name")
+    ):
+        raise ErpContractError("approval_needs_a_named_human_approver")
     return {
         "release_id": release_id or str(uuid.uuid4()),
         **dict(content),
@@ -246,6 +276,7 @@ def artifact_ref(
 
 def command(
     *,
+    intent_id: str,
     command_type: str,
     company_id: str,
     issued_by: Mapping[str, str],
@@ -254,8 +285,13 @@ def command(
     target: Mapping[str, str] | None = None,
     expected_version: int | None = None,
 ) -> dict[str, Any]:
-    """Command envelope. The idempotency key is derived from the content, so a retry of the same
-    command (queued offline, resent after a timeout) carries the same key and ERP answers once."""
+    """Command envelope. ``intent_id`` is a UUID the client creates once per user action and
+    stores with the queued command; a retry reuses it, so ERP answers once. Two separate actions
+    with equal payloads (two receipts of the same quantity) get different intents and keys."""
+    try:
+        intent = str(uuid.UUID(intent_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ErpContractError("intent_id_must_be_a_uuid") from exc
     if target is not None and "id" in target and expected_version is None:
         raise ErpContractError("expected_version_required_for_a_targeted_command")
     body: dict[str, Any] = {
@@ -268,10 +304,9 @@ def command(
         body["target"] = dict(target)
     if expected_version is not None:
         body["expected_version"] = expected_version
-    key = "packlab-" + canonical_sha256(body)[:48]
     return {
-        "command_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "urn:packlab:command:" + key)),
-        "idempotency_key": key,
+        "command_id": intent,
+        "idempotency_key": "packlab-" + intent,
         **body,
         "issued_at": issued_at,
         "issued_by": dict(issued_by),
@@ -310,18 +345,30 @@ class FeedProjection:
         return applied
 
     def load_snapshot(
-        self, as_of_sequence: int, records: Iterable[Mapping[str, Any]], resume_cursor: str
+        self,
+        company_id: str,
+        as_of_sequence: int,
+        records: Iterable[Mapping[str, Any]],
+        resume_cursor: str,
     ) -> None:
-        """Replace the projection with a consistent snapshot (after ``cursor_expired``)."""
-        self.records = {}
-        for record in records:
-            key = (str(record["entity"]), str(record["record_id"]))
-            self.records[key] = {
-                "version": int(record["version"]),
-                "active": True,
-                "data": dict(record["data"]),
-            }
-        self.last_sequence = int(as_of_sequence)
+        """Replace the projection with a consistent snapshot (after ``cursor_expired``).
+        All or nothing: a malformed record leaves the old projection untouched."""
+        if company_id != self.company_id:
+            raise ErpContractError("snapshot_for_another_company")
+        loaded: dict[tuple[str, str], dict[str, Any]] = {}
+        try:
+            for record in records:
+                key = (str(record["entity"]), str(record["record_id"]))
+                loaded[key] = {
+                    "version": int(record["version"]),
+                    "active": True,
+                    "data": dict(record["data"]),
+                }
+            sequence = int(as_of_sequence)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ErpContractError("snapshot_record_invalid") from exc
+        self.records = loaded
+        self.last_sequence = sequence
         self.cursor = resume_cursor
 
     def _apply(self, event: Mapping[str, Any]) -> None:
@@ -374,5 +421,6 @@ __all__ = [
     "raise_for_error",
     "release_hash",
     "spec_content",
+    "spec_digest",
     "verify_vendored_contract",
 ]

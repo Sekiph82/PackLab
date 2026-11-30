@@ -24,24 +24,28 @@ and the three pin constants in `packlab_core/erp_contract.py` in one reviewed ch
   (content-addressed `artifact`), supplier/volume/weight. Estimated, unknown or unverified
   geometry is refused before a message exists. The approval must be `approved`, name an
   `actor` and carry the digest of exactly this content.
-- `command` envelope: content-derived `idempotency_key` and `command_id` (a retry of a queued
-  command carries the same key), `expected_version` required with a target id,
-  `source_system = packlab`.
+- `command` envelope: `command_id` and `idempotency_key` come from a client intent UUID that
+  is created once per user action and stored with the queued command, so a retry reuses it and
+  two separate actions with equal payloads stay distinct; `expected_version` required with a
+  target id, `source_system = packlab`.
 - `FeedProjection`: per-company change-feed consumer: strict sequence, duplicate/replay
   ignored, gap stops the page (`FeedGap`), older versions never overwrite, tombstones
-  deactivate, `cursor_expired` -> `CursorExpired` -> `load_snapshot`, `health()` for sync
-  visibility.
+  deactivate, `cursor_expired` -> `CursorExpired` -> `load_snapshot` (company-checked, all or
+  nothing), `health()` for sync visibility.
 - Tests: all 12 valid and 6 invalid ERP golden fixtures against the vendored schema
   (JSON Schema 2020-12), PackLab-built messages validated against the same schema.
 
 ## Conflicts and gaps found (for the ERP lead; PackLab did not invent workarounds on the wire)
 
-1. **`content_sha256` scope of `packaging_spec_release` is not defined.** The doc says canonical
-   JSON, but not which fields the digest covers. The golden fixture's value
-   (`7d6234…`) matches no subset of the fixture's own fields (all combinations of up to five
-   excluded fields tried), so it cannot serve as a test vector. PackLab uses: every field except
-   `release_id`, `content_sha256`, `approval`, `released_at`. Ask: state the covered fields in
-   the schema description and give a fixture whose digest is reproducible.
+1. **The approval digest does not bind every released field.** ERP's digest of a
+   `packaging_spec_release` covers exactly `packaging_item`, `source`, `family`, `dimensions`
+   (ERP `backend/tests/test_m57_contract_v1.py`; PackLab reproduces the golden fixture's
+   `7d6234…` with `spec_digest`, test `test_spec_digest_reproduces_the_erp_golden_fixture`).
+   PackLab follows this scope. Consequence: `company_id`, `supplier`, `nominal_volume`,
+   `empty_weight` and `artifacts` (including the drawing/dieline hashes) can change after the
+   approval without breaking it. Ask: confirm this is intended, or widen the digest in a 2.0.0.
+   (An earlier draft of this review wrongly said the fixture digest could not be reproduced;
+   the independent review corrected it.)
 2. **No `$def` for the payloads of `bom.propose_draft` and `packaging_spec.import_release`**
    (command `payload` is a free object). PackLab cannot validate a packaging-BOM proposal or know
    whether `packaging_spec.import_release` wraps a `packaging_spec_release`. No separate
@@ -53,9 +57,11 @@ and the three pin constants in `packlab_core/erp_contract.py` in one reviewed ch
    `design_nominal` provenance (released only with a later supplier/measured confirmation) or
    confirm that designed items must go through `supplier_fact` after a sample. PackLab sends
    nothing for designed items until this is settled.
-4. **Families missing:** PackLab has `jerrycan` (maps to `other`) and `sachet` (mapped to
-   `pouch`), `closure` (mapped to `cap`), `shipping_case` (mapped to `carton`). Ask: add
-   `jerrycan` (and `sachet` if ERP distinguishes it) — adding enum values is 1.x compatible.
+4. **Families.** The Packaging Library families (`PackagingFamily`: BOTTLE, JAR, TUBE, POUCH,
+   CAN, CARTON, OTHER, UNKNOWN) map one-to-one to the contract; UNKNOWN is refused. The contract
+   also has `cap`, `trigger`, `pump`, `label`, `pallet`, which the library cannot express yet:
+   jerrycans, closures, triggers and pumps are stored as OTHER with a label, so they would be
+   sent as `other` (PackLab-side gap). Ask ERP: add `jerrycan` (1.x compatible).
 5. **Units missing for engineering data PackLab already computes:** grammage (`g/m2`), edge
    crush (`kN/m`), compression force (`N`). Ask: add them, or confirm these stay PackLab-only.
 6. **No place for per-pack sustainability and product-contact data** (PL-0499/PL-0500:
@@ -70,6 +76,8 @@ and the three pin constants in `packlab_core/erp_contract.py` in one reviewed ch
    PackLab warehouse workspace (PL-0513) waits for it; PackLab will not build its own optimizer.
 
 ## Still blocked
+
+PL-0507 also needs ERP UUID/code crosswalk consumption from the live feed (with PL-0508).
 
 PL-0507 auth parts (E3), PL-0508 live projections (ERP feed endpoint, E4), PL-0509 commands
 (E4), PL-0510 ERP publication (E3/E4 + physical evidence for `metric_verified`).

@@ -67,7 +67,7 @@ def _content(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
         "packaging_item": {"id": "00000000-0000-4000-8000-000000000004", "code": "PK-CASE-24"},
         "asset_id": "shipping_case_24",
         "revision_id": "carton-case:" + "a" * 64,
-        "packlab_family": "shipping_case",
+        "packlab_family": "CARTON",
         "dimensions": [_measured("inside_length", 248.0), _measured("inside_width", 207.8)],
         "artifacts": [ec.artifact_ref(dieline, "image/svg+xml", "dieline")],
         "empty_weight_g": 184.2,
@@ -82,7 +82,7 @@ def test_packlab_spec_release_validates_and_binds_the_approval(tmp_path: Path) -
         "decision": "approved",
         "approver": ENGINEER,
         "decided_at": "2026-11-30T09:00:00Z",
-        "content_sha256": ec.canonical_sha256(content),
+        "content_sha256": ec.spec_digest(content),
         "reason": "synthetic test approval",
     }
     message = ec.packaging_spec_release(
@@ -126,6 +126,7 @@ def test_decimals_and_units_follow_the_wire_rules() -> None:
 
 def test_commands_are_valid_and_their_key_is_stable_across_retries() -> None:
     args: dict[str, Any] = {
+        "intent_id": "5f0c7a52-3d1e-4b7a-9a0e-6c2f4b1d8e01",
         "command_type": "bom.propose_draft",
         "company_id": COMPANY,
         "issued_by": ENGINEER,
@@ -139,10 +140,12 @@ def test_commands_are_valid_and_their_key_is_stable_across_retries() -> None:
     assert _valid("command", first)
     assert first["idempotency_key"] == retry["idempotency_key"]
     assert first["command_id"] == retry["command_id"]
-    assert (
-        ec.command(**{**args, "payload": {"lines": [1]}})["idempotency_key"]
-        != (first["idempotency_key"])
-    )
+    # two separate actions with the same payload (e.g. two equal receipts) stay distinct
+    other = ec.command(**{**args, "intent_id": "5f0c7a52-3d1e-4b7a-9a0e-6c2f4b1d8e02"})
+    assert other["idempotency_key"] != first["idempotency_key"]
+    assert other["command_id"] != first["command_id"]
+    with pytest.raises(ec.ErpContractError, match="intent_id_must_be_a_uuid"):
+        ec.command(**{**args, "intent_id": "retry-1"})
     with pytest.raises(ec.ErpContractError, match="expected_version_required"):
         ec.command(**{**args, "expected_version": None})
 
@@ -199,8 +202,86 @@ def test_feed_projection_orders_dedupes_versions_and_tombstones() -> None:
 def test_golden_feed_page_and_cursor_expiry_lead_to_a_snapshot() -> None:
     page = json.loads((V1 / "fixtures/valid/change_feed_page.json").read_text(encoding="utf-8"))
     projection = ec.FeedProjection(page["company_id"])
-    projection.load_snapshot(1040, [], "c1.1040")
+    projection.load_snapshot(page["company_id"], 1040, [], "c1.1040")
     assert projection.apply_page(page) == 2
     error = json.loads((V1 / "fixtures/valid/error.json").read_text(encoding="utf-8"))
     with pytest.raises(ec.CursorExpired):
         ec.raise_for_error({**error, "code": "cursor_expired"})
+
+
+def test_spec_digest_reproduces_the_erp_golden_fixture() -> None:
+    fixture = json.loads(
+        (V1 / "fixtures/valid/packaging_spec_release.json").read_text(encoding="utf-8")
+    )
+    assert ec.spec_digest(fixture) == fixture["content_sha256"]
+    assert fixture["approval"]["content_sha256"] == fixture["content_sha256"]
+
+
+def test_library_families_map_and_unknown_is_refused(tmp_path: Path) -> None:
+    from packlab_core.packaging_asset import PackagingFamily
+
+    for family in PackagingFamily:
+        if family is PackagingFamily.UNKNOWN:
+            with pytest.raises(ec.ErpContractError, match="family_not_mapped"):
+                _content(tmp_path, packlab_family=family.value)
+        else:
+            assert _content(tmp_path, packlab_family=family.value)["family"] == family.value.lower()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"name": "Overall Height"},
+        {"nominal_mm": -1.0},
+        {"tolerance_minus_mm": -0.1},
+        {"standard_uncertainty_mm": float("nan")},
+    ],
+)
+def test_invalid_dimensions_are_refused(kwargs: dict[str, Any]) -> None:
+    values: dict[str, Any] = {
+        "name": "overall_height",
+        "nominal_mm": 172.5,
+        "provenance": "measured",
+        "scale_state": "metric_verified",
+    }
+    values.update(kwargs)
+    with pytest.raises(ec.ErpContractError):
+        ec.SpecDimension(**values)
+
+
+def test_measured_but_not_applicable_scale_is_not_releasable() -> None:
+    assert not ec.SpecDimension("h", 1.0, "measured", "not_applicable").releasable()
+
+
+def test_volume_unit_and_approver_are_checked(tmp_path: Path) -> None:
+    with pytest.raises(ec.ErpContractError, match="nominal_volume_unit"):
+        _content(tmp_path, nominal_volume=(500, "g"))
+    content = _content(tmp_path)
+    approval = {
+        "decision": "approved",
+        "approver": {"user_id": "", "display_name": ""},
+        "decided_at": "2026-11-30T09:00:00Z",
+        "content_sha256": ec.spec_digest(content),
+        "reason": "x",
+    }
+    with pytest.raises(ec.ErpContractError, match="named_human_approver"):
+        ec.packaging_spec_release(content, approval=approval, released_at="2026-11-30T09:00:00Z")
+
+
+def test_non_canonical_decimal_strings_are_refused() -> None:
+    for bad in ("1_000", " 1.5 ", "+5", "1e3"):
+        with pytest.raises(ec.ErpContractError, match="not_canonical"):
+            ec.decimal_text(bad)
+    assert ec.decimal_text("12.50") == "12.5"
+
+
+def test_snapshot_load_is_all_or_nothing_and_company_scoped() -> None:
+    projection = ec.FeedProjection(COMPANY)
+    good = {"entity": "material", "record_id": "r1", "version": 1, "data": {"a": 1}}
+    projection.load_snapshot(COMPANY, 10, [good], "c1.10")
+    with pytest.raises(ec.ErpContractError, match="snapshot_record_invalid"):
+        projection.load_snapshot(COMPANY, 20, [good, {"entity": "material"}], "c1.20")
+    assert projection.last_sequence == 10 and projection.cursor == "c1.10"
+    assert list(projection.records) == [("material", "r1")]
+    with pytest.raises(ec.ErpContractError, match="another_company"):
+        projection.load_snapshot("other", 30, [], "c1.30")
