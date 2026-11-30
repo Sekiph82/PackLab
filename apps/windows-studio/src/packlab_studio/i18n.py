@@ -666,4 +666,7 @@ TURKISH: dict[str, str] = {
     "Recover draft: not restored - it was discarded or saved, or a newer design was made meanwhile.": (
         "Taslak kurtarma: geri yüklenmedi - taslak silinmiş ya da kaydedilmiş, veya bu arada daha yeni bir tasarım yapılmış."
     ),
+    "Recover draft: not restored - the recovery record cannot be read: ": (
+        "Taslak kurtarma: geri yüklenmedi - kurtarma kaydı okunamıyor: "
+    ),
 }

@@ -1042,8 +1042,13 @@ class StudioMainWindow(QMainWindow):
                             and entry.status is RecoveryStatus.RESUMABLE
                             for entry in recovery.inspect()
                         )
-                    except (OSError, ValueError):
-                        offered = False  # unreadable recovery state: do not restore blindly
+                    except (OSError, ValueError, AttributeError, TypeError) as error:
+                        # unreadable recovery record: never restore blindly, and say why
+                        measure.status.setText(
+                            tr("Recover draft: not restored - the recovery record cannot be read: ")
+                            + str(error)
+                        )
+                        return
                     # Discarded, or superseded by a save, or the owner designed meanwhile:
                     # the old draft must not be laid over newer work.
                     if offered and measure.design is None:
