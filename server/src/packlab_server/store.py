@@ -1,0 +1,500 @@
+"""Central packaging library store: items, revisions, checkout locks, observations, change feed.
+
+The server process is the single writer. Every mutation runs in one SQLite transaction that
+also appends to the ordered change feed, so a client reading the feed by cursor never sees a
+change that was not committed and never misses one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
+# METRIC_VERIFIED needs calibration/scale/uncertainty evidence on the revision (PL-0510);
+# until that exists a release may not assert it.
+RELEASABLE_METRIC_STATUSES = frozenset({"METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
+OBSERVATION_KINDS = frozenset({"inspection", "damage", "fit", "handling", "note"})
+_SHA256_HEX = frozenset("0123456789abcdef")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS items (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, created_by TEXT NOT NULL,
+    created_at REAL NOT NULL, version INTEGER NOT NULL, head_revision INTEGER NOT NULL,
+    released_revision INTEGER);
+CREATE TABLE IF NOT EXISTS revisions (
+    item_id TEXT NOT NULL REFERENCES items(id), revision INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('DRAFT', 'RELEASED')), payload TEXT NOT NULL,
+    assets TEXT NOT NULL, metric_status TEXT, digest TEXT, author TEXT NOT NULL,
+    updated_at REAL NOT NULL, released_by TEXT, released_at REAL,
+    PRIMARY KEY (item_id, revision));
+CREATE TABLE IF NOT EXISTS locks (
+    item_id TEXT PRIMARY KEY REFERENCES items(id), holder TEXT NOT NULL, expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS observations (
+    id TEXT PRIMARY KEY, item_id TEXT NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL,
+    role TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS feed (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, event TEXT NOT NULL,
+    item_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS idempotency (
+    principal TEXT NOT NULL, key TEXT NOT NULL, request_digest TEXT NOT NULL,
+    status INTEGER NOT NULL, response TEXT NOT NULL, PRIMARY KEY (principal, key));
+"""
+
+
+class StoreError(Exception):
+    """A refused command. ``status`` is the HTTP status the API returns."""
+
+    def __init__(self, status: int, code: str, detail: str = "") -> None:
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+@dataclass(frozen=True, slots=True)
+class Revision:
+    item_id: str
+    revision: int
+    state: str
+    payload: dict[str, Any]
+    assets: list[str]
+    metric_status: str | None
+    digest: str | None
+    author: str
+    updated_at: float
+    released_by: str | None
+    released_at: float | None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "revision": self.revision,
+            "state": self.state,
+            "payload": self.payload,
+            "assets": self.assets,
+            "metric_status": self.metric_status,
+            "digest": self.digest,
+            "author": self.author,
+            "updated_at": self.updated_at,
+            "released_by": self.released_by,
+            "released_at": self.released_at,
+        }
+
+
+class LibraryStore:
+    def __init__(self, root: Path, clock: Callable[[], float] = time.time) -> None:
+        self.root = Path(root)
+        self.objects = self.root / "objects"
+        self.objects.mkdir(parents=True, exist_ok=True)
+        self._clock = clock
+        # ponytail: one connection behind one lock = single writer; PostgreSQL if load demands.
+        self._lock = threading.RLock()
+        self._depth = 0  # nesting of _tx on the thread holding _lock
+        self._db = sqlite3.connect(
+            self.root / "library.sqlite3", check_same_thread=False, isolation_level=None
+        )
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.executescript(_SCHEMA)
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        """One transaction; nested use (a command inside ``idempotent``) joins the outer one."""
+        with self._lock:
+            if self._depth:
+                self._depth += 1
+                try:
+                    yield self._db
+                finally:
+                    self._depth -= 1
+                return
+            self._db.execute("BEGIN IMMEDIATE")
+            self._depth = 1
+            try:
+                yield self._db
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            else:
+                try:
+                    self._db.execute("COMMIT")
+                except BaseException:
+                    if self._db.in_transaction:  # never leave the connection inside a failed tx
+                        self._db.execute("ROLLBACK")
+                    raise
+            finally:
+                self._depth = 0
+
+    # --- objects -------------------------------------------------------------------------
+    def put_object(self, data: bytes) -> str:
+        sha = hashlib.sha256(data).hexdigest()
+        path = self._object_path(sha)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=path.parent)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                os.replace(tmp, path)
+            except OSError:
+                if not path.exists():  # same content may already be there (open by a reader)
+                    raise
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+        return sha
+
+    def object_path(self, sha: str) -> Path:
+        path = self._object_path(sha)
+        if not path.is_file():
+            raise StoreError(404, "object_not_found")
+        return path
+
+    def _object_path(self, sha: str) -> Path:
+        if len(sha) != 64 or not set(sha) <= _SHA256_HEX:
+            raise StoreError(400, "invalid_sha256")
+        return self.objects / sha[:2] / sha[2:4] / sha
+
+    # --- idempotency ---------------------------------------------------------------------
+    def idempotent(
+        self, principal: str, key: str, request: object, run: Callable[[], tuple[int, Any]]
+    ) -> tuple[int, Any]:
+        """Run a command once per (principal, key); replay the stored answer afterwards."""
+        if not key or len(key) > 200:
+            raise StoreError(400, "idempotency_key_required")
+        digest = _digest(request)
+        # The answer is stored in the same transaction as the command: a crash leaves both or
+        # neither, so a retry either replays the answer or runs the command for the first time.
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT request_digest, status, response FROM idempotency "
+                "WHERE principal=? AND key=?",
+                (principal, key),
+            ).fetchone()
+            if row is not None:
+                if row["request_digest"] != digest:
+                    raise StoreError(422, "idempotency_key_reused")
+                return int(row["status"]), json.loads(row["response"])
+            status, body = run()
+            db.execute(
+                "INSERT INTO idempotency VALUES (?, ?, ?, ?, ?)",
+                (principal, key, digest, status, json.dumps(body)),
+            )
+        return status, body
+
+    # --- items and revisions -------------------------------------------------------------
+    def create_item(
+        self, user: str, kind: str, name: str, payload: dict[str, Any], assets: list[str]
+    ) -> dict[str, Any]:
+        if not kind.strip() or not name.strip():
+            raise StoreError(400, "kind_and_name_required")
+        self._check_assets(assets)
+        item_id = str(uuid.uuid4())
+        now = self._clock()
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO items VALUES (?, ?, ?, ?, ?, 1, 1, NULL)",
+                (item_id, kind, name, user, now),
+            )
+            db.execute(
+                "INSERT INTO revisions VALUES (?, 1, 'DRAFT', ?, ?, NULL, NULL, ?, ?, NULL, NULL)",
+                (item_id, json.dumps(payload), json.dumps(assets), user, now),
+            )
+            self._emit(db, "item.created", item_id, 1, {"kind": kind, "name": name})
+        return self.get_item(item_id, include_drafts=True)
+
+    def update_draft(
+        self,
+        user: str,
+        item_id: str,
+        expected_version: int,
+        payload: dict[str, Any],
+        assets: list[str],
+    ) -> dict[str, Any]:
+        self._check_assets(assets)
+        now = self._clock()
+        with self._tx() as db:
+            item = self._item_for_write(db, item_id, expected_version, user)
+            head = int(item["head_revision"])
+            state = db.execute(
+                "SELECT state FROM revisions WHERE item_id=? AND revision=?", (item_id, head)
+            ).fetchone()["state"]
+            if state == "RELEASED":
+                head += 1
+                db.execute(
+                    "INSERT INTO revisions VALUES "
+                    "(?, ?, 'DRAFT', ?, ?, NULL, NULL, ?, ?, NULL, NULL)",
+                    (item_id, head, json.dumps(payload), json.dumps(assets), user, now),
+                )
+            else:
+                db.execute(
+                    "UPDATE revisions SET payload=?, assets=?, author=?, updated_at=? "
+                    "WHERE item_id=? AND revision=?",
+                    (json.dumps(payload), json.dumps(assets), user, now, item_id, head),
+                )
+            version = self._bump(db, item_id, head_revision=head)
+            self._emit(db, "draft.updated", item_id, version, {"revision": head})
+        return self.get_item(item_id, include_drafts=True)
+
+    def release(
+        self, user: str, item_id: str, expected_version: int, metric_status: str
+    ) -> dict[str, Any]:
+        if metric_status not in METRIC_STATUSES:
+            raise StoreError(400, "metric_status_invalid", ", ".join(sorted(METRIC_STATUSES)))
+        if metric_status not in RELEASABLE_METRIC_STATUSES:
+            raise StoreError(409, "metric_verified_needs_evidence", "not supported before PL-0510")
+        now = self._clock()
+        with self._tx() as db:
+            item = self._item_for_write(db, item_id, expected_version, user)
+            head = int(item["head_revision"])
+            row = db.execute(
+                "SELECT state, payload, assets FROM revisions WHERE item_id=? AND revision=?",
+                (item_id, head),
+            ).fetchone()
+            if row["state"] != "DRAFT":
+                raise StoreError(409, "nothing_to_release")
+            digest = _digest(
+                {
+                    "item_id": item_id,
+                    "revision": head,
+                    "payload": json.loads(row["payload"]),
+                    "assets": json.loads(row["assets"]),
+                    "metric_status": metric_status,
+                }
+            )
+            db.execute(
+                "UPDATE revisions SET state='RELEASED', metric_status=?, digest=?, "
+                "released_by=?, released_at=? WHERE item_id=? AND revision=?",
+                (metric_status, digest, user, now, item_id, head),
+            )
+            version = self._bump(db, item_id, released_revision=head)
+            db.execute("DELETE FROM locks WHERE item_id=?", (item_id,))
+            self._emit(
+                db,
+                "revision.released",
+                item_id,
+                version,
+                {"revision": head, "digest": digest, "metric_status": metric_status},
+            )
+        return self.get_item(item_id, include_drafts=True)
+
+    def checkout(self, user: str, item_id: str, ttl_s: float = 8 * 3600) -> dict[str, Any]:
+        now = self._clock()
+        with self._tx() as db:
+            item = self._item_row(db, item_id)
+            lock = self._live_lock(db, item_id, now)
+            if lock is not None and lock["holder"] != user:
+                raise StoreError(423, "checked_out_by_other", lock["holder"])
+            db.execute(
+                "INSERT OR REPLACE INTO locks VALUES (?, ?, ?)", (item_id, user, now + ttl_s)
+            )
+            self._emit(db, "item.checked_out", item_id, int(item["version"]), {"holder": user})
+        return {"item_id": item_id, "holder": user, "expires_at": now + ttl_s}
+
+    def checkin(self, user: str, item_id: str, force: bool = False) -> None:
+        now = self._clock()
+        with self._tx() as db:
+            item = self._item_row(db, item_id)
+            lock = self._live_lock(db, item_id, now)
+            if lock is not None and lock["holder"] != user and not force:
+                raise StoreError(423, "checked_out_by_other", lock["holder"])
+            db.execute("DELETE FROM locks WHERE item_id=?", (item_id,))
+            self._emit(db, "item.checked_in", item_id, int(item["version"]), {"by": user})
+
+    def add_observation(
+        self, user: str, role: str, item_id: str, revision: int, kind: str, text: str
+    ) -> dict[str, Any]:
+        if kind not in OBSERVATION_KINDS:
+            raise StoreError(400, "observation_kind_invalid", ", ".join(sorted(OBSERVATION_KINDS)))
+        if not text.strip():
+            raise StoreError(400, "observation_text_required")
+        now = self._clock()
+        obs_id = str(uuid.uuid4())
+        with self._tx() as db:
+            item = self._item_row(db, item_id)
+            if item["released_revision"] is None:
+                raise StoreError(404, "item_not_found")  # drafts do not exist for observers
+            row = db.execute(
+                "SELECT state FROM revisions WHERE item_id=? AND revision=?", (item_id, revision)
+            ).fetchone()
+            if row is None or row["state"] != "RELEASED":
+                raise StoreError(409, "observations_need_a_released_revision")
+            db.execute(
+                "INSERT INTO observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (obs_id, item_id, revision, kind, role, text, user, now),
+            )
+            self._emit(
+                db,
+                "observation.added",
+                item_id,
+                int(item["version"]),
+                {"id": obs_id, "revision": revision, "kind": kind, "role": role},
+            )
+        return {
+            "id": obs_id,
+            "item_id": item_id,
+            "revision": revision,
+            "kind": kind,
+            "role": role,
+            "text": text,
+            "author": user,
+            "created_at": now,
+        }
+
+    # --- reads ---------------------------------------------------------------------------
+    def list_items(self, include_drafts: bool) -> list[dict[str, Any]]:
+        with self._lock:
+            ids = [
+                r["id"]
+                for r in self._db.execute(
+                    "SELECT id FROM items"
+                    + ("" if include_drafts else " WHERE released_revision IS NOT NULL")
+                    + " ORDER BY name, id"
+                )
+            ]
+        return [self.get_item(i, include_drafts) for i in ids]
+
+    def get_item(self, item_id: str, include_drafts: bool) -> dict[str, Any]:
+        with self._lock:
+            item = self._item_row(self._db, item_id)
+            if not include_drafts and item["released_revision"] is None:
+                raise StoreError(404, "item_not_found")
+            rows = self._db.execute(
+                "SELECT * FROM revisions WHERE item_id=?"
+                + ("" if include_drafts else " AND state='RELEASED'")
+                + " ORDER BY revision",
+                (item_id,),
+            ).fetchall()
+            lock = self._live_lock(self._db, item_id, self._clock())
+            observations = self._db.execute(
+                "SELECT * FROM observations WHERE item_id=? ORDER BY created_at, id", (item_id,)
+            ).fetchall()
+        return {
+            "id": item["id"],
+            "kind": item["kind"],
+            "name": item["name"],
+            "created_by": item["created_by"],
+            "created_at": item["created_at"],
+            "version": item["version"] if include_drafts else None,
+            "head_revision": item["head_revision"] if include_drafts else None,
+            "released_revision": item["released_revision"],
+            "checked_out_by": None if lock is None or not include_drafts else lock["holder"],
+            "revisions": [_revision(r).as_dict() for r in rows],
+            "observations": [dict(o) for o in observations],
+        }
+
+    def feed(self, after: int, limit: int = 500) -> dict[str, Any]:
+        limit = max(1, min(limit, 1000))
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM feed WHERE seq > ? ORDER BY seq LIMIT ?", (after, limit)
+            ).fetchall()
+            last = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM feed").fetchone()[0]
+        events = [
+            {
+                "seq": r["seq"],
+                "at": r["at"],
+                "event": r["event"],
+                "item_id": r["item_id"],
+                "version": r["version"],
+                "body": json.loads(r["body"]),
+            }
+            for r in rows
+        ]
+        cursor = events[-1]["seq"] if events else max(after, 0)
+        return {"events": events, "cursor": cursor, "has_more": cursor < last}
+
+    def object_visible(self, sha: str, include_drafts: bool) -> bool:
+        """An object is readable only through a revision the caller may see."""
+        self._object_path(sha)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM revisions WHERE assets LIKE ?"
+                + ("" if include_drafts else " AND state='RELEASED'")
+                + " LIMIT 1",
+                (f'%"{sha}"%',),
+            ).fetchone()
+        return row is not None
+
+    # --- helpers -------------------------------------------------------------------------
+    def _check_assets(self, assets: list[str]) -> None:
+        for sha in assets:
+            self.object_path(sha)
+
+    def _item_row(self, db: sqlite3.Connection, item_id: str) -> sqlite3.Row:
+        row = db.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        if row is None:
+            raise StoreError(404, "item_not_found")
+        return row
+
+    def _item_for_write(
+        self, db: sqlite3.Connection, item_id: str, expected_version: int, user: str
+    ) -> sqlite3.Row:
+        item = self._item_row(db, item_id)
+        if int(item["version"]) != expected_version:
+            raise StoreError(409, "version_conflict", f"current version {item['version']}")
+        lock = self._live_lock(db, item_id, self._clock())
+        if lock is not None and lock["holder"] != user:
+            raise StoreError(423, "checked_out_by_other", lock["holder"])
+        return item
+
+    def _live_lock(self, db: sqlite3.Connection, item_id: str, now: float) -> sqlite3.Row | None:
+        row = db.execute("SELECT * FROM locks WHERE item_id=?", (item_id,)).fetchone()
+        return row if row is not None and float(row["expires_at"]) > now else None
+
+    def _bump(self, db: sqlite3.Connection, item_id: str, **fields: int) -> int:
+        sets = "".join(f", {name}=?" for name in fields)
+        db.execute(
+            f"UPDATE items SET version=version+1{sets} WHERE id=?", (*fields.values(), item_id)
+        )
+        return int(db.execute("SELECT version FROM items WHERE id=?", (item_id,)).fetchone()[0])
+
+    def _emit(
+        self, db: sqlite3.Connection, event: str, item_id: str, version: int, body: object
+    ) -> None:
+        db.execute(
+            "INSERT INTO feed (at, event, item_id, version, body) VALUES (?, ?, ?, ?, ?)",
+            (self._clock(), event, item_id, version, json.dumps(body)),
+        )
+
+
+def _revision(row: sqlite3.Row) -> Revision:
+    return Revision(
+        item_id=row["item_id"],
+        revision=int(row["revision"]),
+        state=row["state"],
+        payload=json.loads(row["payload"]),
+        assets=json.loads(row["assets"]),
+        metric_status=row["metric_status"],
+        digest=row["digest"],
+        author=row["author"],
+        updated_at=float(row["updated_at"]),
+        released_by=row["released_by"],
+        released_at=row["released_at"],
+    )
+
+
+def _digest(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+
+
+__all__ = ["METRIC_STATUSES", "OBSERVATION_KINDS", "LibraryStore", "Revision", "StoreError"]
