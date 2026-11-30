@@ -7,6 +7,7 @@ on:
       - "apps/windows-studio/**"
       - "core/**"
       - "pyproject.toml"
+      - "server/**"
       - "tests/**"
       - "tools/**"
       - "uv.lock"
@@ -18,6 +19,7 @@ on:
       - "apps/windows-studio/**"
       - "core/**"
       - "pyproject.toml"
+      - "server/**"
       - "tests/**"
       - "tools/**"
       - "uv.lock"
@@ -102,7 +104,7 @@ jobs:
 
       - name: Ruff lint
         if: ${{ always() && steps.locked-env.outcome == 'success' }}
-        run: uv run --locked ruff check core apps tools tests
+        run: uv run --locked ruff check core apps server tools tests
 
       - name: Ruff format changed Python files
         if: ${{ always() && steps.locked-env.outcome == 'success' }}
@@ -132,7 +134,7 @@ jobs:
 
       - name: Mypy
         if: ${{ always() && steps.locked-env.outcome == 'success' }}
-        run: uv run --locked mypy core apps tools
+        run: uv run --locked mypy core apps server tools
 
       - name: Unit and repository tests
         if: ${{ always() && steps.locked-env.outcome == 'success' }}
