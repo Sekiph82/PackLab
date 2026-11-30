@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from .shell import StudioMainWindow
 
 
-def _text_error(error: Exception) -> str:
+def _text_error(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
@@ -356,7 +356,7 @@ class LabelsView(QWidget):
         def run() -> None:
             try:
                 result: object = work()
-            except Exception as error:  # shown on the UI thread, never lost on the worker
+            except BaseException as error:  # shown on the UI thread, never lost here
                 result = error
             try:
                 self._work_done.emit(token, result, done)
@@ -375,14 +375,16 @@ class LabelsView(QWidget):
             return  # a stale worker
         self._busy = None
         self.refresh()
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             self.status.setText(f"Not done: {_text_error(result)}")
             return
         self._run(lambda: cast("Callable[[Any], str]", done)(result))
 
-    def _same_model(self, session: object) -> None:
-        """Refuse a background result made for a Design Model that is no longer open."""
-        if self.workbench.session is not session:
+    def _same_model(self, session: object, labels: object = None) -> None:
+        """Refuse a background result made for a Design Model that is no longer open, or
+        (``labels``) for a label list that was replaced meanwhile (restored, re-applied)."""
+        replaced = labels is not None and self.workbench.labels is not labels
+        if self.workbench.session is not session or replaced:
             raise DesignWorkbenchError(
                 "the Design Model changed while this was being worked out; press the button again"
             )
@@ -571,6 +573,7 @@ class LabelsView(QWidget):
     def add_zone(self) -> None:
         # Everything the worker needs is read from the widgets here, on the UI thread.
         kind, session = self._zone_kind(), self.workbench.session
+        labels = self.workbench.labels
         suggestion = self.suggestion
         if suggestion is not None and suggestion.kind is not kind:
             suggestion = None
@@ -591,7 +594,7 @@ class LabelsView(QWidget):
             )
 
         def done(result: tuple[LabelZoneSuggestion, LabelZoneEntry]) -> str:
-            self._same_model(session)
+            self._same_model(session, labels)
             self.suggestion, prepared = result
             entry = self.workbench.commit_label_zone(prepared, variant)
             self.zones.setCurrentRow(len(self.workbench.labels) - 1)
@@ -1158,9 +1161,13 @@ class LabelsView(QWidget):
         has_model = self.workbench.session is not None
         for widget in (self.suggest_button, self.add_zone_button, self.render_button):
             widget.setEnabled(has_model)
-        if self._busy is not None:  # one label step at a time
-            self.suggest_button.setEnabled(False)
-            self.add_zone_button.setEnabled(False)
+        # One label step at a time, and nothing that opens another model or replaces the
+        # label list (and runs the CAD kernel here) while a worker is using it.
+        for widget in (self.open_button, self.project_model_button):
+            widget.setEnabled(self._busy is None)
+        if self._busy is not None:
+            for widget in (self.suggest_button, self.add_zone_button, self.reapply_button):
+                widget.setEnabled(False)
         row = self.zones.currentRow()
         self.zones.clear()
         for entry in self.workbench.labels:

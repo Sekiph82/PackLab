@@ -64,12 +64,15 @@ def test_suggest_returns_at_once_and_finishes_on_the_ui_thread(labels) -> None:
     assert not view.suggest_button.isEnabled() and not view.add_zone_button.isEnabled()
     _pump(lambda: threads)
     assert threads[0] is not threading.main_thread()
-    view.suggest_button.click()  # a second press while busy starts nothing
+    view.suggest_zone()  # a second press while busy starts nothing
+    assert "Still working" in view.status.text()
+    assert not view.open_button.isEnabled() and not view.project_model_button.isEnabled()
     gate.set()
     _pump(lambda: view._busy is None)
     assert len(threads) == 1
     assert view.suggestion is not None and "Suggested" in view.status.text()
     assert view.suggest_button.isEnabled() and view.add_zone_button.isEnabled()
+    assert view.open_button.isEnabled() and view.project_model_button.isEnabled()
 
 
 def test_add_builds_the_zone_on_a_worker_and_adds_it_on_the_ui_thread(labels) -> None:
@@ -120,3 +123,15 @@ def test_no_worker_to_be_had_leaves_the_buttons_usable(labels, monkeypatch) -> N
     view.suggest_button.click()
     assert view._busy is None and not threads and "Not done" in view.status.text()
     assert view.suggest_button.isEnabled() and view.add_zone_button.isEnabled()
+
+
+def test_a_zone_is_not_added_to_a_label_list_that_was_replaced_meanwhile(labels) -> None:
+    """Re-apply/restore replace the list on the same model: a zone built for the old list
+    must not turn up in the new one."""
+    view, gate, threads = labels
+    view.add_zone_button.click()
+    _pump(lambda: threads)
+    view.workbench.labels = []  # what Re-apply labels does before restoring
+    gate.set()
+    _pump(lambda: view._busy is None)
+    assert view.workbench.labels == [] and "Design Model changed" in view.status.text()
