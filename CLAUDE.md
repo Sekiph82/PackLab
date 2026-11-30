@@ -1,5 +1,5 @@
 # PACKLAB | CLAUDE CODE SOLE AUTONOMOUS OWNER
-Owner handoff: 2026-11-10. Current unchecked backlog: **77** permanent PL IDs (360 checked of 437 at this handoff). Do not falsely claim new tasks have been executed.
+Owner handoff: 2026-11-10 (77 open of 437 then). Current tracker (2026-11-30, after the M21 POVU ecosystem tasks PL-0493..PL-0517 were added): 88 open and 439 checked task lines in `TASKS.md`; count them there, not here. Do not falsely claim new tasks have been executed.
 
 ## Authority
 Claude Code, **not Codex**, owns ALL new PackLab development, task selection, testing, independent peer/security review coordination, `TASKS.md` lifecycle updates, GitHub pushes and local Desktop sync. Historical `CODEX_`/ `CHATGPT_AUDIT` files are read-only evidence, not executable work orders. Do not create a second task ledger.
@@ -12,7 +12,7 @@ Check repo settings/identity: it is currently PUBLIC. Protect secrets, suppliers
 ## Mandatory first actions
 1. Inspect local `git status`, branch, origin, HEAD, `TASKS.md`; fetch `origin/main` and fast-forward safely, preserving owner changes. If dirty, do not reset, stash or clean; use safe isolated work only if necessary, disclose `LOCAL_SYNC_PENDING`.
 2. Read `coordination/AUTONOMOUS_CLAUDE_GOAL.md`, `coordination/AUTONOMOUS_EXECUTION_POLICY.md`, every relevant mandated `docs/implementation/*` pre-read and previous accepted audit.
-3. Inventory all unchecked permanent PL IDs, task dependencies, real external gates and completed work. Current starting candidate is PL-0369, not already accepted PL-0354.
+3. Inventory all unchecked permanent PL IDs, task dependencies, real external gates and completed work. Current work: M21 POVU ecosystem mandate (PL-0493 onward, see the M21 section of TASKS.md); PL-0369 and PL-0354 are already settled.
 4. Work autonomously on current and next dependency-safe tasks. Pick related 3–5 task batches when cost-effective, with task-scoped focused tests and milestone-level broad validation.
 5. Use `.claude/agents/` specialist prompts for implementation, test, independent review, security/license, and calibrated-dataset work. Do not ask for a new prompt after every task. No self-signed independent audit.
 6. For each accepted task, record actual tests, reviewer findings, relevant Actions results, source SHA, artifacts and limits. Update the single tracker only after genuine evidence, push `origin/main`, run safe Desktop sync helper, refresh OwnerDev when applicable, verify actual parity, then select next task.
