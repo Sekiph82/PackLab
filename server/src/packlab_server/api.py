@@ -40,6 +40,9 @@ class PackLabServer(ThreadingHTTPServer):
 class _Handler(BaseHTTPRequestHandler):
     server: PackLabServer
     protocol_version = "HTTP/1.1"
+    timeout = 60  # seconds; a stalled client cannot hold a worker thread forever
+    server_version = SERVICE
+    sys_version = ""
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass  # no request bodies or tokens in logs; access logging is the proxy's job
@@ -123,7 +126,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._need(who, "edit")
             self._command(
                 who,
-                {"item": item_id, **body},
+                {"item": item_id, "draft": body},
                 lambda: (
                     200,
                     store.update_draft(
@@ -152,8 +155,8 @@ class _Handler(BaseHTTPRequestHandler):
             )
         elif action == "/checkout" and method == "POST":
             self._need(who, "edit")
-            ttl = float(body.get("ttl_s", 8 * 3600))
-            if not 60.0 <= ttl <= 7 * 24 * 3600:
+            ttl = body.get("ttl_s", 8 * 3600)
+            if type(ttl) not in (int, float) or not 60.0 <= ttl <= 7 * 24 * 3600:
                 raise _BadRequest("ttl_s_out_of_range")
             self._send(200, store.checkout(who.user, item_id, ttl))
         elif action == "/checkin" and method == "POST":
@@ -193,17 +196,27 @@ class _Handler(BaseHTTPRequestHandler):
             raise StoreError(403, "forbidden", f"role {who.role} lacks {permission}")
 
     def _raw(self, limit: int) -> bytes:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length < 0 or length > limit:
+        if self.headers.get("Transfer-Encoding"):
+            raise _BadRequest("transfer_encoding_not_supported")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise _BadRequest("content_length_invalid") from exc
+        if length < 0:
+            raise _BadRequest("content_length_invalid")
+        if length > limit:
             raise StoreError(413, "body_too_large")
-        return self.rfile.read(length)
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise _BadRequest("body_truncated")
+        return data
 
     def _json(self) -> dict[str, Any]:
         raw = self._raw(MAX_JSON_BYTES)
         if not raw:
             return {}
         try:
-            value = json.loads(raw)
+            value = json.loads(raw, parse_constant=_no_constant)
         except ValueError as exc:
             raise _BadRequest("invalid_json") from exc
         if not isinstance(value, dict):
@@ -225,7 +238,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, body: object) -> None:
         data = json.dumps(body).encode("utf-8")
+        if status >= 400:
+            # The request body may be unread (refused before reading); never parse it as the
+            # next request on this connection.
+            self.close_connection = True
         self.send_response(status)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -238,6 +257,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 class _BadRequest(Exception):
     pass
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not allowed")
 
 
 def _str(body: dict[str, Any], key: str) -> str:

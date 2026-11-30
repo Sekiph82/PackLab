@@ -13,8 +13,9 @@ GitHub blocked, on a factory LAN server with one write authority.
 
 ## Decision
 
-- New Qt-free package `packlab_server` (`server/src`), using `packlab_core` for engineering
-  operations. It is never part of the Studio capture receiver and never exposes it.
+- New Qt-free package `packlab_server` (`server/src`). Engineering operations (for example
+  carton design) call the existing `packlab_core` engines as they are exposed; the first slice
+  stores and serves revisions only. It is never part of the Studio capture receiver and never exposes it.
 - Python standard library only: `http.server.ThreadingHTTPServer` JSON API behind the company
   reverse proxy that terminates TLS; `sqlite3` in WAL mode for metadata; a content-addressed
   file object store (`objects/aa/bb/<sha256>`). No new dependency, nothing to download at run

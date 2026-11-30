@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -233,3 +234,92 @@ def test_unknown_assets_and_bad_hashes_are_refused(tmp_path: Path) -> None:
     assert _status(lambda: store.create_item("ann", "bottle", "B", {}, ["0" * 64])) == 404
     assert _status(lambda: store.object_path("../../etc/passwd")) == 400
     store.close()
+
+
+def _raw_http(base: str, request: bytes) -> bytes:
+    host, port = base.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as sock:
+        sock.sendall(request)
+        chunks = []
+        while chunk := sock.recv(65536):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def test_refused_request_body_is_never_parsed_as_a_second_request(base: str) -> None:
+    crlf = bytes([13, 10])
+
+    def message(*lines: str) -> bytes:
+        return crlf.join(line.encode() for line in lines) + crlf + crlf
+
+    smuggled = message("GET /v1/items HTTP/1.1", "Host: x", "Authorization: Bearer wh-token")
+    head = message("POST /v1/items HTTP/1.1", "Host: x", f"Content-Length: {len(smuggled)}")
+    answer = _raw_http(base, head + smuggled)
+    assert answer.count(b"HTTP/1.1 ") == 1 and b" 401 " in answer.split(crlf)[0]
+    bad_length = message(
+        "POST /v1/items HTTP/1.1",
+        "Host: x",
+        "Authorization: Bearer design-token",
+        "Content-Length: abc",
+        "Idempotency-Key: k",
+    )
+    assert b" 400 " in _raw_http(base, bad_length).split(crlf)[0]
+
+
+def test_a_failing_command_leaves_no_trace_and_its_key_can_be_retried(tmp_path: Path) -> None:
+    store = LibraryStore(tmp_path)
+
+    def crash() -> tuple[int, Any]:
+        store.create_item("ann", "bottle", "B", {}, [])
+        raise RuntimeError("power cut after the write")
+
+    with pytest.raises(RuntimeError):
+        store.idempotent("ann", "k1", {"x": 1}, crash)
+    assert store.list_items(include_drafts=True) == []
+    assert store.feed(0)["events"] == []
+    status, item = store.idempotent(
+        "ann", "k1", {"x": 1}, lambda: (201, store.create_item("ann", "bottle", "B", {}, []))
+    )
+    replay = store.idempotent("ann", "k1", {"x": 1}, crash)
+    assert status == 201 and replay == (201, item)
+    assert len(store.list_items(include_drafts=True)) == 1
+    store.close()
+
+
+def test_metric_verified_cannot_be_self_asserted_and_bad_input_is_400(base: str) -> None:
+    design = Client(base, "design-token")
+    _, item = design.call("POST", "/v1/items", {"kind": "bottle", "name": "B"})
+    item_id = item["id"]
+    status, body = design.call(
+        "POST",
+        f"/v1/items/{item_id}/release",
+        {"expected_version": 1, "metric_status": "METRIC_VERIFIED"},
+    )
+    assert status == 409 and body["error"]["code"] == "metric_verified_needs_evidence"
+    assert design.call("POST", f"/v1/items/{item_id}/checkout", {"ttl_s": "60"})[0] == 400
+    nan = b'{"kind": "bottle", "name": "N", "payload": {"h": NaN}}'
+    assert design.call("POST", "/v1/items", raw=nan)[0] == 400
+
+
+def test_draft_key_cannot_be_replayed_against_another_item(base: str) -> None:
+    design = Client(base, "design-token")
+    a = design.call("POST", "/v1/items", {"kind": "bottle", "name": "A"})[1]["id"]
+    b = design.call("POST", "/v1/items", {"kind": "bottle", "name": "B"})[1]["id"]
+    body = {"expected_version": 1, "payload": {}, "item": b}
+    assert design.call("PUT", f"/v1/items/{a}/draft", body, key="same")[0] == 200
+    assert design.call("PUT", f"/v1/items/{b}/draft", body, key="same")[0] == 422
+
+
+def test_observers_do_not_learn_about_drafts_or_who_edits(base: str) -> None:
+    design, wh = Client(base, "design-token"), Client(base, "wh-token")
+    item_id = design.call("POST", "/v1/items", {"kind": "bottle", "name": "A"})[1]["id"]
+    observe = {"revision": 1, "kind": "note", "text": "x"}
+    assert wh.call("POST", f"/v1/items/{item_id}/observations", observe)[0] == 404
+    design.call(
+        "POST",
+        f"/v1/items/{item_id}/release",
+        {"expected_version": 1, "metric_status": "DESIGN_NOMINAL"},
+    )
+    design.call("POST", f"/v1/items/{item_id}/checkout", {"ttl_s": 600})
+    seen = wh.call("GET", f"/v1/items/{item_id}", key=None)[1]
+    assert seen["version"] is None and seen["checked_out_by"] is None

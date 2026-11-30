@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any
 
 METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
+# METRIC_VERIFIED needs calibration/scale/uncertainty evidence on the revision (PL-0510);
+# until that exists a release may not assert it.
+RELEASABLE_METRIC_STATUSES = frozenset({"METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 OBSERVATION_KINDS = frozenset({"inspection", "damage", "fit", "handling", "note"})
 _SHA256_HEX = frozenset("0123456789abcdef")
 
@@ -97,8 +100,8 @@ class LibraryStore:
         self.objects.mkdir(parents=True, exist_ok=True)
         self._clock = clock
         # ponytail: one connection behind one lock = single writer; PostgreSQL if load demands.
-        self._lock = threading.Lock()
-        self._commands = threading.Lock()  # one command at a time: replay never races a run
+        self._lock = threading.RLock()
+        self._depth = 0  # nesting of _tx on the thread holding _lock
         self._db = sqlite3.connect(
             self.root / "library.sqlite3", check_same_thread=False, isolation_level=None
         )
@@ -113,14 +116,26 @@ class LibraryStore:
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
+        """One transaction; nested use (a command inside ``idempotent``) joins the outer one."""
         with self._lock:
+            if self._depth:
+                self._depth += 1
+                try:
+                    yield self._db
+                finally:
+                    self._depth -= 1
+                return
             self._db.execute("BEGIN IMMEDIATE")
+            self._depth = 1
             try:
                 yield self._db
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-            self._db.execute("COMMIT")
+            else:
+                self._db.execute("COMMIT")
+            finally:
+                self._depth = 0
 
     # --- objects -------------------------------------------------------------------------
     def put_object(self, data: bytes) -> str:
@@ -129,9 +144,16 @@ class LibraryStore:
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=path.parent)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-            os.replace(tmp, path)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                os.replace(tmp, path)
+            except OSError:
+                if not path.exists():  # same content may already be there (open by a reader)
+                    raise
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
         return sha
 
     def object_path(self, sha: str) -> Path:
@@ -153,23 +175,23 @@ class LibraryStore:
         if not key or len(key) > 200:
             raise StoreError(400, "idempotency_key_required")
         digest = _digest(request)
-        with self._commands:
-            with self._lock:
-                row = self._db.execute(
-                    "SELECT request_digest, status, response FROM idempotency "
-                    "WHERE principal=? AND key=?",
-                    (principal, key),
-                ).fetchone()
+        # The answer is stored in the same transaction as the command: a crash leaves both or
+        # neither, so a retry either replays the answer or runs the command for the first time.
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT request_digest, status, response FROM idempotency "
+                "WHERE principal=? AND key=?",
+                (principal, key),
+            ).fetchone()
             if row is not None:
                 if row["request_digest"] != digest:
                     raise StoreError(422, "idempotency_key_reused")
                 return int(row["status"]), json.loads(row["response"])
             status, body = run()
-            with self._lock:
-                self._db.execute(
-                    "INSERT INTO idempotency VALUES (?, ?, ?, ?, ?)",
-                    (principal, key, digest, status, json.dumps(body)),
-                )
+            db.execute(
+                "INSERT INTO idempotency VALUES (?, ?, ?, ?, ?)",
+                (principal, key, digest, status, json.dumps(body)),
+            )
         return status, body
 
     # --- items and revisions -------------------------------------------------------------
@@ -231,6 +253,8 @@ class LibraryStore:
     ) -> dict[str, Any]:
         if metric_status not in METRIC_STATUSES:
             raise StoreError(400, "metric_status_invalid", ", ".join(sorted(METRIC_STATUSES)))
+        if metric_status not in RELEASABLE_METRIC_STATUSES:
+            raise StoreError(409, "metric_verified_needs_evidence", "not supported before PL-0510")
         now = self._clock()
         with self._tx() as db:
             item = self._item_for_write(db, item_id, expected_version, user)
@@ -300,6 +324,8 @@ class LibraryStore:
         obs_id = str(uuid.uuid4())
         with self._tx() as db:
             item = self._item_row(db, item_id)
+            if item["released_revision"] is None:
+                raise StoreError(404, "item_not_found")  # drafts do not exist for observers
             row = db.execute(
                 "SELECT state FROM revisions WHERE item_id=? AND revision=?", (item_id, revision)
             ).fetchone()
@@ -361,10 +387,10 @@ class LibraryStore:
             "name": item["name"],
             "created_by": item["created_by"],
             "created_at": item["created_at"],
-            "version": item["version"],
+            "version": item["version"] if include_drafts else None,
             "head_revision": item["head_revision"] if include_drafts else None,
             "released_revision": item["released_revision"],
-            "checked_out_by": None if lock is None else lock["holder"],
+            "checked_out_by": None if lock is None or not include_drafts else lock["holder"],
             "revisions": [_revision(r).as_dict() for r in rows],
             "observations": [dict(o) for o in observations],
         }
