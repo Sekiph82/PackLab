@@ -18,7 +18,7 @@ $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($manifest.runtime_id -ne $RuntimeId -or $manifest.source_commit -notmatch '^[0-9a-f]{40}$' -or $manifest.smoke_status -ne 'PASS') {
     throw 'Target runtime release is not complete and smoke-verified.'
 }
-$visibleStudio = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'PackLab Studio*' })
+$visibleStudio = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'python*' -and $_.MainWindowTitle -like 'PackLab Studio*' })
 if ($visibleStudio.Count -gt 0) { throw 'A PackLab Studio window is running; refusing to replace the compatibility runtime path.' }
 $currentPrefix = (Join-Path $OwnerRoot 'current') + '\'
 $activeCurrentProcesses = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($currentPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
