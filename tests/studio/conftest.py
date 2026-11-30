@@ -26,8 +26,9 @@ def _fit_in_place(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _label_steps_in_place(monkeypatch):
-    """Studio tests press Suggest/Add label zone and read the result in one go: run them in
-    place. The worker-thread path has its own tests, which switch it back on."""
+    """Studio tests open a Design Model, press Suggest/Add label zone or place artwork and
+    read the result in one go: run those in place. The worker-thread path has its own tests,
+    which switch it back on."""
     from packlab_studio.labels_view import LabelsView
 
     monkeypatch.setattr(LabelsView, "background", False)

@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PySide6.QtCore import QByteArray, QSize, Qt, Signal
@@ -88,14 +88,73 @@ def _display(points: np.ndarray) -> tuple[tuple[float, float, float], ...]:
     return tuple((float(-x), float(z), float(y)) for x, y, z in points)
 
 
+# One label's preview: (entry, its artwork, Design Model revision, points, colours).
+_Points = tuple[Any, Any, str, np.ndarray, np.ndarray]
+# What a worker hands back for an opened Design Model: (labels of a saved document that
+# were placed on another model, labels the model did not take, preview points).
+_Loaded = tuple[dict[str, Any] | None, list[str], list[_Points]]
+
+
+def _points(session: Any, labels: list[LabelZoneEntry]) -> list[_Points]:
+    revision = session.model.revision_id
+    return [
+        (entry, entry.artwork, revision, *label_preview_points(session, entry)) for entry in labels
+    ]
+
+
+def _load(
+    scratch: DesignWorkbench,
+    source: str | Path | bytes | None,
+    part_name: str,
+    labels: dict[str, Any] | None,
+    read_artwork: Any,
+) -> _Loaded:
+    """The slow part of opening a Design Model: its CAD shape, its saved labels and their
+    preview points, all on ``scratch`` - a workbench nothing on screen is connected to, so
+    this is safe on a worker thread. ``source`` None keeps the model ``scratch`` already
+    holds and places ``labels`` on it whatever model they were saved for (Re-apply)."""
+    if source is not None:
+        scratch.open_document(source, part_name=part_name)
+    session = scratch.require_session()
+    stale, problems = None, []
+    if labels is not None and labels.get("labels"):
+        saved_for = labels.get("design_model_revision_id")
+        if source is not None and saved_for != session.model.revision_id:
+            stale = labels  # Re-apply labels places them on the new model
+        else:
+            problems = scratch.restore_labels(labels, read_artwork)
+    return stale, problems, _points(session, scratch.labels)
+
+
+def _part_loaded(
+    workbench: DesignWorkbench,
+    part: str,
+    found: tuple[dict[str, Any], dict[str, Any]],
+    labels: dict[str, Any] | None,
+    read_artwork: Any,
+) -> str:
+    """``part``'s Design Model and current labels on ``workbench`` (for Assembled); returns
+    what could not be shown. Safe on a worker thread, like ``_load``."""
+    name = tr(part.capitalize())
+    record, document = found
+    workbench.open_document(json.dumps(document).encode("utf-8"), part_name=part)
+    if labels is None:
+        return ""
+    if labels.get("design_model_revision_id") != record["revision_id"]:
+        return tr("{part} labels are stale (re-apply them on {part})").format(part=name)
+    return "; ".join(workbench.restore_labels(labels, read_artwork))
+
+
 class LabelsView(QWidget):
     """Owner surface over ``DesignWorkbench``; every button calls one core-backed action."""
 
     mockup_finished = Signal(object)
-    # A finished background step: (token, result or the error, what to do with the result).
-    _work_done = Signal(object, object, object)
-    # Suggest zone and Add label zone cut the exact CAD surface (1-4 s on a real bottle):
-    # on a worker thread. False runs them in place (tests that press and read in one go).
+    # A finished background step: (token, result or the error).
+    _work_done = Signal(object, object)
+    # Everything that runs the CAD kernel (opening a Design Model 0.4-1.6 s, each saved
+    # label restored ~4.5 s, Suggest zone / Add label zone 1-4 s, a label's preview ~2.3 s
+    # on a real bottle) works on a worker thread. False runs it in place (tests that press
+    # and read in one go).
     background = True
 
     def __init__(
@@ -117,6 +176,12 @@ class LabelsView(QWidget):
         self.last_mockup: dict[str, object] | None = None
         self._render_thread: threading.Thread | None = None
         self._busy: object | None = None  # the token of the background step in flight
+        # The project changed while a step was in flight: look at it again when it is done.
+        self._again = False
+        # The running step's (work, done), held here - and by nothing on the worker once
+        # the work is done - so that what they own (a scratch workbench is a QObject of
+        # this thread) is let go of here, not on the worker.
+        self._keep: tuple[Callable[[], Any], Callable[[Any], str]] | None = None
         self._work_done.connect(self._work_finished)
         self._mockup_job: MockupJob | None = None
         self._loaded_project_key: str | None = None
@@ -294,7 +359,7 @@ class LabelsView(QWidget):
         self.assembled_viewer.setMinimumSize(QSize(320, 320))
         self._preview_model: str | None = None  # revision the preview camera was fitted to
         # Label preview points are costly on lofted models: keep them per label entry.
-        self._preview_points: list[tuple[Any, Any, str, np.ndarray, np.ndarray]] = []
+        self._preview_points: list[_Points] = []
         self._project_seen: str | None = None  # project the open document belongs to
         right = QVBoxLayout()
         right.addWidget(render_box)
@@ -347,38 +412,98 @@ class LabelsView(QWidget):
             self.status.setText(tr("Still working on the last press."))
             return
         token = object()
-        self._busy = token
+        self._busy, self._keep = token, (work, done)
         self.status.setText(
             tr("{doing}… the window stays usable; this takes a few seconds.").format(doing=doing)
         )
         self.refresh()
 
         def run() -> None:
+            nonlocal work
             try:
                 result: object = work()
             except BaseException as error:  # shown on the UI thread, never lost here
                 result = error
+            del work  # ``_keep`` holds it (and ``done``) until the UI thread is finished
             try:
-                self._work_done.emit(token, result, done)
+                self._work_done.emit(token, result)
             except RuntimeError:
                 pass  # the page was closed meanwhile
 
         try:
-            threading.Thread(target=run, name="packlab-label-zone", daemon=True).start()
+            threading.Thread(target=run, name="packlab-labels", daemon=True).start()
         except Exception as error:  # no thread to be had: never leave the buttons locked
-            self._busy = None
+            self._busy = self._keep = None
             self.refresh()
             self.status.setText(f"Not done: {_text_error(error)}")
 
-    def _work_finished(self, token: object, result: object, done: object) -> None:
-        if token is not self._busy:
+    def _work_finished(self, token: object, result: object) -> None:
+        if token is not self._busy or self._keep is None:
             return  # a stale worker
-        self._busy = None
+        done = self._keep[1]
+        self._busy = self._keep = None
         self.refresh()
         if isinstance(result, BaseException):
             self.status.setText(f"Not done: {_text_error(result)}")
-            return
-        self._run(lambda: cast("Callable[[Any], str]", done)(result))
+        else:
+            self._run(lambda: done(result))
+        if self._again and self._busy is None:
+            self._again = False
+            self.project_changed()
+
+    def _later(self) -> bool:
+        """True while a background step runs: the project is then looked at again as soon
+        as that step is done (nothing opens another model under a running step)."""
+        if self._busy is None:
+            return False
+        self._again = True
+        return True
+
+    def _superseded(self, reason: str) -> DesignWorkbenchError:
+        """A finished step is for something no longer chosen: say so, and look at the
+        project again so the page shows what is chosen now."""
+        self._again = True
+        return DesignWorkbenchError(reason)
+
+    def _open(
+        self,
+        key: str | None,
+        source: str | Path | bytes | None,
+        part_name: str,
+        labels: dict[str, Any] | None,
+        opened: Callable[[dict[str, Any] | None, list[str]], str],
+    ) -> None:
+        """Open ``source`` with its saved ``labels`` on a worker thread, then show it here.
+
+        ``key`` is what ``_loaded_project_key`` was set to for this open (None: a file, or
+        Re-apply on the open model); the result is refused when something else was chosen
+        meanwhile. ``opened(stale labels, problems)`` gives the status text.
+        """
+        scratch = DesignWorkbench()
+        session, shown = self.workbench.session, self.workbench.labels
+        if source is None:
+            scratch.session = session
+        read = getattr(self.project_manager, "read_label_artwork", None)
+
+        def done(loaded: _Loaded) -> str:
+            stale, problems, points = loaded
+            if key is not None and self._loaded_project_key != key:
+                raise self._superseded(
+                    "another Design Model was chosen while this one was being opened"
+                )
+            if source is None:
+                self._same_model(session, shown)
+            else:
+                self.stale_document = stale
+            self._preview_points = points
+            self.workbench.adopt(scratch)
+            return opened(stale, problems)
+
+        self._background(
+            tr("Placing the saved labels") if source is None else tr("Opening the Design Model"),
+            lambda: _load(scratch, source, part_name, labels, read),
+            done,
+        )
 
     def _same_model(self, session: object, labels: object = None) -> None:
         """Refuse a background result made for a Design Model that is no longer open, or
@@ -466,7 +591,13 @@ class LabelsView(QWidget):
         path = self.choose_design_model_path()
         if not path:
             return
-        self._run(lambda: f"Opened {self.workbench.open_document(path).part_name}.")
+        self._open(
+            None,
+            path,
+            "",
+            None,
+            lambda _stale, _problems: f"Opened {self.workbench.require_session().part_name}.",
+        )
 
     def _project_design_model(self) -> tuple[str, bytes | Path] | None:
         """(key, source) of the project's current Design Model.
@@ -505,6 +636,12 @@ class LabelsView(QWidget):
         key, source = current
         if automatic and key == self._loaded_project_key:
             return  # autosave/revision bump of the same selection: keep the labels
+        if self._busy is not None:  # never open another model under a running step
+            if automatic:
+                self._again = True
+            else:
+                self.status.setText(tr("Still working on the last press."))
+            return
         self._loaded_project_key = key
         if isinstance(source, bytes):
             workflow = json.loads(source).get("package_family_workflow") or {}
@@ -520,34 +657,32 @@ class LabelsView(QWidget):
                 return
         part = key.removeprefix("design-model:")[:16] if isinstance(source, bytes) else ""
         self.stale_document = None
-
-        def action() -> str:
-            opened = self.workbench.open_document(source, part_name=part).part_name
-            text = f"Opened project Design Model {opened}."
-            session = self.workbench.session
+        try:
             labels = (
                 self.project_manager.part_labels("assembled") if self._manager_ready() else None
             )
-            if session is None or labels is None or not labels.get("labels"):
+        except Exception as error:
+            self._loaded_project_key = None  # not opened: look again on the next change
+            self.status.setText(f"Not done: {_text_error(error)}")
+            return
+
+        def opened(stale: dict[str, Any] | None, problems: list[str]) -> str:
+            text = f"Opened project Design Model {self.workbench.require_session().part_name}."
+            if labels is None or not labels.get("labels"):
                 return text
-            if labels.get("design_model_revision_id") != session.model.revision_id:
-                self.stale_document = labels  # Re-apply labels places them on the new model
-                self.refresh()
+            if stale is not None:
                 return (
                     text
                     + " "
                     + tr(
                         "Its saved labels are STALE (placed on Design Model {old}): Re-apply "
                         "labels places them on this model."
-                    ).format(old=str(labels.get("design_model_revision_id"))[:32])
+                    ).format(old=str(stale.get("design_model_revision_id"))[:32])
                 )
-            problems = self.workbench.restore_labels(
-                labels, self.project_manager.read_label_artwork
-            )
             text += " " + tr("{count} label(s) restored.").format(count=len(self.workbench.labels))
             return text + ("" if not problems else " " + "; ".join(problems))
 
-        self._run(action)
+        self._open(key, source, part, labels, opened)
 
     def suggest_zone(self) -> None:
         kind, session = self._zone_kind(), self.workbench.session
@@ -616,14 +751,26 @@ class LabelsView(QWidget):
         if not path:
             return
 
-        def action() -> str:
-            artwork = self.workbench.import_artwork(entry, path, fit_mode=self.fit.currentData())
+        fit, session, labels = self.fit.currentData(), self.workbench.session, self.workbench.labels
+
+        def work() -> tuple[Any, _Points]:
+            # The artwork is read and mapped, and its preview points worked out, on a copy:
+            # the label on screen changes only in ``done``.
+            artwork = self.workbench.prepare_artwork(entry, path, fit_mode=fit)
+            return artwork, _points(session, [replace(entry, artwork=artwork)])[0]
+
+        def done(result: tuple[Any, _Points]) -> str:
+            self._same_model(session, labels)
+            artwork, (_copy, _artwork, revision, points, colors) = result
+            self._preview_points = [item for item in self._preview_points if item[0] is not entry]
+            self._preview_points.append((entry, artwork, revision, points, colors))
+            self.workbench.commit_artwork(entry, artwork)
             return (
                 f"Placed {Path(path).name} ({artwork.asset.media_type}) on {entry.variant_id}, "
                 f"fit {artwork.mapping.fit_mode}." + self._save_part_labels()
             )
 
-        self._run(action)
+        self._background(tr("Placing the artwork"), work, done)
 
     def export_dieline(self) -> None:
         entry = self.selected_entry
@@ -779,37 +926,38 @@ class LabelsView(QWidget):
         key = f"{part}:{record['revision_id']}"
         if key == self._loaded_project_key:
             return  # same part revision (e.g. our own label save): keep the session
+        if self._later():
+            return
         self._loaded_project_key = key
         self.stale_document = None
-
-        def action() -> str:
-            self.workbench.open_document(json.dumps(document).encode("utf-8"), part_name=part)
+        try:
             labels = self.project_manager.part_labels(part)
-            revision = str(record["revision_id"])
+        except Exception as error:
+            self._loaded_project_key = None  # not opened: look again on the next change
+            self.status.setText(f"Not done: {_text_error(error)}")
+            return
+        revision = str(record["revision_id"])
+
+        def opened(stale: dict[str, Any] | None, problems: list[str]) -> str:
             if labels is None or not labels.get("labels"):
                 return tr("{part} Design Model {revision} opened; no labels yet.").format(
                     part=name, revision=revision[:32]
                 )
-            if labels.get("design_model_revision_id") != revision:
-                self.stale_document = labels
-                self.refresh()
+            if stale is not None:
                 return tr(
                     "Labels on {part} are STALE: placed on Design Model {old}, the part's "
                     "Design Model is now {new}. Re-apply labels to place them on the new model."
                 ).format(
                     part=name,
-                    old=str(labels.get("design_model_revision_id"))[:32],
+                    old=str(stale.get("design_model_revision_id"))[:32],
                     new=revision[:32],
                 )
-            problems = self.workbench.restore_labels(
-                labels, self.project_manager.read_label_artwork
-            )
             text = tr("{part}: {count} label(s) restored on Design Model {revision}.").format(
                 part=name, count=len(self.workbench.labels), revision=revision[:32]
             )
             return text + ("" if not problems else " " + "; ".join(problems))
 
-        self._run(action)
+        self._open(key, json.dumps(document).encode("utf-8"), part, labels, opened)
 
     def _save_part_labels(self) -> str:
         """Persist the part's label document (status suffix; empty when not in part mode)."""
@@ -853,33 +1001,23 @@ class LabelsView(QWidget):
         if stale is None or self.workbench.session is None:
             return
 
-        def action() -> str:
-            self.workbench.labels = []
-            problems = self.workbench.restore_labels(stale, self.project_manager.read_label_artwork)
+        def opened(_stale: dict[str, Any] | None, problems: list[str]) -> str:
             text = tr("{count} label(s) re-applied.").format(count=len(self.workbench.labels))
             text += self._save_part_labels()
             return text + ("" if not problems else " " + "; ".join(problems))
 
-        self._run(action)
+        self._open(None, None, "", stale, opened)
 
     def _part_workbench(self, part: str) -> tuple[DesignWorkbench | None, str]:
         """A workbench with ``part``'s Design Model and current labels (for Assembled)."""
-        name = tr(part.capitalize())
-        found = self.project_manager.part_design_model(part)
+        manager = self.project_manager
+        found = manager.part_design_model(part)
         if found is None:
-            return None, tr("{part} has no Design Model yet").format(part=name)
-        record, document = found
+            return None, tr("{part} has no Design Model yet").format(part=tr(part.capitalize()))
         workbench = DesignWorkbench()
-        workbench.open_document(json.dumps(document).encode("utf-8"), part_name=part)
-        labels = self.project_manager.part_labels(part)
-        if labels is None:
-            return workbench, ""
-        if labels.get("design_model_revision_id") != record["revision_id"]:
-            return workbench, tr("{part} labels are stale (re-apply them on {part})").format(
-                part=name
-            )
-        problems = workbench.restore_labels(labels, self.project_manager.read_label_artwork)
-        return workbench, "; ".join(problems)
+        return workbench, _part_loaded(
+            workbench, part, found, manager.part_labels(part), manager.read_label_artwork
+        )
 
     def show_assembled(self) -> None:
         """Both parts' Design Models and labels, the closure seated by the PL-0484 placement.
@@ -946,45 +1084,71 @@ class LabelsView(QWidget):
                 _key, geometry_list, count, notes = self._assembled_cache
                 self._show_assembled_geometry(geometry_list, count, notes, record, mockup_note)
                 return
+            if self._later():
+                return
+            manager = self.project_manager
             transforms = {"body": np.eye(4), "closure": self._closure_in_body(record)}
-            parts = {part: self._part_workbench(part) for part in ("body", "closure")}
+            found = {part: manager.part_design_model(part) for part in ("body", "closure")}
+            labels = {part: manager.part_labels(part) for part in found}
         except Exception as error:
             self.status.setText(f"Not done: {_text_error(error)}")
             return
-        missing = [note for workbench, note in parts.values() if workbench is None]
+        missing = [
+            tr("{part} has no Design Model yet").format(part=tr(part.capitalize()))
+            for part, value in found.items()
+            if value is None
+        ]
         if missing:
             self.status.setText("; ".join(missing) + ". " + mockup_note)
             return
-        notes, count = [], 0
-        for part, (workbench, note) in parts.items():
-            assert workbench is not None and workbench.session is not None
-            session = workbench.session
-            transform = transforms[part]
+        # Both Design Models, their labels and preview points take seconds: on a worker,
+        # on workbenches of their own (made here, nothing on screen is connected to them).
+        benches = {part: DesignWorkbench() for part in found}
+        read = manager.read_label_artwork
 
-            def placed(points: np.ndarray, transform: np.ndarray = transform) -> np.ndarray:
-                return np.asarray(points, float) @ transform[:3, :3].T + transform[:3, 3]
+        def work() -> tuple[list[tuple[str, SceneObjectKind, Any]], int, list[str]]:
+            shown: list[tuple[str, SceneObjectKind, Any]] = []
+            notes, count = [], 0
+            for part, workbench in benches.items():
+                value = found[part]
+                assert value is not None
+                note = _part_loaded(workbench, part, value, labels[part], read)
+                session = workbench.require_session()
+                transform = transforms[part]
 
-            mesh = session.label_preview.mesh
-            kind = SceneObjectKind.DESIGN_MODEL if part == "body" else SceneObjectKind.CAP
-            geometry: Any = MeshGeometry(
-                _display(placed(np.asarray(mesh.vertices))), mesh.triangles
-            )
-            self.assembled_geometry.append((part, kind, geometry))
-            for index, entry in enumerate(workbench.labels):
-                points, colors = label_preview_points(session, entry)
-                if not len(points):
-                    continue
-                geometry = PointCloudGeometry(
-                    _display(placed(points)), tuple(map(tuple, colors.tolist()))
+                def placed(points: np.ndarray, transform: np.ndarray = transform) -> np.ndarray:
+                    return np.asarray(points, float) @ transform[:3, :3].T + transform[:3, 3]
+
+                mesh = session.label_preview.mesh
+                kind = SceneObjectKind.DESIGN_MODEL if part == "body" else SceneObjectKind.CAP
+                geometry: Any = MeshGeometry(
+                    _display(placed(np.asarray(mesh.vertices))), mesh.triangles
                 )
-                self.assembled_geometry.append(
-                    (f"{part}-label-{index}", SceneObjectKind.LABEL, geometry)
+                shown.append((part, kind, geometry))
+                for index, entry in enumerate(workbench.labels):
+                    points, colors = label_preview_points(session, entry)
+                    if not len(points):
+                        continue
+                    geometry = PointCloudGeometry(
+                        _display(placed(points)), tuple(map(tuple, colors.tolist()))
+                    )
+                    shown.append((f"{part}-label-{index}", SceneObjectKind.LABEL, geometry))
+                    count += 1
+                if note:
+                    notes.append(note)
+            return shown, count, notes
+
+        def done(result: tuple[list[tuple[str, SceneObjectKind, Any]], int, list[str]]) -> str:
+            shown, count, notes = result
+            self._assembled_cache = (key, shown, count, notes)  # true for ``key`` whatever
+            if self.part != "assembled" or self.workbench.session is not None:
+                raise self._superseded(
+                    "another part was chosen while the assembled preview was being worked out"
                 )
-                count += 1
-            if note:
-                notes.append(note)
-        self._assembled_cache = (key, list(self.assembled_geometry), count, notes)
-        self._show_assembled_geometry(self.assembled_geometry, count, notes, record, mockup_note)
+            self._show_assembled_geometry(shown, count, notes, record, mockup_note)
+            return self.status.text()
+
+        self._background(tr("Putting Body and Closure together"), work, done)
 
     def _assembled_key(self, record: dict[str, Any]) -> str:
         manager = self.project_manager
@@ -1161,12 +1325,17 @@ class LabelsView(QWidget):
         has_model = self.workbench.session is not None
         for widget in (self.suggest_button, self.add_zone_button, self.render_button):
             widget.setEnabled(has_model)
-        # One label step at a time, and nothing that opens another model or replaces the
-        # label list (and runs the CAD kernel here) while a worker is using it.
+        # One step at a time, and nothing that opens another model or replaces the label
+        # list (and runs the CAD kernel here) while a worker is using it.
         for widget in (self.open_button, self.project_model_button):
             widget.setEnabled(self._busy is None)
         if self._busy is not None:
-            for widget in (self.suggest_button, self.add_zone_button, self.reapply_button):
+            for widget in (
+                self.suggest_button,
+                self.add_zone_button,
+                self.reapply_button,
+                self.render_button,
+            ):
                 widget.setEnabled(False)
         row = self.zones.currentRow()
         self.zones.clear()
@@ -1183,7 +1352,7 @@ class LabelsView(QWidget):
         if self.workbench.labels:
             self.zones.setCurrentRow(min(max(row, 0), len(self.workbench.labels) - 1))
         for widget in (self.import_button, self.dieline_button):
-            widget.setEnabled(bool(self.workbench.labels))
+            widget.setEnabled(bool(self.workbench.labels) and self._busy is None)
         self._show_artwork()
 
     def _show_artwork(self) -> None:
