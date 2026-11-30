@@ -99,3 +99,14 @@ def test_a_tag_like_word_does_not_switch_the_wrap_points_off() -> None:
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setText("<b>phone</b> a/b")
     assert "\u200b" in QLabel.text(label) and label.text() == "<b>phone</b> a/b"
+
+
+def test_a_long_id_without_separators_can_wrap_too() -> None:
+    _app = QApplication.instance() or QApplication([])
+    said = "revision design-model:" + "483d927c5d790a3b" * 4 + "; physical validation deferred"
+    label = WrapLabel(said)
+    plain = QLabel(said)
+    plain.setWordWrap(True)
+    assert label.text() == said
+    assert label.minimumSizeHint().width() < plain.minimumSizeHint().width() / 2
+    assert QLabel.text(WrapLabel("an ordinary sentence")) == "an ordinary sentence"
