@@ -22,6 +22,7 @@ def _fit_in_place(monkeypatch):
     from packlab_studio.measure_view import MeasureDesignView
 
     monkeypatch.setattr(MeasureDesignView, "background_fit", False)
+    monkeypatch.setattr(MeasureDesignView, "background", False)  # open, isolate, scale
 
 
 @pytest.fixture(autouse=True)
