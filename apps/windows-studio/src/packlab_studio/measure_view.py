@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -272,8 +273,19 @@ class MeasureDesignView(QWidget):
         layout.addWidget(scroll)
         right = QVBoxLayout()
         right.addWidget(self.status)
-        right.addWidget(self.viewer, 1)
-        right.addWidget(self.results)
+        right.addWidget(self.viewer, 3)
+        # Long status and result texts must not squeeze the model to a strip: the model
+        # keeps a usable height and the results scroll in what is left.
+        self.viewer.setMinimumHeight(260)
+        results_scroll = QScrollArea()
+        results_scroll.setObjectName("packlab.measure.results-scroll")
+        results_scroll.setWidget(self.results)
+        results_scroll.setWidgetResizable(True)
+        results_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        results_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.results.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.results.setMinimumWidth(1)
+        right.addWidget(results_scroll, 1)
         layout.addLayout(right, 1)
         self._sync_buttons()
         if hasattr(project_manager, "add_listener"):
