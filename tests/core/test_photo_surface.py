@@ -396,3 +396,86 @@ def test_photos_are_read_as_stored_whatever_their_exif_orientation(tmp_path) -> 
     path.write_bytes(data[:2] + segment + data[2:])
     assert ps.read_photo(path).shape == (30, 40, 3)
     assert ps.read_photo(tmp_path / "missing.jpg") is None
+
+
+def _facing_x(tmp_path: Path, count: int) -> list[ps.PhotoView]:
+    """``count`` photos of the +x face: one square on, the others a little to each side."""
+    tilts = [(0.0, 0.0), (0.3, 0.0), (-0.3, 0.0), (0.0, 0.3), (0.0, -0.3)][:count]
+    views = []
+    for number, (y, z) in enumerate(tilts):
+        direction = np.array([1.0, y, z]) / np.linalg.norm([1.0, y, z])
+        view = _view(tmp_path, "+x", rank=0, direction=tuple(direction))
+        image = tmp_path / f"x{number}.png"
+        views.append(ps.PhotoView(view.depth_map, image, view.matrix, 0))
+    return views
+
+
+def _print_reader(levels: dict[str, int]):
+    """Photos of a fine checker (print) around each photo's own brightness level."""
+
+    def read(path: Path) -> np.ndarray | None:
+        if path.name not in levels:
+            return None
+        v, u = np.mgrid[0 : SIZE * 2, 0 : SIZE * 2]
+        value = levels[path.name] + 20 * (((u // 4) + (v // 4)) % 2) - 10
+        return np.repeat(value[:, :, None], 3, axis=2).astype(np.uint8)
+
+    return read
+
+
+def test_the_base_colour_is_what_the_photos_agree_on_and_the_detail_stays(tmp_path) -> None:
+    """The square-on photo is overexposed (glare); four others agree. The face takes their
+    brightness, and keeps the square-on photo's print contrast."""
+    vertices, triangles = _box()
+    views = _facing_x(tmp_path, 5)
+    levels = {f"x{number}.png": 100 for number in range(5)} | {"x0.png": 180}
+    surface = ps.photo_surface(vertices, triangles, views, spacing=0.5, read=_print_reader(levels))
+    face = surface.normals[:, 0] > 0.5
+    assert face.sum() > 5000
+    value = surface.colors[face, 0].astype(float)
+    assert abs(value.mean() - 100) < 4  # was 180: the one photo's exposure
+    alone = ps.photo_surface(
+        vertices, triangles, views[:1], spacing=0.5, read=_print_reader(levels)
+    )
+    kept = alone.colors[alone.normals[:, 0] > 0.5, 0].astype(float)
+    assert abs(kept.mean() - 180) < 2  # one photo: nothing to agree with, nothing changes
+    assert abs(value.std() - kept.std()) < 1.5 and kept.std() > 5  # the print is still there
+
+
+def test_two_photos_cannot_outvote_one_and_cancel_during_the_agreement_gives_nothing(
+    tmp_path,
+) -> None:
+    vertices, triangles = _box()
+    views = _facing_x(tmp_path, 5)
+    levels = {"x0.png": 180, "x1.png": 100}  # the others cannot be read
+    surface = ps.photo_surface(vertices, triangles, views, spacing=0.5, read=_print_reader(levels))
+    face = surface.normals[:, 0] > 0.5
+    assert abs(surface.colors[face, 0].astype(float).mean() - 180) < 12
+    calls = []
+
+    def cancelled() -> bool:
+        calls.append(1)
+        return len(calls) > 3  # after the single photos were read, inside the agreement
+
+    levels = {f"x{number}.png": 100 for number in range(5)}
+    none = ps.photo_surface(
+        vertices, triangles, views, spacing=0.5, read=_print_reader(levels), cancelled=cancelled
+    )
+    assert len(none.points) == 0
+
+
+def test_a_photo_of_another_scan_does_not_vote(tmp_path) -> None:
+    """The agreement is among the photos of the sample's own scan (rank): a second scan is
+    registered less tightly and exposed differently."""
+    vertices, triangles = _box()
+    first = _facing_x(tmp_path, 3)
+    second = [
+        ps.PhotoView(v.depth_map, tmp_path / f"y{i}.png", v.matrix, 1)
+        for i, v in enumerate(_facing_x(tmp_path, 5))
+    ]
+    levels = {f"x{i}.png": 100 for i in range(3)} | {f"y{i}.png": 220 for i in range(5)}
+    surface = ps.photo_surface(
+        vertices, triangles, first + second, spacing=0.5, read=_print_reader(levels)
+    )
+    face = surface.normals[:, 0] > 0.5
+    assert abs(surface.colors[face, 0].astype(float).mean() - 100) < 4

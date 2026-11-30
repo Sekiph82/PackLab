@@ -18,10 +18,20 @@ squarely:
   full-resolution original through its COLMAP lens model when available, else from the
   smaller undistorted copy the depth maps were made from.
 
+* one photo shows glare, and its exposure differs from its neighbour's, so the *base*
+  colour of every ``BASE_CELL_MM`` cell is moved to what all the photos of that scan
+  agree on there (the median, over the photos that look at it squarely, of each photo's
+  mean in the cell), while the fine detail - print - stays that of the one sharp photo
+  (owner bottle, 2026-11-30, unverified: on a glossy cap top the photos that saw one spot
+  differed by more than 80 of 255 on 90 % of spots; the cap's light ring and the cap wall
+  came out blotched, patch by patch, before this).
+
 Visual only. Limits, stated plainly:
 
-* The colours are the photos as taken: glare, shadows and exposure steps between
-  neighbouring patches stay visible, and a patch seam can cut through a glyph.
+* The detail is one photo as taken: a patch seam can cut through a glyph, and glare
+  smaller than a cell stays (only a cell's mean is corrected).
+* The agreed colour needs ``BASE_MIN_VIEWS`` photos of a cell; with fewer nothing changes.
+* Sheen that most photos share is the agreed colour: it is not removed.
 * A triangle no camera faced gets no samples (a hole); nothing is invented.
 * The surface position is the mesh's; where the mesh is off by a fraction of a
   millimetre the picture is shifted by about as much. Nothing here is a measurement.
@@ -38,7 +48,7 @@ import numpy as np
 
 from .free_space_filter import DepthMap, FreeSpaceFilterError, read_dmap
 
-METHOD = "mesh_area_samples_patch_frontal_dmap_visible_source_photo_v1"
+METHOD = "mesh_area_samples_patch_frontal_dmap_visible_source_photo_agreed_base_v2"
 SPACING_MM = 0.09  # mean sample spacing: random samples need about half the photo pixel
 MAX_SAMPLES = 4_000_000  # the spacing is widened to stay under this (file size, memory)
 MIN_FACING = 0.3  # cosine between the patch's outward normal and the direction to the camera
@@ -46,6 +56,13 @@ MIN_OWN_FACING = 0.1  # the same for a single triangle inside a patch
 PATCH_MM = 8.0  # triangles in one cell of this size choose their photo together
 VISIBILITY_TOLERANCE = 0.01  # relative depth; about 3 mm at a 300 mm camera distance
 SEED = 0
+BASE_CELL_MM = 4.0  # the photos' agreed colour is compared with the one photo over such cells
+BASE_GRIDS = 4  # grids of such cells, evenly offset, are averaged
+BASE_MIN_FACING = (
+    0.6  # only photos that look at a spot this squarely vote (grazing ones show sheen)
+)
+BASE_EVERY = 8  # the comparison is worked out on one sample in this many (it is smooth)
+BASE_MIN_VIEWS = 3  # fewer photos than this cannot outvote glare
 # Read by the Studio viewer: an oriented surface sampling, drawn without its far side.
 PLY_MARK = "packlab-oriented-surface-points"
 
@@ -289,6 +306,137 @@ def read_photo(path: Path) -> np.ndarray | None:
     return None if image is None else image[:, :, ::-1]
 
 
+def _votes(
+    points: np.ndarray,
+    normals: np.ndarray,
+    ranks: np.ndarray,
+    views: Sequence[PhotoView],
+    read: Callable[[Path], np.ndarray | None],
+    cancelled: Callable[[], bool],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Every (sample, photo) pair where a photo of the sample's own scan (``ranks``) shows
+    it: (sample index, colour, view index). Read from the undistorted copies at the depth
+    maps' own pixels (what is made of them is smooth). None when cancelled."""
+
+    rows_of: list[np.ndarray] = []
+    colours_of: list[np.ndarray] = []
+    views_of: list[np.ndarray] = []
+    for number, view in enumerate(views):
+        rows = np.nonzero(ranks == view.rank)[0]
+        if not len(rows):
+            continue
+        if cancelled():
+            return None
+        dmap = view.depth_map
+        world = points[rows] @ view.matrix[:3, :3].T + view.matrix[:3, 3]
+        facing = _toward(normals[rows], world, view)
+        camera = (world - dmap.center) @ dmap.rotation.T
+        z = camera[:, 2]
+        ok = (facing > BASE_MIN_FACING) & (z > 1e-9)
+        rows, camera, z = rows[ok], camera[ok], z[ok]
+        k = dmap.intrinsics
+        u = np.rint(k[0, 0] * camera[:, 0] / z + k[0, 2]).astype(np.int64)
+        v = np.rint(k[1, 1] * camera[:, 1] / z + k[1, 2]).astype(np.int64)
+        height, width = dmap.depth.shape
+        inside = (u >= 0) & (u < width) & (v >= 0) & (v < height)
+        rows, u, v, z = rows[inside], u[inside], v[inside], z[inside]
+        depth = dmap.depth[v, u]
+        # Here a hole is not good enough: only a photo known to show this very surface votes.
+        shows = np.isfinite(depth) & (depth > 0) & (np.abs(depth - z) <= z * VISIBILITY_TOLERANCE)
+        rows, u, v = rows[shows], u[shows], v[shows]
+        if not len(rows):
+            continue
+        image = read(view.image)
+        if image is None or not _same_shape(image, width, height):
+            continue
+        across = np.minimum(u * image.shape[1] // width, image.shape[1] - 1)
+        down = np.minimum(v * image.shape[0] // height, image.shape[0] - 1)
+        rows_of.append(rows)
+        colours_of.append(np.asarray(image[down, across], dtype=np.float32))
+        views_of.append(np.full(len(rows), number, dtype=np.int64))
+    if not rows_of:
+        none = np.empty(0, dtype=np.int64)
+        return none, np.empty((0, 3), dtype=np.float32), none
+    return np.concatenate(rows_of), np.concatenate(colours_of), np.concatenate(views_of)
+
+
+def _group_median(
+    group: np.ndarray, values: np.ndarray, groups: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per group the median of ``values`` (one per channel) and the group's size."""
+
+    count = np.bincount(group, minlength=groups)
+    median = np.zeros((groups, values.shape[1]), dtype=np.float32)
+    middle = (np.cumsum(count) - count + count // 2)[count > 0]
+    for channel in range(values.shape[1]):
+        order = np.lexsort((values[:, channel], group))
+        median[count > 0, channel] = values[order, channel][middle]
+    return median, count
+
+
+def _agreed_base(
+    points: np.ndarray,
+    normals: np.ndarray,
+    colors: np.ndarray,
+    ranks: np.ndarray,
+    views: Sequence[PhotoView],
+    read: Callable[[Path], np.ndarray | None],
+    cancelled: Callable[[], bool],
+) -> np.ndarray | None:
+    """``colors`` (one photo per sample) with each cell's base colour moved to what the
+    photos agree on; the detail inside a cell is untouched. None when cancelled.
+
+    A cell's agreed base is the median, over the photos that show it, of each photo's own
+    mean colour there: one photo's glare is outvoted, and print inside the cell does not
+    bias it (a per-sample median would thin or fatten fine strokes)."""
+
+    some = np.arange(0, len(points), BASE_EVERY)
+    found = _votes(points[some], normals[some], ranks[some], views, read, cancelled)
+    if found is None:
+        return None
+    row, colour, number = found
+    if not len(row):
+        return colors
+    major = np.argmax(np.abs(normals), axis=1)
+    side = major * 2 + (normals[np.arange(len(normals)), major] > 0)
+    low = points.min(axis=0)
+    shift = np.zeros((len(points), 3))
+    weight = np.zeros(len(points))
+    for grid in range(BASE_GRIDS):  # overlapping grids: the shift has no hard cell edges
+        offset = BASE_CELL_MM * grid / BASE_GRIDS
+        cell = np.floor((points - low + offset) / BASE_CELL_MM).astype(np.int64)
+        span = cell.max(axis=0) + 1
+        key = ((cell[:, 0] * span[1] + cell[:, 1]) * span[2] + cell[:, 2]) * 6 + side
+        cells, index = np.unique(key, return_inverse=True)
+        index = index.reshape(-1)
+        # each photo's mean colour in each cell it shows ...
+        pairs, pair = np.unique(index[some][row] * len(views) + number, return_inverse=True)
+        pair = pair.reshape(-1)
+        size = np.bincount(pair, minlength=len(pairs))
+        mean = (
+            np.stack(
+                [np.bincount(pair, colour[:, c], minlength=len(pairs)) for c in range(3)], axis=1
+            )
+            / np.maximum(size, 1)[:, None]
+        )
+        # ... and the median of those over the photos
+        agreed, photos = _group_median(pairs // len(views), mean, len(cells))
+        own = index[some]
+        samples = np.bincount(own, minlength=len(cells))
+        single = (
+            np.stack(
+                [np.bincount(own, colors[some][:, c], minlength=len(cells)) for c in range(3)],
+                axis=1,
+            )
+            / np.maximum(samples, 1)[:, None]
+        )
+        enough = (photos >= BASE_MIN_VIEWS) & (samples > 0)
+        shift += np.where(enough[index, None], (agreed - single)[index], 0.0)
+        weight += enough[index]
+    shift /= np.maximum(weight, 1.0)[:, None]
+    return np.clip(np.rint(colors + shift), 0, 255).astype(np.uint8)
+
+
 def _same_shape(image: np.ndarray, width: int, height: int) -> bool:
     """True when the image is the calibrated pixel grid, possibly resized evenly."""
 
@@ -374,12 +522,19 @@ def photo_surface(
         bottom = image[v0 + 1, u0] * (1 - fu) + image[v0 + 1, u0 + 1] * fu
         colors[rows] = np.rint(top * (1 - fv) + bottom * fv).astype(np.uint8)
         keep[rows] = True
+    kept = np.nonzero(keep)[0]
+    ranks = np.array([view.rank for view in views], dtype=np.int64)[view_of[kept]]
+    settled = _agreed_base(
+        points[kept], normals[owner[kept]], colors[kept], ranks, views, read, cancelled
+    )
+    if settled is None:
+        return empty
     # Random order: any leading part is an even, thinner sampling (viewers draw a prefix).
-    order = np.random.default_rng(SEED).permutation(np.nonzero(keep)[0])
+    order = np.random.default_rng(SEED).permutation(len(kept))
     return PhotoSurface(
-        points[order].astype(np.float32),
-        colors[order],
-        normals[owner[order]].astype(np.float32),
+        points[kept[order]].astype(np.float32),
+        settled[order],
+        normals[owner[kept[order]]].astype(np.float32),
         spacing,
     )
 
