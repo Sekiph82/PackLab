@@ -654,6 +654,13 @@ class DesignWorkbench(QObject):
         self.changed.emit()
         return session
 
+    def adopt(self, other: DesignWorkbench) -> None:
+        """Take over the Design Model and labels ``other`` holds. ``other`` is a workbench
+        nothing is connected to, filled on a worker thread (opening a Design Model and
+        restoring its labels takes seconds); this runs on the caller's thread."""
+        self.session, self.labels = other.session, other.labels
+        self.changed.emit()
+
     def close_document(self) -> None:
         """No Design Model (e.g. the selected part has none yet)."""
         self.session = None
@@ -1007,6 +1014,13 @@ class DesignWorkbench(QObject):
     def import_artwork(
         self, entry: LabelZoneEntry, source: str | Path | bytes, *, fit_mode: str = "CONTAIN"
     ) -> LabelArtwork:
+        return self.commit_artwork(entry, self.prepare_artwork(entry, source, fit_mode=fit_mode))
+
+    def prepare_artwork(
+        self, entry: LabelZoneEntry, source: str | Path | bytes, *, fit_mode: str = "CONTAIN"
+    ) -> LabelArtwork:
+        """Read and map the artwork, change nothing. Safe on a worker thread;
+        ``commit_artwork`` then puts it on the label on the caller's thread."""
         content = Path(source).read_bytes() if isinstance(source, (str, Path)) else bytes(source)
         asset = ingest_label_artwork(content)
         mapping = map_label_artwork_to_metric_surface(
@@ -1019,9 +1033,12 @@ class DesignWorkbench(QObject):
             wrap_seam_u_normalized=0.0 if entry.kind is LabelZoneKind.WRAP else None,
             previous=entry.artwork.assignment if entry.artwork is not None else None,
         )
-        entry.artwork = LabelArtwork(asset, content, mapping, assignment)
+        return LabelArtwork(asset, content, mapping, assignment)
+
+    def commit_artwork(self, entry: LabelZoneEntry, artwork: LabelArtwork) -> LabelArtwork:
+        entry.artwork = artwork
         self.changed.emit()
-        return entry.artwork
+        return artwork
 
     def export_dieline_svg(
         self,
