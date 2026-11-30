@@ -30,14 +30,14 @@ workflow-tests = [
 ]
 
 [tool.setuptools.packages.find]
-where = ["core/src", "apps/windows-studio/src"]
-include = ["packlab_core*", "packlab_studio*"]
+where = ["core/src", "apps/windows-studio/src", "server/src"]
+include = ["packlab_core*", "packlab_studio*", "packlab_server*"]
 namespaces = false
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["core/src", "apps/windows-studio/src", "tools", "tests"]
+src = ["core/src", "apps/windows-studio/src", "server/src", "tools", "tests"]
 extend-exclude = [".venv", "build", "dist"]
 
 [tool.ruff.lint]
@@ -50,7 +50,7 @@ line-ending = "lf"
 
 [tool.mypy]
 python_version = "3.12"
-files = ["core/src", "apps/windows-studio/src", "tools"]
+files = ["core/src", "apps/windows-studio/src", "server/src", "tools"]
 check_untyped_defs = true
 warn_unused_ignores = true
 ignore_missing_imports = true
@@ -58,7 +58,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-pythonpath = ["core/src", "apps/windows-studio/src"]
+pythonpath = ["core/src", "apps/windows-studio/src", "server/src"]
 addopts = ["--strict-markers", "-m", "not slow"]
 markers = [
     "unit: fast isolated tests with no external services",
