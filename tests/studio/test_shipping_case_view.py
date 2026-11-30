@@ -12,7 +12,9 @@ from packlab_studio.shipping_case_view import ShippingCaseView
 
 @pytest.fixture()
 def app() -> QApplication:
-    return QApplication.instance() or QApplication([])  # type: ignore[return-value]
+    from packlab_studio.app import create_application
+
+    return create_application(["packlab-test"])
 
 
 def test_case_page_designs_and_exports_svg_and_dxf(app: QApplication, tmp_path: Path) -> None:
