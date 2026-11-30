@@ -111,3 +111,55 @@ def test_a_verified_scan_master_is_not_parsed_again_but_its_files_are_still_chec
         manager.load_scan_master_revision(revision_id)
     mesh.write_bytes(original)
     assert manager.load_scan_master_revision(revision_id) is first
+
+
+def test_a_remembered_scan_master_is_still_refused_when_its_files_or_record_change(
+    window,  # noqa: F811
+    measured,
+    tmp_path,
+) -> None:
+    """The memory skips parsing, never a check: bytes changed without changing the size,
+    and every authority field of the record, are refused for a revision already loaded."""
+    import json
+
+    view, gate, _threads = measured
+    gate.set()
+    view.promote_button.click()
+    _pump(lambda: view._step is None)
+    manager = window.project_manager
+    revision_id = manager.selected_scan_master_revision_id()
+    first = manager.load_scan_master_revision(revision_id)
+    folder = next((tmp_path / "project").rglob("scan_master/*/mesh.json")).parent
+    for name in ("mesh.json", "manifest.json"):
+        target = folder / name
+        original = target.read_bytes()
+        digit = next(i for i, byte in enumerate(original) if chr(byte) in "123456789")
+        flipped = bytearray(original)
+        flipped[digit] = ord("0")  # same size, other content
+        target.write_bytes(bytes(flipped))
+        with pytest.raises(ProjectError, match="digest mismatch"):
+            manager.load_scan_master_revision(revision_id)
+        target.write_bytes(original)
+    authority = tmp_path / "project" / "working" / "authority.json"
+    stored = authority.read_text(encoding="utf-8")
+    for field, value in (
+        ("mesh_sha256", "0" * 64),
+        ("mesh_file_sha256", "0" * 64),
+        ("manifest_file_sha256", "0" * 64),
+        ("mold_use_authorized", True),
+        ("physical_accuracy_validation_status", "VALIDATED"),
+        ("scale_state", "metric_verified"),
+        ("scale_provenance_id", "another-provenance"),
+    ):
+        changed = json.loads(stored)
+        (record,) = changed["state"]["scan_master_revisions"]
+        assert record[field] != value, field
+        record[field] = value
+        authority.write_text(json.dumps(changed), encoding="utf-8")
+        with pytest.raises(ProjectError):
+            manager.load_scan_master_revision(revision_id)
+    authority.write_text(stored, encoding="utf-8")
+    assert manager.load_scan_master_revision(revision_id) is first
+    # the remembered revision cannot be altered by a caller
+    with pytest.raises(TypeError):
+        first.manifest["scale_state"] = "metric_verified"  # type: ignore[index]
