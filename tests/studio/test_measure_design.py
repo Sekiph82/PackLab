@@ -919,15 +919,25 @@ def test_a_recovered_draft_stays_offered_until_the_restored_design_is_saved(
         second.hide()
     monkeypatch.setattr(md, "fit_design_automatically", real)
 
-    # 2. The page is busy when the owner accepts: nothing starts, the draft stays offered.
+    # 2. The page is busy when the owner accepts: the draft is restored once it is free.
     third = restart("third")
     try:
         page = third.route_stack.views[Route.MEASURE_DESIGN]
         page._step = (object(), "Open", None, None, None)  # a step in flight
         assert third.accept_recovery(AUTOSAVE_DRAFT_JOB) is not None
-        assert "stays offered" in page.status.text() and page.design is None
+        assert "waiting for the step" in page.status.text() and page.design is None
         assert offered(third) == [AUTOSAVE_DRAFT_JOB]
-        page._step = None
+        for _ in range(30):  # still busy: nothing restored
+            app.processEvents()
+            time.sleep(0.02)
+        assert page.design is None
+        page._step = None  # the step is done
+        deadline = time.monotonic() + 30
+        while page.design is None:
+            assert time.monotonic() < deadline, page.status.text()
+            app.processEvents()
+            time.sleep(0.02)
+        assert page.design.height == pytest.approx(47.5)
     finally:
         third.hide()
 

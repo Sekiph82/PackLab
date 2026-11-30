@@ -1023,17 +1023,29 @@ class StudioMainWindow(QMainWindow):
                 keep = True
                 measure.status.setText(
                     tr(
-                        "Recover draft: not now - another step is still being worked out. "
-                        "The draft stays offered: open the project again to restore it."
+                        "Recover draft: waiting for the step in progress; the draft is "
+                        "restored as soon as it is done."
                     )
                 )
+                project = self.project_manager.layout
+
+                def when_free() -> None:
+                    if self.project_manager.layout is not project:
+                        return  # another project was opened meanwhile
+                    if measure.busy:
+                        QTimer.singleShot(200, when_free)
+                    else:
+                        measure.restore_draft(draft)
+
+                QTimer.singleShot(200, when_free)
             else:
                 keep = measure.restore_draft(draft)  # True: restored, or the re-fit started
             recovery = self.project_manager.recovery
             if keep and recovery is not None:
-                # Accepting only kept the file. Offer it again until the restored design is
-                # saved (saving discards it; editing re-autosaves it): a re-fit that fails,
-                # or a window closed during the 8-14 s re-fit, must not lose the draft.
+                # Accepting only kept the file. Keep it checkpointed until the restored design
+                # is saved (saving discards it; editing re-autosaves it), so a re-fit that
+                # fails, or a crash during it, does not lose the draft. A clean close clears
+                # checkpoints, as for any unsaved autosaved edit.
                 try:
                     recovery.checkpoint(
                         AUTOSAVE_DRAFT_JOB,
@@ -1042,7 +1054,9 @@ class StudioMainWindow(QMainWindow):
                         resumable=True,
                     )
                 except (OSError, ValueError) as error:
-                    self.save_indicator.setText(f"Autosave failed: {error}")
+                    self.save_indicator.setText(f"Recovery checkpoint failed: {error}")
+                # (recovery_items above were read before this checkpoint; nothing in this
+                # session reads them again before the project is reopened)
         return item
 
     def discard_recovery(self, item_id: str):
