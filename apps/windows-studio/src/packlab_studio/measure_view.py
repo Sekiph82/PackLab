@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from PySide6.QtCore import QSettings, Qt, Signal
@@ -75,6 +76,11 @@ class MeasureDesignView(QWidget):
 
     draft_changed = Signal()  # unsaved Design Model edits exist (autosave trigger)
     draft_saved = Signal()  # the edits were saved as a project Design Model revision
+    # A finished background fit: (job, promotion text, (design, detected) or the error).
+    _fit_done = Signal(object, str, object)
+    # Fit works out the shape on a worker thread. False runs it in place (tests that press
+    # the button and read the result in one go); both ways share every other step.
+    background_fit = True
 
     def __init__(
         self,
@@ -111,6 +117,9 @@ class MeasureDesignView(QWidget):
         self._promoted: tuple[md.Frame, str] | None = None
         self._model_project: str | None = None  # project the loaded model was opened in
         self._saved: tuple[str, str] | None = None  # (revision id, status) of the last save
+        # The fit in flight: (token, Scan Master revision id, project id, part), or None.
+        self._fit_job: tuple[object, str, str | None, str | None] | None = None
+        self._fit_done.connect(self._fit_finished)
         self.saved_design_path: Path | None = None
         self.dirty = False
         self._project_seen: str | None = None
@@ -418,6 +427,22 @@ class MeasureDesignView(QWidget):
         for widget in (self.height_mm, self.diameter_mm, self.apply_button, self.save_button):
             widget.setEnabled(self.design is not None)
         self.depth_mm.setEnabled(isinstance(self.design, pf.FamilyDesign))
+        fitting = self._fit_job is not None
+        self.fit_button.setEnabled(not fitting)
+        if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
+            for widget in (
+                self.isolate_button,
+                self.marker_button,
+                self.manual_button,
+                self.measure_button,
+                self.promote_button,
+                self.apply_button,
+                self.save_button,
+                self.height_mm,
+                self.diameter_mm,
+                self.depth_mm,
+            ):
+                widget.setEnabled(False)
 
     def _run(self, label: str, action: Callable[[], str]) -> bool:
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -915,45 +940,125 @@ class MeasureDesignView(QWidget):
         return selected is not None and selected[0]["revision_id"] == design.model.revision_id
 
     def fit_design(self) -> None:
-        def action() -> str:
+        """Promote if needed (quick, here), then work out the shape on a worker thread: the
+        section fit takes 8-14 s on a real bottle and must not freeze the window."""
+        label = "Fit Design Model"
+        if self._fit_job is not None:
+            self.status.setText(f"{label}: still working on the last press")
+            return
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)  # promoting writes a mesh
+        try:
             promoted = self._scan_master_for_fit()
             if self._design_is_current() and self.design is not None:
-                return (  # pressing Fit again must not pile up identical revisions
-                    f"already fitted and saved: Design Model "
+                self.status.setText(  # pressing Fit again must not pile up identical revisions
+                    f"{label}: already fitted and saved: Design Model "
                     f"{self.design.model.revision_id[:26]}… ({_size_text(self.design)}) is the "
                     "project's current one"
                 )
-            design, detected = md.fit_design_automatically(
-                self.scan_master, actor_id=self.actor.text().strip() or "owner"
+                return
+        except Exception as error:  # owner-facing: every core refusal is shown, not raised
+            self.status.setText(f"{label} failed: {error}")
+            return
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+            self._sync_buttons()
+        scan_master, actor = self.scan_master, self.actor.text().strip() or "owner"
+        if not self.background_fit:
+            self._run(
+                label,
+                lambda: self._fitted(
+                    promoted, *md.fit_design_automatically(scan_master, actor_id=actor)
+                ),
             )
-            self._adopt(design)
-            notes = "; ".join(design.notes) if isinstance(design, md.DesignState) else ""
-            kind = (
-                "revolved (round) model"
-                if isinstance(design, md.DesignState)
-                else "lofted section model"
-            )
-            manager = self.project_manager
-            if getattr(manager, "current", None) is None:
-                saved = "Not saved (no project open): Save Design Model revision writes a file."
-            else:
-                try:  # the fit itself stands even if the project refuses the write
-                    saved = (
-                        self._save()
-                        + ". Labels > Use project Design Model opens it; Apply dimensions "
-                        "then Save Design Model revision records an edit."
-                    )
-                except Exception as error:
-                    saved = f"NOT saved automatically ({error}); press Save Design Model revision."
-            return (
-                f"{promoted}detected {detected} (software-detected, not owner-confirmed). "
-                f"Design Model {design.model.revision_id[:26]}… fitted as a {kind} "
-                f"({_size_text(design)})"
-                + (f"; {notes}" if notes else "")
-                + f". {saved} Overlay: yellow = Design Model, cyan = scan."
-            )
+            return
+        current = getattr(self.project_manager, "current", None)
+        job = (
+            object(),
+            scan_master.revision_id,
+            None if current is None else current.project_id,
+            self.loaded_part,
+        )
+        self._fit_job = job
+        self.status.setText(
+            f"{label}: {promoted}working out the shape… the window stays usable; the other "
+            "steps wait until this is done"
+        )
+        self._sync_buttons()
 
-        self._run("Fit Design Model", action)
+        def work() -> None:
+            try:
+                result: object = md.fit_design_automatically(scan_master, actor_id=actor)
+            except Exception as error:  # shown on the UI thread, never lost on the worker
+                result = error
+            try:
+                self._fit_done.emit(job, promoted, result)
+            except RuntimeError:
+                pass  # the view was closed while fitting
+
+        try:
+            threading.Thread(target=work, name="packlab-fit-design", daemon=True).start()
+        except Exception as error:  # no thread to be had: never leave the steps locked
+            self._fit_job = None
+            self.status.setText(f"{label} failed: could not start the work ({error})")
+            self._sync_buttons()
+
+    def _fit_finished(self, job: object, promoted: str, result: object) -> None:
+        label = "Fit Design Model"
+        if self._fit_job is None or job is not self._fit_job:
+            return  # a stale worker (the view moved on)
+        _token, revision_id, project_id, part = self._fit_job
+        self._fit_job = None
+        current = getattr(self.project_manager, "current", None)
+        same_project = (None if current is None else current.project_id) == project_id
+        if (
+            not same_project
+            or getattr(self.scan_master, "revision_id", None) != revision_id
+            or self.loaded_part != part  # the save goes under the part on screen
+        ):
+            # Another project, part, model or Scan Master was chosen meanwhile: this result
+            # is for something no longer on screen and must not be saved under it.
+            self.status.setText(
+                f"{label}: not used - the part or its Scan Master changed while the shape was "
+                "being worked out. Press 4. Fit Design Model again."
+            )
+            self._sync_buttons()
+            return
+        if isinstance(result, Exception):
+            self.status.setText(f"{label} failed: {result}")
+            self._sync_buttons()
+            return
+        design, detected = cast("tuple[md.DesignState | pf.FamilyDesign, str]", result)
+        self._run(label, lambda: self._fitted(promoted, design, detected))
+
+    def _fitted(
+        self, promoted: str, design: md.DesignState | pf.FamilyDesign, detected: str
+    ) -> str:
+        """Adopt and save a finished fit; returns the status text."""
+        self._adopt(design)
+        notes = "; ".join(design.notes) if isinstance(design, md.DesignState) else ""
+        kind = (
+            "revolved (round) model"
+            if isinstance(design, md.DesignState)
+            else "lofted section model"
+        )
+        manager = self.project_manager
+        if getattr(manager, "current", None) is None:
+            saved = "Not saved (no project open): Save Design Model revision writes a file."
+        else:
+            try:  # the fit itself stands even if the project refuses the write
+                saved = (
+                    self._save() + ". Labels > Use project Design Model opens it; Apply dimensions "
+                    "then Save Design Model revision records an edit."
+                )
+            except Exception as error:
+                saved = f"NOT saved automatically ({error}); press Save Design Model revision."
+        return (
+            f"{promoted}detected {detected} (software-detected, not owner-confirmed). "
+            f"Design Model {design.model.revision_id[:26]}… fitted as a {kind} "
+            f"({_size_text(design)})"
+            + (f"; {notes}" if notes else "")
+            + f". {saved} Overlay: yellow = Design Model, cyan = scan."
+        )
 
     def apply_dimensions(self) -> None:
         design = self.design
