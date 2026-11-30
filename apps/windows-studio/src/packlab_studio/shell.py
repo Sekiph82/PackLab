@@ -1034,7 +1034,16 @@ class StudioMainWindow(QMainWindow):
                         return  # another project was opened meanwhile
                     if measure.busy:
                         QTimer.singleShot(200, when_free)
-                    else:
+                        return
+                    recovery = self.project_manager.recovery
+                    offered = recovery is not None and any(
+                        entry.item_id == AUTOSAVE_DRAFT_JOB
+                        and entry.status is RecoveryStatus.RESUMABLE
+                        for entry in recovery.inspect()
+                    )
+                    # Discarded, or superseded by a save, or the owner designed meanwhile:
+                    # the old draft must not be laid over newer work.
+                    if offered and measure.design is None:
                         measure.restore_draft(draft)
 
                 QTimer.singleShot(200, when_free)

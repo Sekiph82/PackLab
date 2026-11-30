@@ -938,6 +938,16 @@ def test_a_recovered_draft_stays_offered_until_the_restored_design_is_saved(
             app.processEvents()
             time.sleep(0.02)
         assert page.design.height == pytest.approx(47.5)
+        # A design is on the page by the time the step ends: the old draft is not laid
+        # over it.
+        current = page.design
+        page._step = (object(), "Open", None, None, None)
+        assert third.accept_recovery(AUTOSAVE_DRAFT_JOB) is not None
+        page._step = None
+        for _ in range(40):
+            app.processEvents()
+            time.sleep(0.02)
+        assert page.design is current
     finally:
         third.hide()
 
