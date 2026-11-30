@@ -37,7 +37,7 @@ from .viewport import (
 from .viewport_lod import LODPolicy, display_geometry, geometry_count
 from .wrap_label import WrapLabel
 
-MODEL_FILTER = "3D models (*.ply *.obj *.xyz *.pts *.pcd)"
+MODEL_FILTER = "3D models (*.ply *.obj *.xyz *.pts *.pcd *.step *.stp)"
 # ponytail: stride decimation. Colored/large clouds splat vectorized (~50 ms per 200k
 # points); meshes still draw per triangle in Python, so they get a small budget.
 POINT_DISPLAY_BUDGET = 400_000
@@ -104,7 +104,11 @@ def _display(path: str, mtime_ns: int, size: int) -> tuple[Geometry, str]:
         # numpy arrays, about 28 bytes a point against ~215 for tuples
         note = f"{Path(path).name}: {count:,} photo-coloured surface points"
         count //= 8
-    if _is_part_artifact(path):
+    if Path(path).suffix.lower() in {".step", ".stp"}:
+        # CAD files are z-up millimetres; the sizes are what the file declares, not measured
+        shown = _upright(shown)
+        note += ", external CAD reference (mm declared by the file, not measured), shown upright"
+    elif _is_part_artifact(path):
         shown = _upright(shown)
         note += ", shown upright"
     with _cache_lock:
