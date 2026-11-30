@@ -347,3 +347,8 @@ def test_every_response_closes_the_connection(base: str) -> None:
     one = crlf.join([b"GET /health HTTP/1.1", b"Host: x"]) + crlf + crlf
     answer = _raw_http(base, one + one)
     assert answer.count(b"HTTP/1.1 200") == 1 and b"Connection: close" in answer
+
+
+def test_other_methods_get_the_json_error_envelope(base: str) -> None:
+    status, body = Client(base, "design-token").call("DELETE", "/v1/items", key=None)
+    assert status == 405 and body["error"]["code"] == "method_not_allowed"

@@ -56,6 +56,11 @@ class _Handler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         self._dispatch("PUT")
 
+    def _not_allowed(self) -> None:
+        self._error(405, "method_not_allowed")
+
+    do_DELETE = do_PATCH = do_OPTIONS = _not_allowed
+
     # --- routing -------------------------------------------------------------------------
     def _dispatch(self, method: str) -> None:
         try:
