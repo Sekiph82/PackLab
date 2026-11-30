@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QResizeEvent
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -83,10 +84,7 @@ class ShippingCaseView(QWidget):
         self.summary = WrapLabel("")
         self.summary.setObjectName("packlab.case.summary")
         self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.preview = QLabel()
-        self.preview.setObjectName("packlab.case.preview")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumHeight(260)
+        self.preview = _DielinePreview()
         self.export_svg = QPushButton(tr("Export dieline (SVG)…"))
         self.export_svg.setObjectName("packlab.case.export-svg")
         self.export_dxf = QPushButton(tr("Export dieline (DXF)…"))
@@ -153,8 +151,10 @@ class ShippingCaseView(QWidget):
             self.design = design_carton_case(spec)
         except CartonCaseError as exc:
             self.design = None
-            self.summary.setText(tr("Cannot design this case: ") + str(exc))
-            self.preview.clear()
+            code = str(exc)
+            self.summary.setText(tr("Cannot design this case: ") + tr(_REFUSALS.get(code, code)))
+            self.preview.show_svg(None)
+            self.status.setText("")
             self._set_export_enabled(False)
             return
         d = self.design
@@ -174,13 +174,9 @@ class ShippingCaseView(QWidget):
             )
         lines.append(tr("Revision: ") + d.revision_id)
         self.summary.setText("\n".join(lines))
-        self.preview.setPixmap(_render(carton_dieline_svg(d), self.preview.size()))
+        self.preview.show_svg(carton_dieline_svg(d))
+        self.status.setText("")  # an earlier "saved" line belongs to an earlier design
         self._set_export_enabled(True)
-
-    def resizeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
-        super().resizeEvent(event)  # type: ignore[arg-type]
-        if self.design is not None:
-            self.preview.setPixmap(_render(carton_dieline_svg(self.design), self.preview.size()))
 
     def _export(self, kind: str) -> None:
         if self.design is None:
@@ -190,6 +186,8 @@ class ShippingCaseView(QWidget):
         path = self._destination(name, "SVG (*.svg)" if kind == "svg" else "DXF (*.dxf)")
         if not path:
             return
+        if not path.lower().endswith("." + kind):
+            path += "." + kind
         data = carton_dieline_svg(self.design) if kind == "svg" else carton_dieline_dxf(self.design)
         try:
             Path(path).write_bytes(data)
@@ -221,6 +219,45 @@ class ShippingCaseView(QWidget):
         spin.setRange(1, 50)
         spin.setValue(value)
         return spin
+
+
+_REFUSALS = {
+    "product_size_must_be_positive": "the product sizes must be greater than zero.",
+    "counts_must_be_positive_integers": "the unit counts must be whole numbers of at least 1.",
+    "clearance_must_be_non_negative": "the clearance cannot be negative.",
+    "board_caliper_out_of_range": "the board caliper must be between 0.5 and 20 mm.",
+    "glue_tab_out_of_range": (
+        "the glue tab must be at least three board calipers wide and at most 100 mm."
+    ),
+    "glue_tab_wider_than_panel": "the glue tab is wider than the case's narrow side panel.",
+    "declared_board_property_must_be_positive": "declared board values must be positive.",
+}
+
+
+class _DielinePreview(QLabel):
+    """Draws the dieline to fit the label's own size; never forces the page wider."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("packlab.case.preview")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(120, 260)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self._svg: bytes | None = None
+
+    def show_svg(self, svg: bytes | None) -> None:
+        self._svg = svg
+        self._redraw()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._redraw()
+
+    def _redraw(self) -> None:
+        if self._svg is None:
+            self.clear()
+        else:
+            self.setPixmap(_render(self._svg, self.size()))
 
 
 def _mm3(values: tuple[float, float, float]) -> str:

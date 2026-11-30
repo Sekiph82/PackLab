@@ -40,7 +40,7 @@ def test_invalid_input_disables_export_and_says_why(app: QApplication) -> None:
     view.glue_tab.setValue(5.0)  # less than three board calipers
     assert view.design is None
     assert not view.export_svg.isEnabled() and not view.export_dxf.isEnabled()
-    assert "glue_tab_out_of_range" in view.summary.text()
+    assert "at least three board calipers" in view.summary.text()
     view.glue_tab.setValue(35.0)
     assert view.export_svg.isEnabled()
 
@@ -59,3 +59,29 @@ def test_case_page_texts_are_translated(app: QApplication) -> None:
     texts.discard(view.summary.text())
     texts.discard(view.status.text())
     assert texts - set(i18n.TURKISH) == set()
+
+
+def test_preview_follows_the_page_size_and_export_failure_is_reported(
+    app: QApplication, tmp_path: Path
+) -> None:
+    view = ShippingCaseView(destination_provider=lambda *_: str(tmp_path / "missing" / "x"))
+    view.resize(1400, 1000)
+    view.show()
+    app.processEvents()
+    wide = view.preview.width()
+    view.resize(700, 500)
+    app.processEvents()
+    # the preview follows the page; the input boxes, not the picture, set the minimum width
+    assert view.preview.width() < wide
+    assert view.preview.width() <= view.preview.parentWidget().width()
+    view.export_svg.click()
+    assert "Export failed" in view.status.text()
+    view.count_width.setValue(2)
+    assert view.status.text() == ""  # a changed design drops the old message
+    view.hide()
+
+
+def test_every_refusal_has_a_turkish_sentence() -> None:
+    from packlab_studio.shipping_case_view import _REFUSALS
+
+    assert set(_REFUSALS.values()) - set(i18n.TURKISH) == set()
