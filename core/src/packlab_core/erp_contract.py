@@ -144,7 +144,10 @@ class SpecDimension:
             self.tolerance_plus_mm,
             self.standard_uncertainty_mm,
         )
-        if any(v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))) for v in numbers):
+        if any(
+            v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)))
+            for v in numbers
+        ):
             raise ErpContractError(f"dimension_values_must_be_numbers: {self.name}")
         if not (math.isfinite(self.nominal_mm) and self.nominal_mm > 0):
             raise ErpContractError(f"dimension_nominal_must_be_positive: {self.name}")

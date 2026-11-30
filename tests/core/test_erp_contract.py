@@ -235,6 +235,7 @@ def test_library_families_map_and_unknown_is_refused(tmp_path: Path) -> None:
         {"nominal_mm": -1.0},
         {"tolerance_minus_mm": -0.1},
         {"standard_uncertainty_mm": float("nan")},
+        {"nominal_mm": "5"},
     ],
 )
 def test_invalid_dimensions_are_refused(kwargs: dict[str, Any]) -> None:

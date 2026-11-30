@@ -23,7 +23,7 @@ and the three pin constants in `packlab_core/erp_contract.py` in one reviewed ch
   (provenance, scale_state, calibration_ref, standard_uncertainty, measured_at), artifacts
   (content-addressed `artifact`), supplier/volume/weight. Estimated, unknown or unverified
   geometry is refused before a message exists. The approval must be `approved`, name an
-  `actor` and carry the digest of exactly this content.
+  `actor` and carry ERP's digest (`spec_digest`: packaging_item, source, family, dimensions).
 - `command` envelope: `command_id` and `idempotency_key` come from a client intent UUID that
   is created once per user action and stored with the queued command, so a retry reuses it and
   two separate actions with equal payloads stay distinct; `expected_version` required with a
