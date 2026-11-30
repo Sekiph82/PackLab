@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import struct
+import time
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,12 @@ def test_model_viewer_route_opens_file_and_responds_to_orbit_zoom_fit(
         assert isinstance(view, ModelViewerView) and view.isEnabled()
         path = _binary_dense_ply(tmp_path / "dense.ply")
         view._choose_file = lambda _parent: str(path)
-        view.open_button.click()
+        view.open_button.click()  # reads on a worker thread
+        deadline = time.monotonic() + 30
+        while view.status.text().startswith("Loading"):
+            assert time.monotonic() < deadline
+            app.processEvents()
+            time.sleep(0.01)
         assert "4 colored points" in view.status.text()
         before = view.canvas.pixmap().toImage()
         view.orbit(45, 10)

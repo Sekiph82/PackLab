@@ -138,6 +138,14 @@ def load_geometry(path: str | Path) -> Geometry:
     if not source.is_file():
         raise ViewportLoadError(ViewportErrorCode.MISSING, "geometry file is missing")
     suffix = source.suffix.lower()
+    if suffix in {".step", ".stp"}:
+        from packlab_core.cad_step_import import StepImportError, import_step_reference
+
+        try:
+            reference = import_step_reference(source)
+        except StepImportError as error:
+            raise ViewportLoadError(ViewportErrorCode.CORRUPT, str(error)) from error
+        return MeshGeometry(reference.vertices, reference.triangles)
     if suffix == ".ply":
         try:
             return _load_ply(source.read_bytes())

@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import pytest
+from tests.core.test_cad_loft import _loft_inputs
+
+from packlab_core.cad_adapter import cad_shape_precise_bounds
+from packlab_core.cad_brep import loft_design_model_to_brep
+from packlab_core.cad_step_export import export_design_model_step
+from packlab_core.cad_step_import import StepImportError, import_step_reference
+
+
+def _cylinder_step(path: Path, radius: float = 31.0, height: float = 120.0) -> Path:
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    writer = STEPControl_Writer()
+    writer.Transfer(BRepPrimAPI_MakeCylinder(radius, height).Shape(), STEPControl_AsIs)
+    writer.Write(str(path))
+    return path
+
+
+def test_known_cylinder_volume_area_bounds_and_mesh(tmp_path: Path) -> None:
+    reference = import_step_reference(_cylinder_step(tmp_path / "cylinder.step"))
+    assert reference.declared_length_units == ("millimetre",)
+    assert reference.solid_count == 1 and reference.face_count == 3 and reference.brep_valid
+    assert reference.size_mm == pytest.approx((62.0, 62.0, 120.0), abs=1e-6)
+    assert reference.volume_mm3 == pytest.approx(math.pi * 31**2 * 120, rel=1e-9)
+    area = 2 * math.pi * 31 * 120 + 2 * math.pi * 31**2
+    assert reference.area_mm2 == pytest.approx(area, rel=1e-9)
+    assert len(reference.triangles) > 0 and max(max(t) for t in reference.triangles) < len(
+        reference.vertices
+    )
+    data = reference.as_dict()
+    assert data["authority_class"] == "EXTERNAL_CAD_REFERENCE"
+    assert data["measured_by_packlab"] is False and data["mold_use_authorized"] is False
+    assert len(data["file_sha256"]) == 64  # type: ignore[arg-type]
+
+
+def test_a_file_declared_in_centimetres_is_converted_to_millimetres(tmp_path: Path) -> None:
+    source = _cylinder_step(tmp_path / "mm.step").read_text(encoding="latin-1")
+    marker = "SI_UNIT(.MILLI.,.METRE.)"
+    assert source.count(marker) == 1
+    centimetres = tmp_path / "cm.step"
+    centimetres.write_text(source.replace(marker, "SI_UNIT(.CENTI.,.METRE.)"), encoding="latin-1")
+    reference = import_step_reference(centimetres)
+    assert reference.declared_length_units == ("centimetre",)
+    assert reference.size_mm == pytest.approx((620.0, 620.0, 1200.0), abs=1e-5)
+
+
+def test_millimetres_even_when_another_part_of_the_process_set_metres(tmp_path: Path) -> None:
+    from OCP.Interface import Interface_Static
+
+    path = _cylinder_step(tmp_path / "cylinder.step")
+    before = Interface_Static.CVal_s("xstep.cascade.unit")
+    Interface_Static.SetCVal_s("xstep.cascade.unit", "M")
+    try:
+        reference = import_step_reference(path)
+    finally:
+        Interface_Static.SetCVal_s("xstep.cascade.unit", before)
+    assert reference.size_mm == pytest.approx((62.0, 62.0, 120.0), abs=1e-6)
+
+
+def test_a_surface_only_file_has_no_volume(tmp_path: Path) -> None:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Pln
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    writer = STEPControl_Writer()
+    writer.Transfer(BRepBuilderAPI_MakeFace(gp_Pln(), 0, 10, 0, 20).Face(), STEPControl_AsIs)
+    writer.Write(str(tmp_path / "face.step"))
+    reference = import_step_reference(tmp_path / "face.step")
+    assert reference.solid_count == 0 and reference.volume_mm3 is None
+    assert reference.area_mm2 == pytest.approx(200.0)
+
+
+def test_packlab_design_model_step_round_trip(tmp_path: Path) -> None:
+    model, sections, operation = _loft_inputs()
+    representation = loft_design_model_to_brep(model, sections, operation)
+    export_design_model_step(model, representation, tmp_path / "loft.step", part_name="Loft Body")
+    reference = import_step_reference(tmp_path / "loft.step")
+    x0, y0, z0, x1, y1, z1 = cad_shape_precise_bounds(representation.shape_handle)
+    assert reference.size_mm == pytest.approx((x1 - x0, y1 - y0, z1 - z0), abs=1e-6)
+    assert reference.solid_count == representation.solid_count
+    assert "Loft Body" in reference.product_names and reference.brep_valid
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "code"),
+    [
+        ("model.obj", b"v 0 0 0", "extension"),
+        ("empty.step", b"", "size"),
+        ("fake.step", b"not a step file", "not_a_step_file"),
+        (
+            "broken.step",
+            b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\n",
+            "unreadable|transfer",
+        ),
+    ],
+)
+def test_bad_files_are_refused(tmp_path: Path, name: str, content: bytes, code: str) -> None:
+    path = tmp_path / name
+    path.write_bytes(content)
+    with pytest.raises(StepImportError, match=code):
+        import_step_reference(path)
