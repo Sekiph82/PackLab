@@ -721,5 +721,5 @@ TURKISH: dict[str, str] = {
     "Select the assets whose active SKUs (2 to 12) should stand side by side.": "Aktif SKU'ları (2 ile 12 arası) yan yana dizilecek varlıkları seçin.",
     "a shelf lineup needs 2 to 12 active SKUs.": "raf dizilimi için 2 ile 12 arası aktif SKU gerekir.",
     "this asset revision has no active SKU": "bu varlık revizyonunun aktif SKU'su yok",
-    "the library changed; press Refresh and select again.": "kitaplık değişti; Yenile'ye basıp yeniden seçin.",
+    "the library changed; press Refresh and select again.": "kütüphane değişti; Yenile'ye basıp yeniden seçin.",
 }
