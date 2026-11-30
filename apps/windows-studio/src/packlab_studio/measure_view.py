@@ -72,6 +72,20 @@ def _colors(colors: np.ndarray | None, count: int) -> tuple[tuple[int, int, int]
     return tuple((int(r), int(g), int(b)) for r, g, b in values)
 
 
+# A scale worked out for the isolated object: (scale, upright mm frame, its point cloud).
+_Scaled = tuple[md.ScaleResult, md.Frame, PointCloudGeometry]
+
+
+def _scaled(
+    model: md.LoadedModel, isolation: md.Isolation, scale: md.ScaleResult, project_id: str
+) -> _Scaled:
+    """The object in its upright mm frame for ``scale``. Changes nothing: safe on a worker."""
+    frame = md.build_frame(model, isolation, scale, project_id=project_id)
+    points = frame.apply(model.points[isolation.object_indices])
+    colors = None if model.colors is None else model.colors[isolation.object_indices]
+    return scale, frame, PointCloudGeometry(_display(points), _colors(colors, len(points)))
+
+
 class MeasureDesignView(QWidget):
     """Buttons call ``measure_design``; core owns every authority decision."""
 
@@ -82,6 +96,11 @@ class MeasureDesignView(QWidget):
     # Fit works out the shape on a worker thread. False runs it in place (tests that press
     # the button and read the result in one go); both ways share every other step.
     background_fit = True
+    # A finished background step: (token, result or the error).
+    _step_done = Signal(object, object)
+    # Opening a model (2.3 s on a real bottle), 1. Isolate object (3.5-4.4 s) and 2. Scale
+    # from mat markers (42 s) work on a worker thread too. False runs them in place.
+    background = True
 
     def __init__(
         self,
@@ -121,6 +140,10 @@ class MeasureDesignView(QWidget):
         # The fit in flight: (token, Scan Master revision id, project id, part), or None.
         self._fit_job: tuple[object, str, str | None, str | None] | None = None
         self._fit_done.connect(self._fit_finished)
+        # The step in flight: (token, label, what to do with its result, the project and
+        # the model it was started for), or None.
+        self._step: tuple[object, str, Callable[[Any], str], str, object] | None = None
+        self._step_done.connect(self._step_finished)
         self.saved_design_path: Path | None = None
         self.dirty = False
         self._project_seen: str | None = None
@@ -403,10 +426,7 @@ class MeasureDesignView(QWidget):
 
     def load_offered(self) -> bool:
         path = self.offered_build
-        if path is None or not self.load(path):
-            return False
-        self.loaded_part = None  # a raw build, not the Scene part
-        return True
+        return path is not None and self.load(path)  # a raw build, not the Scene part
 
     def reload_last(self) -> bool:
         """Load the last model again (resets isolate/scale/fit like a fresh open)."""
@@ -437,7 +457,7 @@ class MeasureDesignView(QWidget):
         for widget in (self.height_mm, self.diameter_mm, self.apply_button, self.save_button):
             widget.setEnabled(self.design is not None)
         self.depth_mm.setEnabled(isinstance(self.design, pf.FamilyDesign))
-        fitting = self._fit_job is not None
+        fitting = self._fit_job is not None or self._step is not None
         self.fit_button.setEnabled(not fitting)
         if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
             for widget in (
@@ -467,6 +487,62 @@ class MeasureDesignView(QWidget):
         finally:
             QGuiApplication.restoreOverrideCursor()
             self._sync_buttons()
+
+    def _background(
+        self, label: str, doing: str, work: Callable[[], Any], done: Callable[[Any], str]
+    ) -> bool:
+        """``work`` on a worker thread (no widgets, changes nothing the page shows), then
+        ``done(result)`` here on the UI thread; its text is the status, like ``_run``.
+        True: done (in place) or started (the result follows)."""
+        if not self.background:
+            return self._run(label, lambda: done(work()))
+        if self._step is not None or self._fit_job is not None:
+            self.status.setText(f"{label}: still working on the last press")
+            return False
+        token = object()
+        self._step = (token, label, done, self._project_id(), self.model)
+        self.status.setText(
+            f"{label}: {doing}… the window stays usable; the other steps wait until this is done"
+        )
+        self._sync_buttons()
+
+        def run() -> None:
+            try:
+                result: object = work()
+            except Exception as error:  # shown on the UI thread, never lost on the worker
+                result = error
+            try:
+                self._step_done.emit(token, result)
+            except RuntimeError:
+                pass  # the view was closed meanwhile
+
+        try:
+            threading.Thread(target=run, name="packlab-measure-step", daemon=True).start()
+        except Exception as error:  # no thread to be had: never leave the steps locked
+            self._step = None
+            self.status.setText(f"{label} failed: could not start the work ({error})")
+            self._sync_buttons()
+            return False
+        return True
+
+    def _step_finished(self, token: object, result: object) -> None:
+        step = self._step
+        if step is None or step[0] is not token:
+            return  # a stale worker (the view moved on)
+        _token, label, done, project_id, model = step
+        self._step = None
+        if self._project_id() != project_id or self.model is not model:
+            # Another project was opened meanwhile: this result is for something no longer
+            # on screen and must not be measured, promoted or saved under it.
+            self.status.setText(
+                f"{label}: not used - the project changed while this was being worked out. "
+                "Press the button again."
+            )
+        elif isinstance(result, Exception):
+            self.status.setText(f"{label} failed: {result}")
+        else:
+            self._run(label, lambda: done(result))
+        self._sync_buttons()
 
     def _show(self, service: ViewportService) -> None:
         self.viewer.service = service
@@ -518,41 +594,41 @@ class MeasureDesignView(QWidget):
         if self.model is not None and self.model.path == Path(path):
             self.loaded_part = part
             return True
-        loaded = self.load(Path(path))
-        if loaded:
-            self.loaded_part = part  # its Design Model becomes that part's (PL-0487)
-        return loaded
+        return self.load(Path(path), part=part)
 
-    def load(self, path: Path) -> bool:
-        def action() -> str:
-            self.loaded_part = None
-            self.model = md.load_model(path)
+    def load(self, path: Path, *, part: str | None = None) -> bool:
+        """Open ``path``; ``part``: the Scene part it is, whose Design Model its fit becomes
+        (PL-0487). The file is read on a worker thread; True means opened or opening."""
+
+        def work() -> tuple[Any, ...]:
+            model = md.load_model(path)
+            workspace = md.find_colmap_workspace(path)
+            cameras = md.read_colmap_cameras(workspace[1]) if workspace else ()
+            stride = max(1, len(model.points) // POINT_DISPLAY_BUDGET)
+            shown = model.points[::stride]
+            geometry = PointCloudGeometry(
+                tuple(map(tuple, shown.tolist())),
+                _colors(None if model.colors is None else model.colors[::stride], len(shown)),
+            )
+            return model, workspace, cameras, geometry
+
+        def done(result: tuple[Any, ...]) -> str:
+            self.model, self.workspace, self.cameras, geometry = result
+            assert self.model is not None
             companion = md.companion_mesh_path(path) if self.model.triangles is None else None
             self.part_record = self._combined_part(path)
             if self.part_record is not None:
                 companion = self._part_mesh(self.part_record)
             self.mesh_model = self.model if self.model.triangles is not None else None
             self._companion = companion
-            self.workspace = md.find_colmap_workspace(path)
-            self.cameras = md.read_colmap_cameras(self.workspace[1]) if self.workspace else ()
             self.isolation = self.scale = self.frame = self.measurements = None
             self.scan_master = self.design = None
             self._promoted = self._saved = None
             current = getattr(self.project_manager, "current", None)
             self._model_project = None if current is None else current.project_id
-            stride = max(1, len(self.model.points) // POINT_DISPLAY_BUDGET)
+            self.loaded_part = part
             service = ViewportService(self.viewer.service.adapter)
-            service.add_geometry(
-                "model",
-                SceneObjectKind.SCAN_MESH,
-                PointCloudGeometry(
-                    tuple(map(tuple, self.model.points[::stride].tolist())),
-                    _colors(
-                        None if self.model.colors is None else self.model.colors[::stride],
-                        len(self.model.points[::stride]),
-                    ),
-                ),
-            )
+            service.add_geometry("model", SceneObjectKind.SCAN_MESH, geometry)
             self._show(service)
             kind = "mesh" if self.model.triangles is not None else "point cloud"
             cams = (
@@ -573,7 +649,9 @@ class MeasureDesignView(QWidget):
             self.newer_button.hide()
             return "loaded"
 
-        return self._run("Open", action)
+        # ``loaded_part`` stays what it is until the new model is on screen: until then
+        # (and when the file cannot be read) the open model is still that part.
+        return self._background("Open", f"reading {path.name}", work, done)
 
     def _combined_part(self, path: Path) -> dict[str, Any] | None:
         """The project's Combine-part record whose merged cloud is ``path`` (PL-0485)."""
@@ -604,24 +682,32 @@ class MeasureDesignView(QWidget):
         if model is None:
             return
 
-        record = self.part_record
+        record, cameras, project_id = self.part_record, self.cameras, self._project_id()
 
-        def action() -> str:
-            self.isolation = isolation = (
-                md.isolate_object(model, self.cameras)
+        def work() -> tuple[md.Isolation, PointCloudGeometry, _Scaled | None]:
+            isolation = (
+                md.isolate_object(model, cameras)
                 if record is None
                 else md.isolate_in_mat_frame(model)
             )
-            self.scale = self.frame = self.measurements = None
             upright = md.upright_matrix(isolation)
             points = model.points[isolation.object_indices] @ upright[:3, :3].T + upright[:3, 3]
-            service = ViewportService(self.viewer.service.adapter)
             colors = None if model.colors is None else model.colors[isolation.object_indices]
-            service.add_geometry(
-                "object",
-                SceneObjectKind.SCAN_MESH,
-                PointCloudGeometry(_display(points), _colors(colors, len(points))),
+            geometry = PointCloudGeometry(_display(points), _colors(colors, len(points)))
+            # A combined part is already in mm: its scale comes from its source builds.
+            scaled = (
+                None
+                if record is None
+                else _scaled(model, isolation, md.part_combine_scale(model, record), project_id)
             )
+            return isolation, geometry, scaled
+
+        def done(result: tuple[md.Isolation, PointCloudGeometry, _Scaled | None]) -> str:
+            self.isolation, geometry, scaled = result
+            isolation = self.isolation
+            self.scale = self.frame = self.measurements = None
+            service = ViewportService(self.viewer.service.adapter)
+            service.add_geometry("object", SceneObjectKind.SCAN_MESH, geometry)
             self._show(service)
             bottom = isolation.center
             top = isolation.center + isolation.normal * isolation.top
@@ -633,9 +719,9 @@ class MeasureDesignView(QWidget):
                 + "; ".join(isolation.notes)
                 + ". Manual points prefilled with the object's base and top along its axis."
             )
-            if record is not None:  # combined part: already mm, scale from its source builds
+            if record is not None and scaled is not None:
                 note = self.results.text()
-                self._set_scale(md.part_combine_scale(model, record))
+                self._show_scaled(scaled)
                 badge = (
                     "\ncombined on the scan roles, UNVERIFIED "
                     f"({len(record.get('disagreements') or [])} differences): "
@@ -648,25 +734,19 @@ class MeasureDesignView(QWidget):
                 self.results.setText(f"{note}\n{self.results.text()}{badge}")
             return "isolated"
 
-        self._run("Isolate", action)
+        self._background("Isolate", "separating the object from the mat", work, done)
 
     def _set_scale(self, scale: md.ScaleResult) -> str:
         assert self.model is not None and self.isolation is not None
+        return self._show_scaled(_scaled(self.model, self.isolation, scale, self._project_id()))
+
+    def _show_scaled(self, scaled: _Scaled) -> str:
+        """Adopt a worked-out scale: the object upright, in mm, on screen."""
+        scale, self.frame, geometry = scaled
         self.scale = scale
-        self.frame = md.build_frame(
-            self.model, self.isolation, scale, project_id=self._project_id()
-        )
         self.measurements = None
-        points = self.frame.apply(self.model.points[self.isolation.object_indices])
         service = ViewportService(self.viewer.service.adapter)
-        colors = (
-            None if self.model.colors is None else self.model.colors[self.isolation.object_indices]
-        )
-        service.add_geometry(
-            "object",
-            SceneObjectKind.SCAN_MESH,
-            PointCloudGeometry(_display(points), _colors(colors, len(points))),
-        )
+        service.add_geometry("object", SceneObjectKind.SCAN_MESH, geometry)
         self._show(service)
         relative = 100 * scale.uncertainty / scale.mm_per_unit
         self.results.setText(
@@ -681,20 +761,23 @@ class MeasureDesignView(QWidget):
         if model is None or isolation is None or workspace is None:
             return
 
-        def action() -> str:
-            revision = "camera-" + md._sha256_file(workspace[1] / "images.bin")[:40]
-            return self._set_scale(
-                md.estimate_marker_scale(
-                    model,
-                    isolation,
-                    self.cameras,
-                    workspace[0],
-                    revision,
-                    print_correction=self.bar_mm.value() / md.MAT_REFERENCE_BAR_MM,
-                )
-            )
+        # Everything the worker needs is read from the page here, on the UI thread.
+        cameras, project_id = self.cameras, self._project_id()
+        correction = self.bar_mm.value() / md.MAT_REFERENCE_BAR_MM
 
-        self._run("Marker scale", action)
+        def work() -> _Scaled:
+            revision = "camera-" + md._sha256_file(workspace[1] / "images.bin")[:40]
+            scale = md.estimate_marker_scale(
+                model, isolation, cameras, workspace[0], revision, print_correction=correction
+            )
+            return _scaled(model, isolation, scale, project_id)
+
+        self._background(
+            "Marker scale",
+            f"reading the mat markers in {len(cameras)} photos (this can take a minute)",
+            work,
+            self._show_scaled,
+        )
 
     def scale_manually(self) -> None:
         model = self.model
@@ -764,6 +847,8 @@ class MeasureDesignView(QWidget):
 
         if self.model is None or self.isolation is None or self.frame is None:
             return None
+        if self._step is not None:  # the model, its isolation or its scale is being replaced
+            raise md.MeasureDesignError("still working on the last step; promote when it is done")
         if self.mesh_model is None:
             companion = self._companion
             if companion is None:
@@ -953,7 +1038,7 @@ class MeasureDesignView(QWidget):
         """Promote if needed (quick, here), then work out the shape on a worker thread: the
         section fit takes 8-14 s on a real bottle and must not freeze the window."""
         label = "Fit Design Model"
-        if self._fit_job is not None:
+        if self._fit_job is not None or self._step is not None:
             self.status.setText(f"{label}: still working on the last press")
             return
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)  # promoting writes a mesh
