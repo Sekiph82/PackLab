@@ -948,6 +948,7 @@ def test_a_recovered_draft_stays_offered_until_the_restored_design_is_saved(
             app.processEvents()
             time.sleep(0.02)
         assert page.design is current
+        assert "not restored" in page.status.text()  # the skip is said, not silent
     finally:
         third.hide()
 
