@@ -899,6 +899,28 @@ class DesignWorkbench(QObject):
         disc_rotation_degrees: float = 0.0,
     ) -> LabelZoneEntry:
         """Add a zone; TOP zones take outer/inner radius (mm) and artwork rotation (deg)."""
+        entry = self.prepare_label_zone(
+            suggestion,
+            boundary=boundary,
+            actor_id=actor_id,
+            disc_outer_radius_mm=disc_outer_radius_mm,
+            disc_inner_radius_mm=disc_inner_radius_mm,
+            disc_rotation_degrees=disc_rotation_degrees,
+        )
+        return self.commit_label_zone(entry, variant_id)
+
+    def prepare_label_zone(
+        self,
+        suggestion: LabelZoneSuggestion,
+        *,
+        boundary: LabelZoneBoundary | None = None,
+        actor_id: str = "studio-user",
+        disc_outer_radius_mm: float | None = None,
+        disc_inner_radius_mm: float | None = None,
+        disc_rotation_degrees: float = 0.0,
+    ) -> LabelZoneEntry:
+        """The slow half of ``add_label_zone``: build the zone, change nothing. Safe on a
+        worker thread; ``commit_label_zone`` then adds it on the caller's thread."""
         session = self.require_session()
         if suggestion.analysis.source_design_model_revision_id != session.model.revision_id:
             raise DesignWorkbenchError("The suggestion belongs to another Design Model.")
@@ -921,8 +943,16 @@ class DesignWorkbench(QObject):
                 chosen = LabelZoneBoundary(0.5 - half, 0.5 - half, 0.5 + half, 0.5 + half)
         elif disc_outer_radius_mm is not None or disc_inner_radius_mm is not None:
             raise DesignWorkbenchError("Disc radii apply to top labels only.")
-        entry = self._new_entry(suggestion, chosen, actor_id, options)
-        variant = variant_id or suggestion.kind.value
+        return self._new_entry(suggestion, chosen, actor_id, options)
+
+    def commit_label_zone(
+        self, entry: LabelZoneEntry, variant_id: str | None = None
+    ) -> LabelZoneEntry:
+        """Add a prepared zone to the open Design Model's labels."""
+        session = self.require_session()
+        if entry.analysis.source_design_model_revision_id != session.model.revision_id:
+            raise DesignWorkbenchError("The label zone belongs to another Design Model.")
+        variant = variant_id or entry.kind.value
         if any(item.variant_id == variant for item in self.labels):
             raise DesignWorkbenchError(f"A label variant named {variant!r} already exists.")
         entry.variant_id = variant

@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from PySide6.QtCore import QByteArray, QSize, Qt, Signal
@@ -92,6 +92,11 @@ class LabelsView(QWidget):
     """Owner surface over ``DesignWorkbench``; every button calls one core-backed action."""
 
     mockup_finished = Signal(object)
+    # A finished background step: (token, result or the error, what to do with the result).
+    _work_done = Signal(object, object, object)
+    # Suggest zone and Add label zone cut the exact CAD surface (1-4 s on a real bottle):
+    # on a worker thread. False runs them in place (tests that press and read in one go).
+    background = True
 
     def __init__(
         self,
@@ -111,6 +116,8 @@ class LabelsView(QWidget):
         self.suggestion: LabelZoneSuggestion | None = None
         self.last_mockup: dict[str, object] | None = None
         self._render_thread: threading.Thread | None = None
+        self._busy: object | None = None  # the token of the background step in flight
+        self._work_done.connect(self._work_finished)
         self._mockup_job: MockupJob | None = None
         self._loaded_project_key: str | None = None
         # PL-0487: the project part the page works on (None = project's current Design Model).
@@ -330,6 +337,56 @@ class LabelsView(QWidget):
         except Exception as error:  # the action itself succeeded; say why the preview is off
             self.assembled_viewer.status.setText(f"Preview unavailable: {_text_error(error)}")
 
+    def _background(self, doing: str, work: Callable[[], Any], done: Callable[[Any], str]) -> None:
+        """``work`` on a worker thread (no widgets, changes nothing the page shows), then
+        ``done(result)`` here on the UI thread; its text is the status, like ``_run``."""
+        if not self.background:
+            self._run(lambda: done(work()))
+            return
+        if self._busy is not None:
+            self.status.setText(tr("Still working on the last press."))
+            return
+        token = object()
+        self._busy = token
+        self.status.setText(
+            tr("{doing}… the window stays usable; this takes a few seconds.").format(doing=doing)
+        )
+        self.refresh()
+
+        def run() -> None:
+            try:
+                result: object = work()
+            except Exception as error:  # shown on the UI thread, never lost on the worker
+                result = error
+            try:
+                self._work_done.emit(token, result, done)
+            except RuntimeError:
+                pass  # the page was closed meanwhile
+
+        try:
+            threading.Thread(target=run, name="packlab-label-zone", daemon=True).start()
+        except Exception as error:  # no thread to be had: never leave the buttons locked
+            self._busy = None
+            self.refresh()
+            self.status.setText(f"Not done: {_text_error(error)}")
+
+    def _work_finished(self, token: object, result: object, done: object) -> None:
+        if token is not self._busy:
+            return  # a stale worker
+        self._busy = None
+        self.refresh()
+        if isinstance(result, Exception):
+            self.status.setText(f"Not done: {_text_error(result)}")
+            return
+        self._run(lambda: cast("Callable[[Any], str]", done)(result))
+
+    def _same_model(self, session: object) -> None:
+        """Refuse a background result made for a Design Model that is no longer open."""
+        if self.workbench.session is not session:
+            raise DesignWorkbenchError(
+                "the Design Model changed while this was being worked out; press the button again"
+            )
+
     def _clear_preview(self) -> None:
         self.assembled_viewer.service = ViewportService(self.assembled_viewer.service.adapter)
         self.assembled_viewer.redraw()
@@ -491,9 +548,11 @@ class LabelsView(QWidget):
         self._run(action)
 
     def suggest_zone(self) -> None:
-        def action() -> str:
-            kind = self._zone_kind()
-            self.suggestion = self.workbench.suggest_label_zone(kind)
+        kind, session = self._zone_kind(), self.workbench.session
+
+        def done(suggestion: LabelZoneSuggestion) -> str:
+            self._same_model(session)
+            self.suggestion = suggestion
             for name, value in self.suggestion.boundary.as_dict().items():
                 self.boundary[name].setValue(value)
             if not self.variant.text().strip():
@@ -505,27 +564,36 @@ class LabelsView(QWidget):
                 f"z {candidate.center[2]:.1f} mm. Adjust the placement, then Add label zone."
             )
 
-        self._run(action)
+        self._background(
+            tr("Looking for a label region"), lambda: self.workbench.suggest_label_zone(kind), done
+        )
 
     def add_zone(self) -> None:
-        def action() -> str:
-            kind = self._zone_kind()
-            if self.suggestion is None or self.suggestion.kind is not kind:
-                self.suggestion = self.workbench.suggest_label_zone(kind)
-            boundary = LabelZoneBoundary(*(self.boundary[name].value() for name in self.boundary))
-            disc: dict[str, Any] = {}
-            if kind is LabelZoneKind.TOP:  # 0 = whole top face / the face's own hole
-                disc = {
-                    "disc_outer_radius_mm": self.disc_outer.value() or None,
-                    "disc_inner_radius_mm": self.disc_inner.value() or None,
-                    "disc_rotation_degrees": self.disc_rotation.value(),
-                }
-            entry = self.workbench.add_label_zone(
-                self.suggestion,
-                boundary=None if disc else boundary,
-                variant_id=self.variant.text().strip() or None,
-                **disc,
+        # Everything the worker needs is read from the widgets here, on the UI thread.
+        kind, session = self._zone_kind(), self.workbench.session
+        suggestion = self.suggestion
+        if suggestion is not None and suggestion.kind is not kind:
+            suggestion = None
+        boundary = LabelZoneBoundary(*(self.boundary[name].value() for name in self.boundary))
+        disc: dict[str, Any] = {}
+        if kind is LabelZoneKind.TOP:  # 0 = whole top face / the face's own hole
+            disc = {
+                "disc_outer_radius_mm": self.disc_outer.value() or None,
+                "disc_inner_radius_mm": self.disc_inner.value() or None,
+                "disc_rotation_degrees": self.disc_rotation.value(),
+            }
+        variant = self.variant.text().strip() or None
+
+        def work() -> tuple[LabelZoneSuggestion, LabelZoneEntry]:
+            chosen = suggestion or self.workbench.suggest_label_zone(kind)
+            return chosen, self.workbench.prepare_label_zone(
+                chosen, boundary=None if disc else boundary, **disc
             )
+
+        def done(result: tuple[LabelZoneSuggestion, LabelZoneEntry]) -> str:
+            self._same_model(session)
+            self.suggestion, prepared = result
+            entry = self.workbench.commit_label_zone(prepared, variant)
             self.zones.setCurrentRow(len(self.workbench.labels) - 1)
             self.variant.clear()
             width, height = entry.size_mm
@@ -534,7 +602,7 @@ class LabelsView(QWidget):
                 + self._save_part_labels()
             )
 
-        self._run(action)
+        self._background(tr("Adding the label zone"), work, done)
 
     def import_artwork(self) -> None:
         entry = self.selected_entry
@@ -1090,6 +1158,9 @@ class LabelsView(QWidget):
         has_model = self.workbench.session is not None
         for widget in (self.suggest_button, self.add_zone_button, self.render_button):
             widget.setEnabled(has_model)
+        if self._busy is not None:  # one label step at a time
+            self.suggest_button.setEnabled(False)
+            self.add_zone_button.setEnabled(False)
         row = self.zones.currentRow()
         self.zones.clear()
         for entry in self.workbench.labels:
