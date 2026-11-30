@@ -163,3 +163,47 @@ def test_a_remembered_scan_master_is_still_refused_when_its_files_or_record_chan
     # the remembered revision cannot be altered by a caller
     with pytest.raises(TypeError):
         first.manifest["scale_state"] = "metric_verified"  # type: ignore[index]
+
+
+def test_an_autosaved_draft_is_restored_on_a_worker_and_adopted_on_the_ui_thread(
+    window,  # noqa: F811
+    measured,
+    monkeypatch,
+) -> None:
+    """The re-fit of a recovered draft does not freeze the window either."""
+    view, gate, threads = measured
+    gate.set()
+    view.promote_button.click()
+    _pump(lambda: view._step is None)
+    view.background_fit = False
+    view.fit_button.click()
+    assert view.design is not None, view.status.text()
+    view.height_mm.setValue(view.height_mm.value() + 2.0)
+    draft = view.draft()
+    assert draft is not None
+    view.design = None
+    gate.clear()
+    threads.clear()
+    real = md.fit_design_automatically
+
+    def gated(scan_master, *, actor_id):
+        threads.append(threading.current_thread())
+        assert gate.wait(60), "the test never released the fit"
+        return real(scan_master, actor_id=actor_id)
+
+    monkeypatch.setattr(md, "fit_design_automatically", gated)
+    assert view.restore_draft(draft)  # True: started
+    assert view.design is None and view._step is not None and "stays usable" in view.status.text()
+    assert not view.fit_button.isEnabled()
+    _pump(lambda: threads)
+    assert threads[0] is not threading.main_thread()
+    gate.set()
+    _pump(lambda: view._step is None)
+    assert view.design is not None and "restored autosaved draft" in view.status.text()
+    assert view.height_mm.value() == pytest.approx(draft["height_mm"])
+
+    assert not view.restore_draft({"contract": "something else"})
+    assert view.status.text() == "Recover draft failed: autosaved draft has an unknown format"
+    stale = dict(draft, scan_master_revision_id="scan-master:" + "0" * 64)
+    assert not view.restore_draft(stale)
+    assert "no longer selected" in view.status.text()
