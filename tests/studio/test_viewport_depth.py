@@ -74,6 +74,23 @@ def test_the_near_cloud_wins_in_either_object_order(near_first) -> None:
     assert _rgb(service) == _GREEN
 
 
+def test_every_pixel_of_a_near_splat_stays_in_front_of_the_points_behind_it() -> None:
+    """A wide splat is written pixel by pixel in passes; a farther point's later pass used
+    to paint over what a nearer point drew earlier, so a thinned surface showed whatever
+    lay behind it as speckle (the cap ring of a photo-coloured bottle at fit zoom)."""
+    far = PointCloudGeometry(_square(-10.0), (_RED,) * len(_square(-10.0)))
+    near = PointCloudGeometry(((0.0, 0.0, 10.0),), (_GREEN,))
+    service = _service(
+        [("a", SceneObjectKind.LABEL, near), ("b", SceneObjectKind.LABEL, far)], point_size=3
+    )
+    image = service.render(_SIZE)
+    block = {
+        (x, y): image.pixelColor(x, y).getRgb()[:3] for x in (99, 100, 101) for y in (99, 100, 101)
+    }
+    assert set(block.values()) == {_GREEN}, block
+    assert image.pixelColor(104, 100).getRgb()[:3] == _RED  # beside it the far sheet shows
+
+
 def _jar(radius: float = 40.0, height: float = 80.0, segments: int = 64) -> MeshGeometry:
     """Closed-wall y-up cylinder about the origin, as the Labels Assembled body."""
     theta = np.linspace(0, 2 * math.pi, segments, endpoint=False)

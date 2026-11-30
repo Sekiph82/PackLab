@@ -1111,14 +1111,23 @@ class QtRasterViewportAdapter:
             # The rest of the splat is depth-tested per pixel, like a z-buffer.
             limit = np.pad(occluders.limit, pad, constant_values=np.inf).ravel()
         padded = np.zeros((height + 2 * pad) * padded_width, dtype=np.uint32)
-        for dy in range(-half, size_px - half):
-            for dx in range(-half, size_px - half):
-                index = base + (dy * padded_width + dx)
-                if limit is None or dx == dy == 0:
-                    padded[index] = values
-                else:
-                    near = depth <= limit[index]
-                    padded[index[near]] = values[near]
+        if size_px == 1:
+            padded[base] = values  # far first, so the nearest point is written last
+        else:
+            # One pass per pixel of the splat. Inside a pass the nearest point is written
+            # last, but a later pass must not paint a farther point over what a nearer one
+            # drew in an earlier pass: a thinned surface then shows the far side through
+            # itself as speckle. So every pixel remembers the depth it was drawn at.
+            drawn = np.full(len(padded), np.inf)
+            for dy in range(-half, size_px - half):
+                for dx in range(-half, size_px - half):
+                    index = base + (dy * padded_width + dx)
+                    near = depth <= drawn[index]
+                    if limit is not None and not dx == dy == 0:
+                        near &= depth <= limit[index]
+                    index, at = index[near], depth[near]
+                    padded[index] = values[near]
+                    drawn[index] = at
         buffer = np.ascontiguousarray(
             padded.reshape(-1, padded_width)[pad : pad + height, pad : pad + width]
         )
