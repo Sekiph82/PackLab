@@ -1,0 +1,75 @@
+# PL-0507: ERP contract v1 pin and conflict review (PackLab)
+
+Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
+(M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
+
+## Pin
+
+| Field | Value |
+|---|---|
+| Contract | `povu-ecosystem` |
+| Version | `1.0.0` |
+| content_sha256 | `9ad4385e56a0bfb5c493df0d4faa6b1be1aa299f1abe89e66662ebd54942dad6` |
+| Source | `Sekiph82/fmcg-erp-system` `contracts/` (release commit b77a43f, read at main 60fb01e5b4) |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.0.0/` (RELEASE.json + v1 tree, unmodified) |
+| Hash check | recomputed by PackLab's own code, not by running ERP's script: `packlab_core.erp_contract.release_hash`, test `tests/core/test_erp_contract.py::test_vendored_contract_matches_the_pinned_release` |
+
+Nothing is downloaded at run time. A new ERP release is taken by replacing the vendored tree
+and the three pin constants in `packlab_core/erp_contract.py` in one reviewed change.
+
+## What PackLab implements against v1 (`packlab_core.erp_contract`)
+
+- `packaging_spec_release` builder: dimensions as decimal strings + `mm`, tolerances, evidence
+  (provenance, scale_state, calibration_ref, standard_uncertainty, measured_at), artifacts
+  (content-addressed `artifact`), supplier/volume/weight. Estimated, unknown or unverified
+  geometry is refused before a message exists. The approval must be `approved`, name an
+  `actor` and carry the digest of exactly this content.
+- `command` envelope: content-derived `idempotency_key` and `command_id` (a retry of a queued
+  command carries the same key), `expected_version` required with a target id,
+  `source_system = packlab`.
+- `FeedProjection`: per-company change-feed consumer: strict sequence, duplicate/replay
+  ignored, gap stops the page (`FeedGap`), older versions never overwrite, tombstones
+  deactivate, `cursor_expired` -> `CursorExpired` -> `load_snapshot`, `health()` for sync
+  visibility.
+- Tests: all 12 valid and 6 invalid ERP golden fixtures against the vendored schema
+  (JSON Schema 2020-12), PackLab-built messages validated against the same schema.
+
+## Conflicts and gaps found (for the ERP lead; PackLab did not invent workarounds on the wire)
+
+1. **`content_sha256` scope of `packaging_spec_release` is not defined.** The doc says canonical
+   JSON, but not which fields the digest covers. The golden fixture's value
+   (`7d6234…`) matches no subset of the fixture's own fields (all combinations of up to five
+   excluded fields tried), so it cannot serve as a test vector. PackLab uses: every field except
+   `release_id`, `content_sha256`, `approval`, `released_at`. Ask: state the covered fields in
+   the schema description and give a fixture whose digest is reproducible.
+2. **No `$def` for the payloads of `bom.propose_draft` and `packaging_spec.import_release`**
+   (command `payload` is a free object). PackLab cannot validate a packaging-BOM proposal or know
+   whether `packaging_spec.import_release` wraps a `packaging_spec_release`. No separate
+   packaging-BOM command is assumed; ask: a `bom_proposal` `$def` that can carry packaging
+   components (component `erp_ref`, quantity per pack + `pcs`, PackLab source revision).
+3. **Designed geometry cannot be released.** `provenance` allows only `measured` or
+   `supplier_fact` in a release. Shipping cases and new designs (PL-0496 `carton_case`) have
+   dimensions defined by design, confirmed later by the supplier's sample. Ask: either a
+   `design_nominal` provenance (released only with a later supplier/measured confirmation) or
+   confirm that designed items must go through `supplier_fact` after a sample. PackLab sends
+   nothing for designed items until this is settled.
+4. **Families missing:** PackLab has `jerrycan` (maps to `other`) and `sachet` (mapped to
+   `pouch`), `closure` (mapped to `cap`), `shipping_case` (mapped to `carton`). Ask: add
+   `jerrycan` (and `sachet` if ERP distinguishes it) — adding enum values is 1.x compatible.
+5. **Units missing for engineering data PackLab already computes:** grammage (`g/m2`), edge
+   crush (`kN/m`), compression force (`N`). Ask: add them, or confirm these stay PackLab-only.
+6. **No place for per-pack sustainability and product-contact data** (PL-0499/PL-0500:
+   material mass split, declared recycled content, product-contact flag per component). Ask: an
+   optional block on `packaging_spec_release` or a separate `$def`.
+7. **Approval needs an ERP identity (gate E3).** `approval.approver.user_id` must be a UUID from
+   the shared identity provider; PackLab has none until E3. PackLab will not fabricate one; the
+   release path stays blocked, the builder takes the approval as input.
+8. **Artifacts are by reference only, no upload endpoint/signed link in v1** (passed to ERP
+   M57). PackLab computes `content_sha256`/`byte_size` locally; transfer waits.
+9. **No load-planning message** (pallet/container optimizer, solver/licence pending at ERP).
+   PackLab warehouse workspace (PL-0513) waits for it; PackLab will not build its own optimizer.
+
+## Still blocked
+
+PL-0507 auth parts (E3), PL-0508 live projections (ERP feed endpoint, E4), PL-0509 commands
+(E4), PL-0510 ERP publication (E3/E4 + physical evidence for `metric_verified`).
