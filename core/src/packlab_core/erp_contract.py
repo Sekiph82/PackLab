@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 CONTRACT_NAME = "povu-ecosystem"
@@ -66,7 +66,7 @@ def release_hash(tree: Path) -> str:
     """ERP's release hash: per file ``<rel path>\\n<sha256 of bytes, CRLF->LF>\\n``, sorted."""
     digest = hashlib.sha256()
     files = {p.relative_to(tree).as_posix(): p for p in Path(tree).rglob("*") if p.is_file()}
-    for rel, path in sorted(files.items()):
+    for rel, path in sorted(files.items(), key=lambda item: PurePosixPath(item[0])):
         body = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         digest.update(f"{rel}\n{body}\n".encode())
     return digest.hexdigest()
@@ -138,6 +138,14 @@ class SpecDimension:
     def __post_init__(self) -> None:
         if not _DIMENSION_NAME.fullmatch(self.name):
             raise ErpContractError(f"dimension_name_invalid: {self.name}")
+        numbers = (
+            self.nominal_mm,
+            self.tolerance_minus_mm,
+            self.tolerance_plus_mm,
+            self.standard_uncertainty_mm,
+        )
+        if any(v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))) for v in numbers):
+            raise ErpContractError(f"dimension_values_must_be_numbers: {self.name}")
         if not (math.isfinite(self.nominal_mm) and self.nominal_mm > 0):
             raise ErpContractError(f"dimension_nominal_must_be_positive: {self.name}")
         for value in (
