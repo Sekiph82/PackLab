@@ -706,4 +706,15 @@ TURKISH: dict[str, str] = {
     "Recover draft: not restored - the recovery record cannot be read: ": (
         "Taslak kurtarma: geri yüklenmedi - kurtarma kaydı okunamıyor: "
     ),
+    "Compare suppliers…": "Tedarikçileri karşılaştır…",
+    "Select two or more assets (Ctrl+click) to compare them.": "Karşılaştırmak için iki veya daha fazla varlık seçin (Ctrl+tık).",
+    "Shelf lineup…": "Raf dizilimi…",
+    "Select 2 to 12 assets that have SKUs (Ctrl+click).": "SKU'su olan 2 ile 12 arası varlık seçin (Ctrl+tık).",
+    "Select two or more assets (Ctrl+click) to compare suppliers.": "Tedarikçileri karşılaştırmak için iki veya daha fazla varlık seçin (Ctrl+tık).",
+    "Unable to compare: ": "Karşılaştırılamıyor: ",
+    "Supplier comparison": "Tedarikçi karşılaştırması",
+    "Select 2 to 12 assets that have SKUs (Ctrl+click) for a shelf lineup.": "Raf dizilimi için SKU'su olan 2 ile 12 arası varlık seçin (Ctrl+tık).",
+    "Unable to build the shelf lineup: ": "Raf dizilimi oluşturulamıyor: ",
+    "Shelf lineup": "Raf dizilimi",
+    "Close": "Kapat",
 }

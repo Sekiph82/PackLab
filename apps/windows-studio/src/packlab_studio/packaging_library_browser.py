@@ -36,14 +36,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from packlab_core.packaging_asset import DesignModelLink, ScaleState
+from packlab_core.packaging_asset import (
+    DesignModelLink,
+    PackagingAsset,
+    ScaleState,
+    packaging_asset_from_canonical_json,
+)
 from packlab_core.packaging_sku_library import (
     PackagingSkuRevision,
     PackagingSkuStatus,
     SkuArtworkPresentationReference,
 )
 
+from .i18n import tr
 from .packaging_library_audit import PackagingAssetRelationship
+from .shelf_lineup import ShelfLineupPlan, ShelfLineupWidget
+from .supplier_comparison import SupplierComparisonReport, SupplierComparisonWidget
 from .viewport import QtRasterViewportAdapter, SceneObjectKind, ViewportService
 from .wrap_label import WrapLabel
 
@@ -334,6 +342,43 @@ class PackagingLibraryBrowserService:
             actor_id=actor_id,
             reason=reason,
         )
+
+    def packaging_assets(
+        self, summaries: tuple[PackagingLibraryAssetSummary, ...]
+    ) -> tuple[PackagingAsset, ...]:
+        """The exact stored asset revisions behind the given summaries (stale ones refused)."""
+        return self._assets(self.audit_store.snapshot(), summaries)
+
+    def shelf_lineup_sources(
+        self, summaries: tuple[PackagingLibraryAssetSummary, ...]
+    ) -> tuple[tuple[PackagingSkuRevision, PackagingAsset], ...]:
+        """Each selected asset with the SKUs created from its exact revision."""
+        snapshot = self.audit_store.snapshot()
+        pairs: list[tuple[PackagingSkuRevision, PackagingAsset]] = []
+        for asset in self._assets(snapshot, summaries):
+            skus = [s for s in snapshot.skus if s.packaging_asset_revision_id == asset.revision_id]
+            if not skus:
+                raise PackagingLibraryBrowserError(
+                    f"library_asset_has_no_sku: {asset.display_name}"
+                )
+            pairs.extend((sku, asset) for sku in skus)
+        return tuple(pairs)
+
+    @staticmethod
+    def _assets(
+        snapshot: Any, summaries: tuple[PackagingLibraryAssetSummary, ...]
+    ) -> tuple[PackagingAsset, ...]:
+        entries = {entry.asset_id: entry for entry in snapshot.assets}
+        assets: list[PackagingAsset] = []
+        for summary in summaries:
+            entry = entries.get(summary.asset_id)
+            if entry is None or entry.revision_id != summary.revision_id:
+                raise PackagingLibraryBrowserError("library_asset_detail_revision_stale")
+            asset = packaging_asset_from_canonical_json(entry.canonical_json)
+            if asset.revision_id != entry.revision_id:
+                raise PackagingLibraryBrowserError("library_asset_revision_mismatch")
+            assets.append(asset)
+        return tuple(assets)
 
     def list_assets(self) -> tuple[PackagingLibraryAssetSummary, ...]:
         snapshot = self.audit_store.snapshot()
@@ -899,11 +944,17 @@ class PackagingLibraryBrowserView(QWidget):
         self.refresh_button.setObjectName("packlab.library.refresh")
         self.create_sku_button = QPushButton("Create SKU from selected geometry", self)
         self.create_sku_button.setObjectName("packlab.library.create-sku")
+        self.compare_button = QPushButton("Compare suppliers…", self)
+        self.compare_button.setObjectName("packlab.library.compare-suppliers")
+        self.compare_button.setToolTip("Select two or more assets (Ctrl+click) to compare them.")
+        self.lineup_button = QPushButton("Shelf lineup…", self)
+        self.lineup_button.setObjectName("packlab.library.shelf-lineup")
+        self.lineup_button.setToolTip("Select 2 to 12 assets that have SKUs (Ctrl+click).")
         self.selection_summary = WrapLabel("No asset selected.", self)
         self.selection_summary.setObjectName("packlab.library.selection")
         self.item_view = QListWidget(self)
         self.item_view.setObjectName("packlab.library.assets")
-        self.item_view.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.item_view.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.item_view.setViewMode(QListWidget.ViewMode.IconMode)
         self.item_view.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.item_view.setMovement(QListWidget.Movement.Static)
@@ -946,6 +997,8 @@ class PackagingLibraryBrowserView(QWidget):
         toolbar.addWidget(self.search_field, 1)
         toolbar.addWidget(self.refresh_button)
         toolbar.addWidget(self.create_sku_button)
+        toolbar.addWidget(self.compare_button)
+        toolbar.addWidget(self.lineup_button)
         toolbar.addStretch(1)
         filter_toolbar = QHBoxLayout()
         for combo in (
@@ -974,6 +1027,8 @@ class PackagingLibraryBrowserView(QWidget):
         self.clear_filters_button.clicked.connect(self._clear_filters)
         self.refresh_button.clicked.connect(self.refresh)
         self.create_sku_button.clicked.connect(self._create_sku)
+        self.compare_button.clicked.connect(self._compare_suppliers)
+        self.lineup_button.clicked.connect(self._shelf_lineup)
         self.item_view.currentItemChanged.connect(self._selection_changed)
         self.related_asset_view.itemClicked.connect(self._navigate_related_asset)
         self.refresh()
@@ -1333,6 +1388,52 @@ class PackagingLibraryBrowserView(QWidget):
         self.selection_summary.setText(f"Selected {current.text().splitlines()[0]} · {asset_id}")
         self.selection_changed.emit(asset_id)
         self._show_details(asset_id)
+
+    def selected_summaries(self) -> tuple[PackagingLibraryAssetSummary, ...]:
+        ids = [str(item.data(Qt.ItemDataRole.UserRole)) for item in self.item_view.selectedItems()]
+        by_id = {item.asset_id: item for item in self._summaries}
+        return tuple(by_id[i] for i in ids if i in by_id)
+
+    def _compare_suppliers(self) -> None:
+        summaries = self.selected_summaries()
+        if self.service is None or len(summaries) < 2:
+            self.selection_summary.setText(
+                tr("Select two or more assets (Ctrl+click) to compare suppliers.")
+            )
+            return
+        try:
+            report = SupplierComparisonReport.create(self.service.packaging_assets(summaries))
+        except Exception as error:
+            self.selection_summary.setText(tr("Unable to compare: ") + str(error))
+            return
+        self._show_dialog(tr("Supplier comparison"), SupplierComparisonWidget(report))
+
+    def _shelf_lineup(self) -> None:
+        summaries = self.selected_summaries()
+        if self.service is None or len(summaries) < 2:
+            self.selection_summary.setText(
+                tr("Select 2 to 12 assets that have SKUs (Ctrl+click) for a shelf lineup.")
+            )
+            return
+        try:
+            plan = ShelfLineupPlan.create(self.service.shelf_lineup_sources(summaries))
+        except Exception as error:
+            self.selection_summary.setText(tr("Unable to build the shelf lineup: ") + str(error))
+            return
+        self._show_dialog(tr("Shelf lineup"), ShelfLineupWidget(plan))
+
+    def _show_dialog(self, title: str, content: QWidget) -> None:
+        dialog = QDialog(self)
+        dialog.setObjectName("packlab.library.report-dialog")
+        dialog.setWindowTitle(title)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(content)
+        close = QPushButton(tr("Close"), dialog)
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.resize(900, 600)
+        self.last_dialog = dialog
+        dialog.open()
 
     def _create_sku(self) -> None:
         summary = next(
