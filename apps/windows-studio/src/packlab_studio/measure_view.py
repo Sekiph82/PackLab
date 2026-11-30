@@ -374,9 +374,11 @@ class MeasureDesignView(QWidget):
         }
 
     def restore_draft(self, draft: dict[str, Any]) -> bool:
-        manager = self.project_manager
-
-        def action() -> str:
+        """Re-fit the draft's Scan Master and apply the draft's dimensions. The fit takes
+        8-14 s on a real bottle, so it runs on a worker thread; True: restored (in place)
+        or started (the result follows)."""
+        label, manager = "Recover draft", self.project_manager
+        try:
             if draft.get("contract") != "packlab.studio-design-draft.v1":
                 raise md.MeasureDesignError("autosaved draft has an unknown format")
             scan_master = manager.selected_scan_master_revision()
@@ -384,21 +386,29 @@ class MeasureDesignView(QWidget):
                 "scan_master_revision_id"
             ):
                 raise md.MeasureDesignError("the draft's Scan Master is no longer selected")
-            actor = self.actor.text().strip() or "owner"
-            self.scan_master = scan_master
-            fitted, _detected = md.fit_design_automatically(scan_master, actor_id=actor)
-            self._adopt(
-                self._edited(
-                    fitted,
-                    float(draft["height_mm"]),
-                    float(draft["diameter_mm"]),
-                    float(draft.get("depth_mm", draft["diameter_mm"])),
+            height = float(draft["height_mm"])
+            width = float(draft["diameter_mm"])
+            depth = float(draft.get("depth_mm", draft["diameter_mm"]))
+        except Exception as error:  # owner-facing: every refusal is shown, not raised
+            self.status.setText(f"{label} failed: {error}")
+            return False
+        actor = self.actor.text().strip() or "owner"
+        self.scan_master = scan_master
+        revision_id = scan_master.revision_id
+
+        def work() -> md.DesignState | pf.FamilyDesign:
+            return md.fit_design_automatically(scan_master, actor_id=actor)[0]
+
+        def done(fitted: md.DesignState | pf.FamilyDesign) -> str:
+            if getattr(self.scan_master, "revision_id", None) != revision_id:
+                raise md.MeasureDesignError(
+                    "the Scan Master changed while the draft was being restored"
                 )
-            )
+            self._adopt(self._edited(fitted, height, width, depth))
             assert self.design is not None
             return f"restored autosaved draft {_size_text(self.design)} (not saved yet)"
 
-        return self._run("Recover draft", action)
+        return self._background(label, "working out the shape of the autosaved draft", work, done)
 
     def _last_model_key(self) -> str:
         return f"measure/last_model/{self._project_id()}"
