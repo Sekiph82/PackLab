@@ -13,6 +13,13 @@ if ($AllowPublishedCommit) {
 $sha = (& git -C $root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') { throw 'Could not resolve exact published source HEAD.' }
 $ownerRoot = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'PackLab\OwnerDev'
+# Refuse before changing anything: the launcher is rebuilt for the new runtime and only works
+# once 'current' points at it, and 'current' cannot be replaced while PackLab runs. Checking
+# only at the end left a new launcher with the old 'current' (Studio refused to start).
+$runningStudio = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'PackLab Studio*' })
+$currentPrefixEarly = (Join-Path $ownerRoot 'current') + '\'
+$runningCurrent = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($currentPrefixEarly, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+if ($runningStudio.Count -gt 0 -or $runningCurrent.Count -gt 0) { throw 'PackLab is running: close PackLab first. Nothing was changed.' }
 # PL-0444: stage pinned COLMAP/OpenMVS into OwnerDev\engines (shared by every runtime
 # release; Studio resolves it as source "bundled"). Archives are cached outside Git and
 # sha256-verified; a failure only leaves engines unresolved, Studio still deploys.

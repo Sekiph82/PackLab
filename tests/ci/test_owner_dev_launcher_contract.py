@@ -40,6 +40,11 @@ def test_owner_scripts_use_stable_runtime_and_atomic_staging() -> None:
     )
     post = (ROOT / "tools/dev/post_codex_owner_dev_refresh.ps1").read_text(encoding="utf-8")
     assert "Copy-Item -LiteralPath $_.FullName" in current_refresh
+    # the running-app refusal happens before anything is deployed or rebuilt
+    assert "close PackLab first. Nothing was changed." in post
+    assert post.index("Nothing was changed.") < post.index("update_owner_dev_runtime.ps1")
+    assert "MainWindowTitle -like 'PackLab Studio*'" in post
+    assert "MainWindowTitle -like 'PackLab Studio*'" in current_refresh
     assert post.index("refresh_owner_packlab_shortcuts.ps1") < post.index(
         "update_owner_dev_current_runtime.ps1"
     )
