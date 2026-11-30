@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from packlab_core.label_zone import LabelZoneBoundary, LabelZoneKind
+from packlab_core.sleeve_label import SleeveLabelError
 
 from .design_workbench import (
     DESIGN_DOCUMENT_SUFFIX,
@@ -46,6 +47,7 @@ from .model_viewer import ModelViewerView
 from .package_families import scan_master_to_design_matrix
 from .preferences import documents_folder
 from .project import LABEL_PARTS, PROJECT_PARTS
+from .sleeve_view import SleeveDialog, mesh_stations
 from .viewport import (
     MeshGeometry,
     PointCloudGeometry,
@@ -292,6 +294,8 @@ class LabelsView(QWidget):
         self.dieline_button = self._button(
             "Export dieline SVG (mm)…", "export-dieline", self.export_dieline
         )
+        self.sleeve_button = self._button("Shrink sleeve…", "sleeve", self.open_sleeve)
+        self.sleeve_dialog: SleeveDialog | None = None
         self.artwork_preview = QLabel("No artwork.", self)
         self.artwork_preview.setObjectName("packlab.labels.artwork-preview")
         self.artwork_preview.setMinimumSize(QSize(240, 80))
@@ -305,6 +309,7 @@ class LabelsView(QWidget):
         labels_layout.addLayout(row)
         labels_layout.addWidget(self.import_button)
         labels_layout.addWidget(self.dieline_button)
+        labels_layout.addWidget(self.sleeve_button)
         labels_layout.addWidget(self.artwork_preview)
 
         self.material = QComboBox(self)
@@ -789,6 +794,23 @@ class LabelsView(QWidget):
             )
 
         self._run(action)
+
+    def open_sleeve(self) -> None:
+        """Shrink sleeve around the open Design Model (nominal, from its mesh sections)."""
+        session = self.workbench.session
+        if session is None:
+            self.status.setText(tr("Open a Design Model first."))
+            return
+        mesh = session.label_preview.mesh
+        try:
+            stations = mesh_stations(np.asarray(mesh.vertices), np.asarray(mesh.triangles))
+            dialog = SleeveDialog(stations, session.part_name, self.choose_directory, self)
+        except (SleeveLabelError, ValueError) as error:
+            self.status.setText(tr("Cannot design a sleeve for this model: ") + str(error))
+            return
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.sleeve_dialog = dialog
+        dialog.open()
 
     def render_mockup(self) -> None:
         if self._render_thread is not None and self._render_thread.is_alive():
