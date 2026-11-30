@@ -612,6 +612,78 @@ def _measurement_dict(value: PackagingMeasurement | None) -> dict[str, object] |
     return value.as_dict() if value is not None else None
 
 
+def packaging_asset_from_canonical_json(text: str) -> PackagingAsset:
+    """Rebuild an asset from its stored canonical JSON; refuses anything whose rebuilt canonical
+    form differs, so the revision id (identity) is exactly the stored one."""
+    try:
+        doc = json.loads(text)
+        supplier = doc["supplier"]
+        dims = doc["dimensions"]
+        neck = doc["neck_closure"]
+        links = doc["source_links"]
+        asset = PackagingAsset(
+            asset_id=doc["asset_id"],
+            display_name=doc["display_name"],
+            family=PackagingFamily(doc["family"]),
+            other_family_label=doc["other_family_label"],
+            nominal_volume=_measurement(doc["nominal_volume"]),
+            supplier_id=supplier["supplier_id"],
+            supplier_name=supplier["name"],
+            base_material=BaseMaterial(doc["base_material"]),
+            other_material_label=doc["other_material_label"],
+            empty_package_weight=_measurement(doc["empty_package_weight"]),
+            overall_height=_measurement(dims["overall_height"]),
+            body_diameter=_measurement(dims["body_diameter"]),
+            neck_finish=neck["neck_finish"],
+            neck_finish_diameter=_measurement(neck["neck_finish_diameter"]),
+            closure_type=ClosureType(neck["closure_type"]),
+            closure_description=neck["closure_description"],
+            status=AssetStatus(doc["status"]),
+            field_provenance=tuple(
+                FieldProvenance(
+                    field_name=item["field_name"],
+                    classification=ProvenanceClass(item["classification"]),
+                    source_reference_id=item["source_reference_id"],
+                    source_description=item["source_description"],
+                    method_id=item["method_id"],
+                    confidence=item["confidence"],
+                )
+                for item in doc["field_provenance"]
+            ),
+            raw_scan_links=tuple(RawScanLink(**item) for item in links["raw_scans"]),
+            scan_master_link=(
+                None
+                if links["scan_master"] is None
+                else ScanMasterLink(
+                    **{
+                        **links["scan_master"],
+                        "scale_state": ScaleState(links["scan_master"]["scale_state"]),
+                    }
+                )
+            ),
+            design_model_links=tuple(
+                DesignModelLink(**{**item, "scale_state": ScaleState(item["scale_state"])})
+                for item in links["design_models"]
+            ),
+            preferred_design_model_revision_id=links["preferred_design_model_revision_id"],
+            contract=doc["contract"],
+        )
+        stored = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (KeyError, TypeError, ValueError) as error:
+        raise PackagingAssetError("packaging_asset_document_invalid") from error
+    if asset.canonical_json != stored:
+        raise PackagingAssetError("packaging_asset_document_not_canonical")
+    return asset
+
+
+def _measurement(value: object) -> PackagingMeasurement | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise PackagingAssetError("packaging_asset_measurement_invalid")
+    return PackagingMeasurement(value=value["value"], unit=MeasurementUnit(value["unit"]))
+
+
 __all__ = [
     "AssetStatus",
     "BaseMaterial",
@@ -627,4 +699,5 @@ __all__ = [
     "ProvenanceClass",
     "RawScanLink",
     "ScanMasterLink",
+    "packaging_asset_from_canonical_json",
 ]

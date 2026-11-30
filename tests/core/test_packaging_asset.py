@@ -19,6 +19,7 @@ from packlab_core.packaging_asset import (
     ProvenanceClass,
     RawScanLink,
     ScanMasterLink,
+    packaging_asset_from_canonical_json,
 )
 from packlab_core.reconstruction import ScaleState
 
@@ -377,6 +378,9 @@ def test_source_links_are_exact_deterministic_references_and_successor_revision(
     assert "project_root" not in linked.canonical_json
     assert "vertices" not in linked.canonical_json
     assert original.raw_scan_links == ()
+    for asset in (original, linked):
+        rebuilt = packaging_asset_from_canonical_json(asset.canonical_json)
+        assert rebuilt == asset and rebuilt.revision_id == asset.revision_id
 
 
 def test_source_links_reject_duplicate_malformed_and_stale_identities() -> None:
@@ -430,3 +434,13 @@ def _provenance_tuple(
     by_field = {item.field_name: item for item in base}
     by_field.update({item.field_name: item for item in updates})
     return tuple(by_field[name] for name in sorted(by_field))
+
+
+def test_stored_documents_that_are_not_canonical_or_malformed_are_refused() -> None:
+    document = json.loads(_asset().canonical_json)
+    with pytest.raises(PackagingAssetError, match="not_canonical"):
+        packaging_asset_from_canonical_json(json.dumps({**document, "extra": 1}))
+    with pytest.raises(PackagingAssetError, match="document_invalid"):
+        packaging_asset_from_canonical_json(json.dumps({**document, "family": "SPACESHIP"}))
+    with pytest.raises(PackagingAssetError, match="document_invalid"):
+        packaging_asset_from_canonical_json("{}")

@@ -706,4 +706,20 @@ TURKISH: dict[str, str] = {
     "Recover draft: not restored - the recovery record cannot be read: ": (
         "Taslak kurtarma: geri yüklenmedi - kurtarma kaydı okunamıyor: "
     ),
+    "Compare suppliers…": "Tedarikçileri karşılaştır…",
+    "Select two or more assets (Ctrl+click) to compare them.": "Karşılaştırmak için iki veya daha fazla varlık seçin (Ctrl+tık).",
+    "Shelf lineup…": "Raf dizilimi…",
+    "Select two or more assets (Ctrl+click) to compare suppliers.": "Tedarikçileri karşılaştırmak için iki veya daha fazla varlık seçin (Ctrl+tık).",
+    "Unable to compare: ": "Karşılaştırılamıyor: ",
+    "Supplier comparison": "Tedarikçi karşılaştırması",
+    "Unable to build the shelf lineup: ": "Raf dizilimi oluşturulamıyor: ",
+    "Shelf lineup": "Raf dizilimi",
+    "Close": "Kapat",
+    "Select assets whose active SKUs (2 to 12 in total) should stand side by side.": "Aktif SKU'ları (toplam 2 ile 12 arası) yan yana dizilecek varlıkları seçin.",
+    "{count} assets selected.": "{count} varlık seçildi.",
+    "Select exactly one packaging asset before creating a SKU.": "SKU oluşturmadan önce tam olarak bir ambalaj varlığı seçin.",
+    "Select the assets whose active SKUs (2 to 12) should stand side by side.": "Aktif SKU'ları (2 ile 12 arası) yan yana dizilecek varlıkları seçin.",
+    "a shelf lineup needs 2 to 12 active SKUs.": "raf dizilimi için 2 ile 12 arası aktif SKU gerekir.",
+    "this asset revision has no active SKU": "bu varlık revizyonunun aktif SKU'su yok",
+    "the library changed; press Refresh and select again.": "kütüphane değişti; Yenile'ye basıp yeniden seçin.",
 }
