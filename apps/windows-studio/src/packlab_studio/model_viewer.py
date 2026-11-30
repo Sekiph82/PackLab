@@ -107,7 +107,10 @@ def _display(path: str, mtime_ns: int, size: int) -> tuple[Geometry, str]:
     if Path(path).suffix.lower() in {".step", ".stp"}:
         # CAD files are z-up millimetres; the sizes are what the file declares, not measured
         shown = _upright(shown)
-        note += ", external CAD reference (mm declared by the file, not measured), shown upright"
+        note += (
+            ", external CAD reference converted to mm from the unit the file declares"
+            " (not measured), shown upright"
+        )
     elif _is_part_artifact(path):
         shown = _upright(shown)
         note += ", shown upright"
@@ -251,7 +254,8 @@ class ModelViewerView(QWidget):
 
     def open_model(self) -> None:
         chosen = self._choose_file(self)
-        if chosen and self.load(Path(chosen)):
+        # on a worker thread: a large STEP or PLY must not freeze the window
+        if chosen and self.load(Path(chosen), background=True):
             self.pinned = True
 
     def load(self, path: Path, *more: Path, background: bool = False) -> bool:
@@ -326,7 +330,11 @@ class ModelViewerView(QWidget):
         notes = "; ".join(note for _geometry, note in shown)
         self.status.setText(
             f"{notes} (loaded in {time.perf_counter() - started:.1f} s). "
-            "Units as stored in the file."
+            + (
+                ""
+                if any(p.suffix.lower() in {".step", ".stp"} for p in paths)
+                else "Units as stored in the file."
+            )
         )
         self._centre(box)  # computed with the read: no percentile pass on the UI thread
         return True

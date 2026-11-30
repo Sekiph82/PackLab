@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Any
 
 STEP_IMPORT_CONTRACT = "packlab.step-import-reference.v1"
-MAX_STEP_BYTES = 512 * 1024 * 1024
-_PRODUCT_NAME = re.compile(rb"(?m)PRODUCT\s*\(\s*'((?:''|[^'])*)'")
+# reading takes about ten times the file size in memory
+MAX_STEP_BYTES = 200 * 1024 * 1024
+# PRODUCT('id','name',...): the second field is the product name
+_PRODUCT_NAME = re.compile(rb"(?m)\bPRODUCT\s*\(\s*'(?:''|[^'])*'\s*,\s*'((?:''|[^'])*)'")
 
 
 class StepImportError(ValueError):
@@ -39,7 +41,7 @@ class StepImportReference:
     face_count: int
     brep_valid: bool
     bounds_mm: tuple[float, float, float, float, float, float]
-    volume_mm3: float
+    volume_mm3: float | None  # None when the file has no closed solid
     area_mm2: float
     vertices: tuple[tuple[float, float, float], ...]
     triangles: tuple[tuple[int, int, int], ...]
@@ -96,6 +98,8 @@ def import_step_reference(
     reader = occ["STEPControl"].STEPControl_Reader()
     if reader.ReadFile(str(source)) != occ["IFSelect"].IFSelect_RetDone:
         raise StepImportError("step_import_unreadable")
+    # Millimetres whatever xstep.cascade.unit another part of the process has set.
+    reader.SetSystemLengthUnit(1.0)
     if reader.TransferRoots() <= 0:
         raise StepImportError("step_import_transfer_failed")
     shape = reader.OneShape()
@@ -130,13 +134,16 @@ def import_step_reference(
         face_count=faces,
         brep_valid=valid,
         bounds_mm=(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]),
-        volume_mm3=abs(float(volume_props.Mass())),
+        volume_mm3=float(volume_props.Mass()) if solids > 0 else None,
         area_mm2=float(area_props.Mass()),
         vertices=vertices,
         triangles=triangles,
     )
     if not all(math.isfinite(v) for v in reference.bounds_mm):
         raise StepImportError("step_import_bounds_invalid")
+    # the geometry must come from exactly the bytes whose SHA-256 is recorded
+    if hashlib.sha256(source.read_bytes()).hexdigest() != reference.file_sha256:
+        raise StepImportError("step_import_file_changed_while_reading")
     return reference
 
 

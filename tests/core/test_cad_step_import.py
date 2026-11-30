@@ -50,6 +50,32 @@ def test_a_file_declared_in_centimetres_is_converted_to_millimetres(tmp_path: Pa
     assert reference.size_mm == pytest.approx((620.0, 620.0, 1200.0), abs=1e-5)
 
 
+def test_millimetres_even_when_another_part_of_the_process_set_metres(tmp_path: Path) -> None:
+    from OCP.Interface import Interface_Static
+
+    path = _cylinder_step(tmp_path / "cylinder.step")
+    before = Interface_Static.CVal_s("xstep.cascade.unit")
+    Interface_Static.SetCVal_s("xstep.cascade.unit", "M")
+    try:
+        reference = import_step_reference(path)
+    finally:
+        Interface_Static.SetCVal_s("xstep.cascade.unit", before)
+    assert reference.size_mm == pytest.approx((62.0, 62.0, 120.0), abs=1e-6)
+
+
+def test_a_surface_only_file_has_no_volume(tmp_path: Path) -> None:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Pln
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    writer = STEPControl_Writer()
+    writer.Transfer(BRepBuilderAPI_MakeFace(gp_Pln(), 0, 10, 0, 20).Face(), STEPControl_AsIs)
+    writer.Write(str(tmp_path / "face.step"))
+    reference = import_step_reference(tmp_path / "face.step")
+    assert reference.solid_count == 0 and reference.volume_mm3 is None
+    assert reference.area_mm2 == pytest.approx(200.0)
+
+
 def test_packlab_design_model_step_round_trip(tmp_path: Path) -> None:
     model, sections, operation = _loft_inputs()
     representation = loft_design_model_to_brep(model, sections, operation)
