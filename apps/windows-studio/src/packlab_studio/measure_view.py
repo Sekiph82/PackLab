@@ -71,6 +71,26 @@ def _colors(colors: np.ndarray | None, count: int) -> tuple[tuple[int, int, int]
     return tuple((int(r), int(g), int(b)) for r, g, b in values)
 
 
+class _StatusLabel(QLabel):
+    """A wrapped line that can also break inside a file path or a long id. A QLabel wraps
+    only between words, and its widest word is its minimum width: one saved-file path
+    pushed the model view and the end of the message off the window."""
+
+    def __init__(self) -> None:
+        super().__init__("")
+        self._said = ""
+        self.setWordWrap(True)
+        self.setMinimumWidth(1)  # whatever still cannot break is cut, never widens the page
+
+    def setText(self, text: str) -> None:
+        self._said = text
+        # a zero-width space after each separator: invisible, and a place to wrap
+        super().setText(re.sub(r"([\\/_:])", "\\1\u200b", text))
+
+    def text(self) -> str:
+        return self._said  # what was said, without the wrap points
+
+
 class MeasureDesignView(QWidget):
     """Buttons call ``measure_design``; core owns every authority decision."""
 
@@ -202,9 +222,8 @@ class MeasureDesignView(QWidget):
         self.results.setObjectName("packlab.measure.results")
         self.results.setWordWrap(True)
         self.results.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.status = QLabel("")
+        self.status = _StatusLabel()
         self.status.setObjectName("packlab.measure.status")
-        self.status.setWordWrap(True)
 
         scale_box = QGroupBox("Scale and upright")
         scale_form = QFormLayout(scale_box)
