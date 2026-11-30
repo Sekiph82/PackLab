@@ -849,31 +849,47 @@ class MeasureDesignView(QWidget):
             return None
         if self._step is not None:  # the model, its isolation or its scale is being replaced
             raise md.MeasureDesignError("still working on the last step; promote when it is done")
-        if self.mesh_model is None:
-            companion = self._companion
-            if companion is None:
-                raise md.MeasureDesignError("promotion needs a mesh; open the built OBJ/PLY mesh")
-            self.mesh_model = md.load_model(companion)
-            record = self.part_record
-            if record is not None and self.mesh_model.sha256 != record.get("mesh_sha256"):
-                self.mesh_model = None
-                raise md.MeasureDesignError(
-                    "the part surface mesh changed on disk; combine the part again"
-                )
-        if self.frame.geometry.project_id != self._project_id():
-            self.frame = md.build_frame(
-                self.model, self.isolation, self.frame.scale, project_id=self._project_id()
+        request, self.mesh_model, self.frame = self._promotion_work(actor_id, reason)()
+        return request
+
+    def _promotion_work(
+        self, actor_id: str, reason: str
+    ) -> Callable[[], tuple[ScanMasterPromotionRequest, md.LoadedModel, md.Frame]]:
+        """The slow part of a promotion as a function that touches no widget and changes
+        nothing here: read the surface mesh if needed, clean the object, build the request.
+        Returns (request, mesh model, frame); the caller adopts the last two."""
+        model, isolation, frame = self.model, self.isolation, self.frame
+        assert model is not None and isolation is not None and frame is not None
+        mesh_model, companion, record = self.mesh_model, self._companion, self.part_record
+        project_id = self._project_id()
+
+        def work() -> tuple[ScanMasterPromotionRequest, md.LoadedModel, md.Frame]:
+            mesh, measured = mesh_model, frame
+            if mesh is None:
+                if companion is None:
+                    raise md.MeasureDesignError(
+                        "promotion needs a mesh; open the built OBJ/PLY mesh"
+                    )
+                mesh = md.load_model(companion)
+                if record is not None and mesh.sha256 != record.get("mesh_sha256"):
+                    raise md.MeasureDesignError(
+                        "the part surface mesh changed on disk; combine the part again"
+                    )
+            if measured.geometry.project_id != project_id:
+                measured = md.build_frame(model, isolation, measured.scale, project_id=project_id)
+            request = md.promotion_request(
+                project_id=project_id,
+                model=model,
+                mesh_model=mesh,
+                isolation=isolation,
+                frame=measured,
+                actor_id=actor_id,
+                reason=reason,
+                part_record=record,
             )
-        return md.promotion_request(
-            project_id=self._project_id(),
-            model=self.model,
-            mesh_model=self.mesh_model,
-            isolation=self.isolation,
-            frame=self.frame,
-            actor_id=actor_id,
-            reason=reason,
-            part_record=self.part_record,
-        )
+            return request, mesh, measured
+
+        return work
 
     def promote(self) -> None:
         manager = self.project_manager
@@ -884,7 +900,29 @@ class MeasureDesignView(QWidget):
         if self._frame_is_selected_scan_master():
             self.status.setText("Promote: this measurement is already the Scan Master.")
             return
-        self._run("Promote", self._promote)
+        if self.model is None or self.isolation is None or self.frame is None:
+            self.status.setText("Promote failed: isolate and scale the object first")
+            return
+        if self._step is not None:  # the model, its isolation or its scale is being replaced
+            self.status.setText(
+                "Promote failed: still working on the last step; promote when it is done"
+            )
+            return
+        frame = self.frame
+        work = self._promotion_work(self.actor.text().strip(), self.reason.text().strip())
+
+        def done(
+            result: tuple[ScanMasterPromotionRequest, md.LoadedModel, md.Frame],
+        ) -> str:
+            if self.frame is not frame:  # measured again meanwhile: not this measurement's
+                raise md.MeasureDesignError(
+                    "the measurement changed while the Scan Master was being prepared; "
+                    "press Promote again"
+                )
+            request, self.mesh_model, self.frame = result
+            return self._commit_promotion(request)
+
+        self._background("Promote", "preparing the Scan Master", work, done)
 
     def _frame_is_selected_scan_master(self) -> bool:
         """True while the measured frame's own promotion is the project's selected one."""
@@ -902,6 +940,13 @@ class MeasureDesignView(QWidget):
         request = self.promotion_request(self.actor.text().strip(), self.reason.text().strip())
         if request is None:
             raise md.MeasureDesignError("isolate and scale the object first")
+        return self._commit_promotion(request)
+
+    def _commit_promotion(self, request: ScanMasterPromotionRequest) -> str:
+        """Persist and select a prepared promotion (UI thread: it changes the project)."""
+        manager = self.project_manager
+        if manager is None or getattr(manager, "current", None) is None:
+            raise md.MeasureDesignError("open or create a project first (File menu)")
         assert self.model is not None and self.frame is not None
         # PL-0487: the cloud -> Scan Master (= Design Model) frame, so placed parts can be
         # composed into Design Model frames later.
