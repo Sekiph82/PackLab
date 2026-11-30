@@ -35,6 +35,7 @@ from packlab_core.pairing import PairingOffer
 from .i18n import language, tr
 from .receiver_session import InboxEntry, ReceiverSession
 from .remote_control import RemoteControlError
+from .wrap_label import WrapLabel
 
 QR_SIZE_PX = 260  # logical pixels; whole-module scaling keeps it crisp at any DPI
 _SOURCES = {"network": "iPhone Wi-Fi", "picker": "File", "drop": "File"}
@@ -228,7 +229,7 @@ class CaptureInboxView(QWidget):
             self,
         )
         self.pairing_label.setWordWrap(True)
-        self.status_label = QLabel("", self)
+        self.status_label = WrapLabel("", self)
         self.status_label.setWordWrap(True)
         # Shows phone-supplied device names: never interpret them as rich text.
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)

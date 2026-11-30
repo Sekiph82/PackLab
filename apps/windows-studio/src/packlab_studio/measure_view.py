@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -35,6 +34,7 @@ from .i18n import tr
 from .model_viewer import MODEL_FILTER, POINT_DISPLAY_BUDGET, ModelViewerView
 from .scan_master_promotion import ScanMasterPromotionAction, ScanMasterPromotionRequest
 from .viewport import MeshGeometry, PointCloudGeometry, SceneObjectKind, ViewportService
+from .wrap_label import WrapLabel
 
 BAR_SETTING = "calibration/mat_bar_measured_mm"
 _DESIGN_COLOR = "design"
@@ -70,26 +70,6 @@ def _colors(colors: np.ndarray | None, count: int) -> tuple[tuple[int, int, int]
         return ()
     values = np.clip(np.asarray(colors) * 255, 0, 255).astype(int)
     return tuple((int(r), int(g), int(b)) for r, g, b in values)
-
-
-class _StatusLabel(QLabel):
-    """A wrapped line that can also break inside a file path or a long id. A QLabel wraps
-    only between words, and its widest word is its minimum width: one saved-file path
-    pushed the model view and the end of the message off the window."""
-
-    def __init__(self) -> None:
-        super().__init__("")
-        self._said = ""
-        self.setWordWrap(True)
-        self.setMinimumWidth(1)  # whatever still cannot break is cut, never widens the page
-
-    def setText(self, text: str) -> None:
-        self._said = text
-        # a zero-width space after each separator: invisible, and a place to wrap
-        super().setText(re.sub(r"([\\/_:])", "\\1\u200b", text))
-
-    def text(self) -> str:
-        return self._said  # what was said, without the wrap points
 
 
 class MeasureDesignView(QWidget):
@@ -214,16 +194,16 @@ class MeasureDesignView(QWidget):
             spin.setSuffix(" mm")
         self.apply_button = button("Apply dimensions", "apply", self.apply_dimensions)
         self.save_button = button("Save Design Model revision", "save", self.save_design)
-        self.project_design = QLabel("")
+        self.project_design = WrapLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
         self.project_design.setWordWrap(True)
         for spin in (self.height_mm, self.diameter_mm, self.depth_mm):
             spin.valueChanged.connect(lambda _value: self._mark_dirty())
-        self.results = QLabel("Open the built model (dense PLY or textured OBJ).")
+        self.results = WrapLabel("Open the built model (dense PLY or textured OBJ).")
         self.results.setObjectName("packlab.measure.results")
         self.results.setWordWrap(True)
         self.results.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.status = _StatusLabel()
+        self.status = WrapLabel()
         self.status.setObjectName("packlab.measure.status")
 
         scale_box = QGroupBox("Scale and upright")
@@ -284,7 +264,6 @@ class MeasureDesignView(QWidget):
         results_scroll.setFrameShape(QFrame.Shape.NoFrame)
         results_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.results.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self.results.setMinimumWidth(1)
         right.addWidget(results_scroll, 1)
         layout.addLayout(right, 1)
         self._sync_buttons()

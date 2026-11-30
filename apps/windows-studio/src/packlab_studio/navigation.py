@@ -55,6 +55,7 @@ from .model_viewer import ModelViewerView
 from .package_families_view import PackageFamiliesView
 from .packaging_library_browser import PackagingLibraryBrowserView
 from .version import AboutView
+from .wrap_label import WrapLabel
 
 
 class Route(StrEnum):
@@ -213,7 +214,7 @@ class ScanMasterEditorView(QWidget):
             self,
         )
         self.authority_status.setObjectName("packlab.scan-master.authority-status")
-        self.status = QLabel("No promotion requested.", self)
+        self.status = WrapLabel("No promotion requested.", self)
         self.status.setObjectName("packlab.scan-master.status")
         # F13: one compact, explained card instead of full-width fields on an empty page.
         self.authority_status.setWordWrap(True)

@@ -38,6 +38,7 @@ from packlab_core.technical_drawing_pdf import export_technical_drawing_pdf
 from packlab_core.technical_drawing_title_block import build_technical_drawing_title_block
 
 from .i18n import tr
+from .wrap_label import WrapLabel
 
 
 class ExportSourceKind(StrEnum):
@@ -90,7 +91,7 @@ class EngineeringExportView(QWidget):
         self.source_selector.addItem(
             "Editable Design Model / CAD", ExportSourceKind.DESIGN_MODEL.value
         )
-        self.source_summary = QLabel(self)
+        self.source_summary = WrapLabel("", self)
         self.source_summary.setObjectName("packlab.export.source-summary")
         self.source_summary.setWordWrap(True)
         self.available_formats = QLabel(self)
@@ -121,7 +122,7 @@ class EngineeringExportView(QWidget):
         self.cancel_button = QPushButton("Cancel", self)
         self.cancel_button.setObjectName("packlab.export.cancel")
         self.cancel_button.hide()  # F10: nothing runs in the background to cancel
-        self.status = QLabel("No export requested.", self)
+        self.status = WrapLabel("No export requested.", self)
         self.status.setObjectName("packlab.export.status")
         self.status.setWordWrap(True)
 

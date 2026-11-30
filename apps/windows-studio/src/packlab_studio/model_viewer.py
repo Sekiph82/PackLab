@@ -35,6 +35,7 @@ from .viewport import (
     load_geometry,
 )
 from .viewport_lod import LODPolicy, display_geometry, geometry_count
+from .wrap_label import WrapLabel
 
 MODEL_FILTER = "3D models (*.ply *.obj *.xyz *.pts *.pcd)"
 # ponytail: stride decimation. Colored/large clouds splat vectorized (~50 ms per 200k
@@ -228,7 +229,7 @@ class ModelViewerView(QWidget):
         self._worker_running = False
         self.pinned = False  # the owner opened this model; Scene refreshes keep it
         self._read_done.connect(self._finish_read)
-        self.status = QLabel("No model loaded. Drag to orbit, right-drag to pan, wheel to zoom.")
+        self.status = WrapLabel("No model loaded. Drag to orbit, right-drag to pan, wheel to zoom.")
         self.status.setWordWrap(True)
         self.canvas = ViewportCanvas(self)
         buttons = QHBoxLayout()

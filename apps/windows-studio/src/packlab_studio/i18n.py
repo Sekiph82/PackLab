@@ -334,6 +334,8 @@ TURKISH: dict[str, str] = {
     "Replace closure with the dimensions above": "Kapağı yukarıdaki ölçülerle değiştir",
     "Restore backup into folder…": "Yedeği klasöre geri yükle…",
     "Revoke": "İptal et (yetkiyi kaldır)",
+    "Copy": "Kopyala",
+    "Select All": "Tümünü seç",
     "Save Design Model revision": "Tasarım Modeli revizyonunu kaydet",
     "Save revision to project": "Revizyonu projeye kaydet",
     "Show closure / head": "Kapağı / başlığı göster",
