@@ -479,3 +479,75 @@ def test_a_photo_of_another_scan_does_not_vote(tmp_path) -> None:
     )
     face = surface.normals[:, 0] > 0.5
     assert abs(surface.colors[face, 0].astype(float).mean() - 100) < 4
+
+
+def test_photos_that_agree_change_nothing_and_the_result_is_repeatable(tmp_path) -> None:
+    vertices, triangles = _box()
+    views = _facing_x(tmp_path, 5)
+    levels = {f"x{number}.png": 120 for number in range(5)}
+    read = _print_reader(levels)
+    alone = ps.photo_surface(vertices, triangles, views[:1], spacing=0.5, read=read)
+    first = ps.photo_surface(vertices, triangles, views, spacing=0.5, read=read)
+    again = ps.photo_surface(vertices, triangles, views, spacing=0.5, read=read)
+    assert np.array_equal(first.colors, again.colors) and np.array_equal(first.points, again.points)
+    face = first.normals[:, 0] > 0.5
+    lone = alone.colors[alone.normals[:, 0] > 0.5, 0].astype(float)
+    # The other photos see the same print a pixel apart: the base stays, to within a level or two.
+    assert abs(first.colors[face, 0].astype(float).mean() - lone.mean()) < 2
+
+
+def test_the_median_of_an_even_number_of_photos_is_between_the_middle_two() -> None:
+    group = np.array([0, 0, 0, 0, 2, 2, 2])
+    values = np.array([[100.0], [200.0], [100.0], [200.0], [5.0], [9.0], [7.0]], np.float32)
+    median, count = ps._group_median(group, values, 3)
+    assert count.tolist() == [4, 0, 3]
+    assert median[:, 0].tolist() == [150.0, 0.0, 7.0]
+
+
+def _fixed_votes(row, colour, number):
+    def votes(points, normals, ranks, views, read, cancelled):
+        return row, colour.astype(np.float32), number
+
+    return votes
+
+
+def test_photos_that_show_one_side_of_an_edge_do_not_recolour_the_other(monkeypatch) -> None:
+    """A cell half bright, half dark, coloured correctly; three photos show only the bright
+    half, two show all of it, and every photo agrees with the chosen one where it looks."""
+    monkeypatch.setattr(ps, "BASE_EVERY", 1)
+    x = np.linspace(0.05, 3.95, 40)
+    points = np.stack([x, np.full(40, 0.5), np.zeros(40)], axis=1)
+    normals = np.tile([0.0, 0.0, 1.0], (40, 1))
+    colors = np.where(x[:, None] < 2, 200, 50).repeat(3, axis=1).astype(np.uint8)
+    rows, numbers = [], []
+    for photo in range(5):
+        seen = np.nonzero(x < 2)[0] if photo < 3 else np.arange(40)
+        rows.append(seen)
+        numbers.append(np.full(len(seen), photo))
+    row, number = np.concatenate(rows), np.concatenate(numbers)
+    monkeypatch.setattr(ps, "_votes", _fixed_votes(row, colors[row], number))
+    views = [object()] * 5
+    out = ps._agreed_base(points, normals, colors, np.zeros(40, int), views, None, lambda: False)
+    assert np.array_equal(out, colors)
+
+
+def test_the_change_fades_where_the_photos_thin_out(monkeypatch) -> None:
+    """Three photos (enough) on one stretch, two beyond it: no step at the border."""
+    monkeypatch.setattr(ps, "BASE_EVERY", 1)
+    x = np.linspace(0.05, 39.95, 400)
+    points = np.stack([x, np.full(400, 0.5), np.zeros(400)], axis=1)
+    normals = np.tile([0.0, 0.0, 1.0], (400, 1))
+    colors = np.full((400, 3), 200, np.uint8)
+    rows, numbers = [], []
+    for photo in range(3):
+        seen = np.arange(400) if photo < 2 else np.nonzero(x > 20)[0]
+        rows.append(seen)
+        numbers.append(np.full(len(seen), photo))
+    row, number = np.concatenate(rows), np.concatenate(numbers)
+    votes = np.full((len(row), 3), 100, np.float32)
+    monkeypatch.setattr(ps, "_votes", _fixed_votes(row, votes, number))
+    out = ps._agreed_base(
+        points, normals, colors, np.zeros(400, int), [object()] * 3, None, lambda: False
+    )[:, 0].astype(int)
+    assert out[x < 15].min() == 200 and out[x > 25].max() == 100
+    assert np.abs(np.diff(out)).max() <= 30  # a ramp over the cell, not a 100-level step

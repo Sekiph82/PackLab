@@ -21,7 +21,8 @@ squarely:
 * one photo shows glare, and its exposure differs from its neighbour's, so the *base*
   colour of every ``BASE_CELL_MM`` cell is moved to what all the photos of that scan
   agree on there (the median, over the photos that look at it squarely, of each photo's
-  mean in the cell), while the fine detail - print - stays that of the one sharp photo
+  mean difference from the chosen photo in the cell), while the fine detail - print - stays
+  that of the one sharp photo
   (owner bottle, 2026-11-30, unverified: on a glossy cap top the photos that saw one spot
   differed by more than 80 of 255 on 90 % of spots; the cap's light ring and the cap wall
   came out blotched, patch by patch, before this).
@@ -29,7 +30,8 @@ squarely:
 Visual only. Limits, stated plainly:
 
 * The detail is one photo as taken: a patch seam can cut through a glyph, and glare
-  smaller than a cell stays (only a cell's mean is corrected).
+  smaller than a cell stays (only a cell's mean is corrected). The correction is added per
+  channel and clipped: print contrast shrinks where it reaches black or white.
 * The agreed colour needs ``BASE_MIN_VIEWS`` photos of a cell; with fewer nothing changes.
 * Sheen that most photos share is the agreed colour: it is not removed.
 * A triangle no camera faced gets no samples (a hole); nothing is invented.
@@ -363,14 +365,17 @@ def _votes(
 def _group_median(
     group: np.ndarray, values: np.ndarray, groups: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per group the median of ``values`` (one per channel) and the group's size."""
+    """Per group the median of ``values`` (one per channel; the mean of the two middle
+    values for an even count) and the group's size."""
 
     count = np.bincount(group, minlength=groups)
     median = np.zeros((groups, values.shape[1]), dtype=np.float32)
-    middle = (np.cumsum(count) - count + count // 2)[count > 0]
+    filled = count > 0
+    start = (np.cumsum(count) - count)[filled]
+    lower, upper = start + (count[filled] - 1) // 2, start + count[filled] // 2
     for channel in range(values.shape[1]):
-        order = np.lexsort((values[:, channel], group))
-        median[count > 0, channel] = values[order, channel][middle]
+        ordered = values[np.lexsort((values[:, channel], group)), channel]
+        median[filled, channel] = (ordered[lower] + ordered[upper]) / 2
     return median, count
 
 
@@ -386,9 +391,10 @@ def _agreed_base(
     """``colors`` (one photo per sample) with each cell's base colour moved to what the
     photos agree on; the detail inside a cell is untouched. None when cancelled.
 
-    A cell's agreed base is the median, over the photos that show it, of each photo's own
-    mean colour there: one photo's glare is outvoted, and print inside the cell does not
-    bias it (a per-sample median would thin or fatten fine strokes)."""
+    Every photo is compared with the chosen one on the very samples it shows: its mean
+    difference in a cell. The cell moves by the median of those differences over the
+    photos: one photo's glare is outvoted, print inside the cell cancels out, and a photo
+    that shows only part of a cell (one side of an edge) is not taken for the whole cell."""
 
     some = np.arange(0, len(points), BASE_EVERY)
     found = _votes(points[some], normals[some], ranks[some], views, read, cancelled)
@@ -397,43 +403,35 @@ def _agreed_base(
     row, colour, number = found
     if not len(row):
         return colors
+    gap = colour - colors[some][row].astype(np.float32)
     major = np.argmax(np.abs(normals), axis=1)
     side = major * 2 + (normals[np.arange(len(normals)), major] > 0)
     low = points.min(axis=0)
     shift = np.zeros((len(points), 3))
-    weight = np.zeros(len(points))
     for grid in range(BASE_GRIDS):  # overlapping grids: the shift has no hard cell edges
+        if cancelled():
+            return None
         offset = BASE_CELL_MM * grid / BASE_GRIDS
         cell = np.floor((points - low + offset) / BASE_CELL_MM).astype(np.int64)
         span = cell.max(axis=0) + 1
         key = ((cell[:, 0] * span[1] + cell[:, 1]) * span[2] + cell[:, 2]) * 6 + side
         cells, index = np.unique(key, return_inverse=True)
         index = index.reshape(-1)
-        # each photo's mean colour in each cell it shows ...
+        # each photo's mean difference from the chosen photo in each cell it shows ...
         pairs, pair = np.unique(index[some][row] * len(views) + number, return_inverse=True)
         pair = pair.reshape(-1)
         size = np.bincount(pair, minlength=len(pairs))
         mean = (
-            np.stack(
-                [np.bincount(pair, colour[:, c], minlength=len(pairs)) for c in range(3)], axis=1
-            )
+            np.stack([np.bincount(pair, gap[:, c], minlength=len(pairs)) for c in range(3)], axis=1)
             / np.maximum(size, 1)[:, None]
         )
         # ... and the median of those over the photos
         agreed, photos = _group_median(pairs // len(views), mean, len(cells))
-        own = index[some]
-        samples = np.bincount(own, minlength=len(cells))
-        single = (
-            np.stack(
-                [np.bincount(own, colors[some][:, c], minlength=len(cells)) for c in range(3)],
-                axis=1,
-            )
-            / np.maximum(samples, 1)[:, None]
-        )
-        enough = (photos >= BASE_MIN_VIEWS) & (samples > 0)
-        shift += np.where(enough[index, None], (agreed - single)[index], 0.0)
-        weight += enough[index]
-    shift /= np.maximum(weight, 1.0)[:, None]
+        enough = photos >= BASE_MIN_VIEWS
+        shift += np.where(enough[index, None], agreed[index], 0.0)
+    # A grid whose cell has too few photos counts as "no change": where the photos thin
+    # out, the shift fades over a cell instead of stopping at an edge.
+    shift /= BASE_GRIDS
     return np.clip(np.rint(colors + shift), 0, 255).astype(np.uint8)
 
 
