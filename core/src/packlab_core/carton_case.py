@@ -50,13 +50,14 @@ class CartonCaseSpec:
         counts = (self.count_length, self.count_width, self.count_layers)
         if not all(math.isfinite(v) and v > 0.0 for v in sizes):
             raise CartonCaseError("product_size_must_be_positive")
-        if not all(isinstance(c, int) and c >= 1 for c in counts):
+        if not all(type(c) is int and c >= 1 for c in counts):
             raise CartonCaseError("counts_must_be_positive_integers")
         if not (math.isfinite(self.clearance_mm) and self.clearance_mm >= 0.0):
             raise CartonCaseError("clearance_must_be_non_negative")
         if not (math.isfinite(self.board_caliper_mm) and 0.5 <= self.board_caliper_mm <= 20.0):
             raise CartonCaseError("board_caliper_out_of_range")
-        if not (math.isfinite(self.glue_tab_mm) and self.glue_tab_mm >= 3 * self.board_caliper_mm):
+        tab_ok = 3 * self.board_caliper_mm <= self.glue_tab_mm <= 100.0
+        if not (math.isfinite(self.glue_tab_mm) and tab_ok):
             raise CartonCaseError("glue_tab_too_narrow")
         for optional in (self.board_grammage_gsm, self.edge_crush_kn_per_m):
             if optional is not None and not (math.isfinite(optional) and optional > 0.0):
@@ -124,7 +125,12 @@ def design_carton_case(spec: CartonCaseSpec) -> CartonCaseDesign:
         spec.count_width * spec.product_width_mm + spec.clearance_mm,
         spec.count_layers * spec.product_height_mm + spec.clearance_mm,
     )
-    length, width, depth = inside
+    # FEFCO convention: L is the longer side, so the outer flaps on the L panels meet at the
+    # middle and the inner flaps on the W panels never collide. Product orientation in the
+    # layout does not change the blank, so a wider-than-long layout is swapped.
+    length, width = max(inside[0], inside[1]), min(inside[0], inside[1])
+    depth = inside[2]
+    inside = (length, width, depth)
     # ponytail: one caliper per panel and two per depth is a common nominal allowance;
     # real allowances are flute- and plant-specific, so the supplier confirms the die.
     panel_l, panel_w = length + t, width + t
@@ -132,6 +138,8 @@ def design_carton_case(spec: CartonCaseSpec) -> CartonCaseDesign:
     flap = (width + t) / 2.0
     slot = t
     tab = spec.glue_tab_mm
+    if tab > panel_w:
+        raise CartonCaseError("glue_tab_wider_than_panel")
     taper = min(tab, body_h / 4.0)
     xs = (tab, tab + panel_l, tab + panel_l + panel_w, tab + 2 * panel_l + panel_w)
     x_end = tab + 2 * panel_l + 2 * panel_w
@@ -212,8 +220,9 @@ def carton_dieline_svg(design: CartonCaseDesign) -> bytes:
 
 
 def carton_dieline_dxf(design: CartonCaseDesign) -> bytes:
-    """Minimal ASCII DXF (R12 LINE entities) on layers CUT and CREASE, units mm."""
-    rows = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC"]
+    """Minimal ASCII DXF: LINE entities on layers CUT and CREASE, units mm ($INSUNITS 4)."""
+    rows = ["999", f"{design.revision_id} | {DESIGN_DISCLAIMER}"]
+    rows += ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC"]
     rows += ["0", "SECTION", "2", "ENTITIES"]
     for layer, segments in (("CUT", design.cut_lines), ("CREASE", design.crease_lines)):
         for a, b in segments:
