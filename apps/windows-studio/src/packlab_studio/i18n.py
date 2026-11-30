@@ -335,6 +335,7 @@ TURKISH: dict[str, str] = {
     "Restore backup into folder…": "Yedeği klasöre geri yükle…",
     "Revoke": "İptal et (yetkiyi kaldır)",
     "Copy": "Kopyala",
+    "Recover draft: waiting for the step in progress; the draft is restored as soon as it is done.": "Taslak kurtarma: süren adım bekleniyor; taslak o biter bitmez geri yüklenecek.",
     "Still working on the last press.": "Önceki işlem hâlâ sürüyor.",
     "{doing}… the window stays usable; this takes a few seconds.": "{doing}… pencere kullanılabilir; birkaç saniye sürer.",
     "Looking for a label region": "Etiket bölgesi aranıyor",

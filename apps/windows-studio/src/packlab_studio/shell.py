@@ -1019,7 +1019,53 @@ class StudioMainWindow(QMainWindow):
             and isinstance(measure, MeasureDesignView)
         ):
             self.navigation.navigate(Route.MEASURE_DESIGN)
-            measure.restore_draft(draft)
+            if measure.busy:
+                keep = True
+                measure.status.setText(
+                    tr(
+                        "Recover draft: waiting for the step in progress; the draft is "
+                        "restored as soon as it is done."
+                    )
+                )
+                project = self.project_manager.layout
+
+                def when_free() -> None:
+                    if self.project_manager.layout is not project:
+                        return  # another project was opened meanwhile
+                    if measure.busy:
+                        QTimer.singleShot(200, when_free)
+                        return
+                    recovery = self.project_manager.recovery
+                    offered = recovery is not None and any(
+                        entry.item_id == AUTOSAVE_DRAFT_JOB
+                        and entry.status is RecoveryStatus.RESUMABLE
+                        for entry in recovery.inspect()
+                    )
+                    # Discarded, or superseded by a save, or the owner designed meanwhile:
+                    # the old draft must not be laid over newer work.
+                    if offered and measure.design is None:
+                        measure.restore_draft(draft)
+
+                QTimer.singleShot(200, when_free)
+            else:
+                keep = measure.restore_draft(draft)  # True: restored, or the re-fit started
+            recovery = self.project_manager.recovery
+            if keep and recovery is not None:
+                # Accepting only kept the file. Keep it checkpointed until the restored design
+                # is saved (saving discards it; editing re-autosaves it), so a re-fit that
+                # fails, or a crash during it, does not lose the draft. A clean close clears
+                # checkpoints, as for any unsaved autosaved edit.
+                try:
+                    recovery.checkpoint(
+                        AUTOSAVE_DRAFT_JOB,
+                        area="temp",
+                        relative_path=AUTOSAVE_DRAFT_PATH,
+                        resumable=True,
+                    )
+                except (OSError, ValueError) as error:
+                    self.save_indicator.setText(f"Recovery checkpoint failed: {error}")
+                # (recovery_items above were read before this checkpoint; nothing in this
+                # session reads them again before the project is reopened)
         return item
 
     def discard_recovery(self, item_id: str):
