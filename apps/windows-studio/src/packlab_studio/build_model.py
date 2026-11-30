@@ -1249,7 +1249,7 @@ class BuildModelView(QWidget):
         history_layout = QVBoxLayout(history_box)
         history_layout.addWidget(self.history, 1)
         # PL-0482: which part scans (closure/body/assembled, upright/upside down) exist.
-        self.parts_label = QLabel("", self)
+        self.parts_label = WrapLabel("", self)
         self.parts_label.setObjectName("packlab.reconstruction.parts")
         self.parts_label.setTextFormat(Qt.TextFormat.PlainText)
         history_layout.addWidget(self.parts_label)

@@ -358,7 +358,7 @@ class SettingsView(QWidget):
         for code, name in LANGUAGES.items():
             self.language.addItem(name, code)
         self.language.setCurrentIndex(self.language.findData(language()))
-        self.language_note = QLabel("", self)
+        self.language_note = WrapLabel("", self)
         self.language_note.setObjectName("packlab.settings.language-note")
         language_form = QFormLayout()
         language_form.addRow(tr("Language"), self.language)

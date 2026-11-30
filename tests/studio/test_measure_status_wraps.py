@@ -67,22 +67,35 @@ def test_copied_text_is_the_real_path_and_rich_text_is_left_alone() -> None:
 
 
 def test_every_page_line_that_can_show_a_path_wraps(window) -> None:  # noqa: F811
-    """The same defect sat in the other pages' message lines."""
-    names = [
+    """The same defect sat in the other pages' message lines: none may set the width of
+    the window, whatever it is told to show."""
+    window.resize(1400, 800)
+    window.show()
+    QApplication.processEvents()
+    width = window.minimumSizeHint().width()
+    labels = window.findChildren(WrapLabel)
+    names = {label.objectName() for label in labels}
+    assert len(labels) >= 25
+    assert {
         "packlab.measure.status",
-        "packlab.measure.results",
-        "packlab.measure.project-design",
         "packlab.export.status",
-        "packlab.export.source-summary",
         "packlab.labels.status",
-        "packlab.labels.model-summary",
-        "packlab.families.details",
+        "packlab.library.actions-status",
         "packlab.families.status",
         "packlab.scan-master.status",
         "packlab.scene.details",
-    ]
-    for name in names:
-        label = window.findChild(QLabel, name)
-        assert isinstance(label, WrapLabel), name
+    } <= names
+    for label in labels:
         label.setText(SAID)
-        assert label.text() == SAID and label.minimumWidth() == 1, name
+        assert label.text() == SAID and label.minimumWidth() == 1, label.objectName()
+    QApplication.processEvents()
+    assert window.minimumSizeHint().width() <= width
+
+
+def test_a_tag_like_word_does_not_switch_the_wrap_points_off() -> None:
+    _app = QApplication.instance() or QApplication([])
+    label = WrapLabel("<part>-photo saved a/b")
+    assert "\u200b" in QLabel.text(label)  # Qt shows this as plain text, so it may wrap
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText("<b>phone</b> a/b")
+    assert "\u200b" in QLabel.text(label) and label.text() == "<b>phone</b> a/b"

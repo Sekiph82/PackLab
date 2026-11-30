@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import re
 
+from PySide6 import QtGui
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import QLabel, QMenu, QWidget
 
 from .i18n import tr
 
-_BREAK = "​"  # zero-width space: invisible, and a place where a line may wrap
+_BREAK = "\u200b"  # zero-width space: invisible, and a place where a line may wrap
 _AFTER = re.compile(r"([\\/_:])")
-_TAG = re.compile(r"<[A-Za-z/!][^<>]*>")  # what a QLabel may take for rich text
 
 
 class WrapLabel(QLabel):
@@ -31,7 +31,10 @@ class WrapLabel(QLabel):
     def setText(self, text: str) -> None:
         self._said = text
         # Rich text is left alone: a break point inside a tag would show the tag.
-        super().setText(text if _TAG.search(text) else _AFTER.sub(rf"\1{_BREAK}", text))
+        rich = self.textFormat() == Qt.TextFormat.RichText or (
+            self.textFormat() == Qt.TextFormat.AutoText and QtGui.Qt.mightBeRichText(text)
+        )
+        super().setText(text if rich else _AFTER.sub(rf"\1{_BREAK}", text))
 
     def text(self) -> str:
         return self._said

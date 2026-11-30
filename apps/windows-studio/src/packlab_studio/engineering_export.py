@@ -113,7 +113,7 @@ class EngineeringExportView(QWidget):
         self.plain_disclaimer.setObjectName("packlab.export.plain-disclaimer")
         self.plain_disclaimer.setWordWrap(True)
         # F10: what to do when there is nothing to export (instead of an empty dropdown).
-        self.empty_state = QLabel("", self)
+        self.empty_state = WrapLabel("", self)
         self.empty_state.setObjectName("packlab.export.empty-state")
         self.empty_state.setWordWrap(True)
         self.format_selector.setPlaceholderText("No format: nothing to export yet")

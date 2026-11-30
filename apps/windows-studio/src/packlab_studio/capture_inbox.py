@@ -209,7 +209,7 @@ class CaptureInboxView(QWidget):
         self.qr_label.setFixedSize(QR_SIZE_PX + 8, QR_SIZE_PX + 8)
         self.qr_label.hide()
         # Explicit receiving state instead of only a greyed-out button (PL-0464).
-        self.receiving_label = QLabel("", self)
+        self.receiving_label = WrapLabel("", self)
         self.receiving_label.setObjectName("packlab.capture-inbox.receiving")
         self.receiving_label.setWordWrap(True)
         self.receiving_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -243,7 +243,7 @@ class CaptureInboxView(QWidget):
         self.revoke_button = QPushButton(tr("Revoke"), self)
         self.revoke_button.clicked.connect(self.revoke_selected_device)
         # PL-0429: a connected paired phone can be asked to capture / finish its scan.
-        self.remote_label = QLabel("", self)
+        self.remote_label = WrapLabel("", self)
         self.remote_label.setObjectName("packlab.capture-inbox.remote")
         self.remote_label.setWordWrap(True)
         self.remote_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -264,7 +264,7 @@ class CaptureInboxView(QWidget):
         for role, label in ROLE_LABELS.items():
             self.role_combo.addItem(tr(label), role)
         self.role_combo.setEnabled(False)
-        self.parts_label = QLabel("", self)
+        self.parts_label = WrapLabel("", self)
         self.parts_label.setObjectName("packlab.capture-inbox.parts")
         self.parts_label.setTextFormat(Qt.TextFormat.PlainText)
 
