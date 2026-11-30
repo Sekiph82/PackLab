@@ -3,7 +3,43 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Pin
+## Current pin: 1.2.0 (2026-12-01)
+
+| Field | Value |
+|---|---|
+| Version | `1.2.0` |
+| content_sha256 | `e031a588e6ec0ffa5c11a3a072502b736c49c2ea55693c1ce6219b9fe478efc3` |
+| Source | `Sekiph82/fmcg-erp-system` main 7977e97 (`RELEASE.json previous`: 1.1.0 `ad60eaa5…`, 1.0.0 `9ad4385e…`) |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.2.0/` (unmodified; the 1.0.0 copy was removed, it stays in Git history) |
+
+ERP's decisions on the nine items below are implemented in `packlab_core.erp_contract`:
+`spec_digest` now covers the whole release except `release_id`, `released_at`, `approval` and
+`content_sha256`, with artifacts replaced by their sorted `content_sha256` (both ERP golden
+fixtures reproduced, including `packaging_spec_release__designed_jerrycan`); provenance
+`designed` is releasable only with both design tolerances, `scale_state = not_applicable` and a
+dieline or drawing artifact; `materials`, `product_contact` and `sustainability` are part of the
+release and its digest; `packaging_bom_proposal` builds `bom_propose_draft_payload`
+(`bom_kind = packaging`); `spec_import_command` wraps an approved release as
+`packaging_spec.import_release`; `artifact_upload_request` announces a file; units `g/m2`,
+`kN/m`, `N` accepted; family `jerrycan` mapped.
+
+Open question for ERP after 1.2.0 (raised by the independent review V03):
+- **Digest of a release without artifacts.** The 1.2.0 rule says artifacts are replaced by the
+  sorted list of their digests but not what happens when there are none. ERP's self-test
+  (`backend/tests/test_m57_contract_v1.py`) always inserts an empty list; PackLab follows that.
+  Ask: state it in the schema/doc and add a golden fixture without artifacts.
+- ERP's production gate also requires first-article `metric_verified` QC evidence before a
+  `designed` spec is used in production (ERP S03.T006); PackLab sends no such release yet.
+
+Remaining after 1.2.0 (PackLab side, no new contract conflict):
+- The Packaging Library has no JERRYCAN family yet (jerrycans are stored as OTHER), so PackLab
+  sends `other` for them until the library gains the family.
+- `materials[].material`, `packaging_item`, `supplier` and BOM lines need ERP references from the
+  crosswalk/feed (PL-0508), and approvals need ERP identity (gate E3): no release is sent before.
+- Load-planning messages: none in 1.2.0 (ERP S03.T008).
+
+## Earlier pin: 1.0.0 (history; superseded by the 1.2.0 section above)
+
 
 | Field | Value |
 |---|---|
@@ -15,7 +51,7 @@ Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED
 | Hash check | recomputed by PackLab's own code, not by running ERP's script: `packlab_core.erp_contract.release_hash`, test `tests/core/test_erp_contract.py::test_vendored_contract_matches_the_pinned_release` |
 
 Nothing is downloaded at run time. A new ERP release is taken by replacing the vendored tree
-and the three pin constants in `packlab_core/erp_contract.py` in one reviewed change.
+and the pin constants (`CONTRACT_VERSION`, `CONTRACT_CONTENT_SHA256`, `CONTRACT_SOURCE`) in `packlab_core/erp_contract.py` in one reviewed change.
 
 ## What PackLab implements against v1 (`packlab_core.erp_contract`)
 
