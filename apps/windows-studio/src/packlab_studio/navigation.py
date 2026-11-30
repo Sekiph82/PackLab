@@ -54,6 +54,7 @@ from .measure_view import MeasureDesignView
 from .model_viewer import ModelViewerView
 from .package_families_view import PackageFamiliesView
 from .packaging_library_browser import PackagingLibraryBrowserView
+from .shipping_case_view import ShippingCaseView
 from .version import AboutView
 from .wrap_label import WrapLabel
 
@@ -70,6 +71,7 @@ class Route(StrEnum):
     MEASURE_DESIGN = "measure-design"
     LABELS = "labels"
     PACKAGE_FAMILIES = "package-families"
+    SHIPPING_CASE = "shipping-case"
 
 
 # Navigation label / page title, one-line plain-language description, standard Qt icon.
@@ -128,6 +130,11 @@ ROUTE_TEXT: dict[Route, tuple[str, str, QStyle.StandardPixmap]] = {
         "Package Families",
         "Create size and closure variants from parametric package family templates.",
         QStyle.StandardPixmap.SP_DirIcon,
+    ),
+    Route.SHIPPING_CASE: (
+        "Shipping Case",
+        "Design a corrugated shipping case around the product and export its dieline.",
+        QStyle.StandardPixmap.SP_DriveHDIcon,
     ),
 }
 
@@ -505,6 +512,7 @@ ROUTE_FACTORIES: dict[Route, RouteFactory] = {
     Route.PACKAGE_FAMILIES: lambda s: PackageFamiliesView(
         s.get("project_manager"), job_manager=s.get("job_manager")
     ),
+    Route.SHIPPING_CASE: lambda s: ShippingCaseView(s.get("case_destination_provider")),
 }
 
 
