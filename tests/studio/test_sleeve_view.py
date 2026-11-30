@@ -79,6 +79,7 @@ def test_range_ends_are_usable_and_an_empty_range_is_refused(
 def test_stretch_mode_and_mesh_base_and_units(app: QApplication, tmp_path: Path) -> None:
     dialog = _dialog(tmp_path)
     dialog.kind.setCurrentIndex(dialog.kind.findData("stretch"))
+    assert (dialog.film.value(), dialog.clearance.value()) == (20.0, 5.0)  # stretch defaults
     dialog.top.setValue(110.0)  # straight body: a stretch sleeve fits
     assert dialog.design is not None and dialog.design.spec.kind == "stretch"
     assert "Largest stretch needed" in dialog.summary.text()
@@ -125,3 +126,45 @@ def test_sleeve_texts_are_translated(app: QApplication, tmp_path: Path) -> None:
         "Export sleeve dieline to folder",
     }
     assert texts - set(i18n.TURKISH) == set()
+
+
+def test_labels_page_sizes_the_sleeve_from_the_exact_preview_not_the_snapped_host(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from packlab_studio import labels_view
+
+    exact = SimpleNamespace(
+        mesh=SimpleNamespace(**dict(zip(("vertices", "triangles"), _bottle_mesh(), strict=True))),
+        revision_id="cad-preview:exact",
+    )
+    snapped = SimpleNamespace(mesh=None, revision_id="cad-preview:snapped")
+    session = SimpleNamespace(
+        preview=exact,
+        label_preview=snapped,
+        model=SimpleNamespace(revision_id="design-model:abc"),
+        document_sha256="d" * 64,
+        part_name="bottle",
+    )
+    opened: list[tuple[object, ...]] = []
+
+    class Recorder:
+        def __init__(self, stations, source, part_name, choose, parent) -> None:  # noqa: ANN001
+            opened.append((stations, source))
+
+        def setAttribute(self, *_args: object) -> None:  # noqa: N802
+            pass
+
+        def open(self) -> None:
+            pass
+
+    monkeypatch.setattr(labels_view, "SleeveDialog", Recorder)
+    page = SimpleNamespace(
+        workbench=SimpleNamespace(session=session),
+        status=SimpleNamespace(setText=lambda _t: None),
+        choose_directory=lambda _t: "",
+        sleeve_dialog=None,
+    )
+    labels_view.LabelsView.open_sleeve(page)  # type: ignore[arg-type]
+    assert opened and opened[0][1].geometry_revision_id == "cad-preview:exact"

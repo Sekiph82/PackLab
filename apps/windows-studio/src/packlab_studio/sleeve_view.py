@@ -47,7 +47,12 @@ REFUSALS = {
     "sleeve_top_must_be_above_bottom": "the sleeve top must be above its bottom.",
     "sleeve_range_outside_the_stations": "the sleeve range is outside the model.",
     "sleeve_value_out_of_range": "a value is out of its allowed range.",
+    "stretch_sleeve_needs_hold_stretch": "a stretch sleeve needs at least 1 % hold stretch.",
+    "mesh_shape_invalid": "the model's mesh cannot be read.",
+    "mesh_triangle_index_invalid": "the model's mesh cannot be read.",
 }
+# Typical starting values per sleeve type; the film supplier's declared values replace them.
+KIND_DEFAULTS = {"shrink": (70.0, 3.0), "stretch": (20.0, 5.0)}
 
 
 def mesh_stations(vertices: Any, triangles: Any) -> tuple[SleeveStation, ...]:
@@ -136,9 +141,17 @@ class SleeveDialog(QDialog):
         layout.addWidget(self.summary)
         layout.addLayout(buttons)
         layout.addWidget(self.status)
-        self.kind.currentIndexChanged.connect(self.recompute)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
         for spin in (self.bottom, self.top, self.film, self.seam, self.clearance, self.reserve):
             spin.valueChanged.connect(self.recompute)
+        self.recompute()
+
+    def _kind_changed(self) -> None:
+        film, clearance = KIND_DEFAULTS[str(self.kind.currentData())]
+        for spin, value in ((self.film, film), (self.clearance, clearance)):
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
         self.recompute()
 
     def recompute(self) -> None:

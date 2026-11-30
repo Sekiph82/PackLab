@@ -758,4 +758,6 @@ TURKISH: dict[str, str] = {
     "the sleeve top must be above its bottom.": "sleeve'in üst kenarı alt kenarından yukarıda olmalı.",
     "the sleeve range is outside the model.": "sleeve aralığı modelin dışında.",
     "a value is out of its allowed range.": "bir değer izin verilen aralığın dışında.",
+    "a stretch sleeve needs at least 1 % hold stretch.": "stretch sleeve en az %1 tutma esnemesi ister.",
+    "the model's mesh cannot be read.": "modelin ağı okunamıyor.",
 }

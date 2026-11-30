@@ -45,7 +45,11 @@ NOT_MODELLED = (
     "uneven distortion on oval sections",
     "seam placement",
     "artwork pre-distortion",
+    "stretch: applicator over-stretch while fitting",
+    "stretch: elastic recovery and hold loss over time",
+    "stretch: height change of stretched film",
 )
+MIN_HOLD_STRETCH_PCT = 1.0  # a stretch sleeve with no hold stretch does not grip
 HIGH_DISTORTION_PCT = 30.0  # rule of thumb, not calibrated
 SVG_BAND_STEP_MM = 10.0
 
@@ -117,6 +121,8 @@ class SleeveSpec:
                 raise SleeveLabelError("sleeve_value_out_of_range")
         if self.top_mm <= self.bottom_mm:
             raise SleeveLabelError("sleeve_top_must_be_above_bottom")
+        if self.kind == "stretch" and self.clearance_pct < MIN_HOLD_STRETCH_PCT:
+            raise SleeveLabelError("stretch_sleeve_needs_hold_stretch")
         if self.bottom_mm < heights[0] or self.top_mm > heights[-1]:
             raise SleeveLabelError("sleeve_range_outside_the_stations")
 
@@ -157,7 +163,7 @@ class SleeveDesign:
     max_required_pct: float
     film_capacity_with_reserve_pct: float
     feasible: bool
-    obstructions_mm: tuple[float, ...]  # heights above the top the tube cannot pass (shrink)
+    obstructions_mm: tuple[float, ...]  # heights above the top the tube cannot pass
     high_distortion_bands: tuple[tuple[float, float], ...]
 
     @property
@@ -227,7 +233,13 @@ def design_sleeve(spec: SleeveSpec) -> SleeveDesign:
     else:
         circumference = min(perimeters) / (1 + spec.clearance_pct / 100.0)
         required = [100.0 * (p / circumference - 1) for p in perimeters]
-        obstructions = ()
+        # the tube is pulled on from the top: it must stretch over every wider part above
+        limit = spec.film_capacity_pct - spec.reserve_pct
+        obstructions = tuple(
+            round(s.height_mm, 3)
+            for s in spec.stations
+            if s.height_mm > spec.top_mm and 100.0 * (s.perimeter_mm / circumference - 1) > limit
+        )
     bands = tuple(
         SleeveBand(round(s.height_mm - spec.bottom_mm, 3), round(s.perimeter_mm, 3), round(r, 2))
         for s, r in zip(samples, required, strict=True)
@@ -403,6 +415,7 @@ def _digest(value: object) -> str:
 
 __all__ = [
     "HIGH_DISTORTION_PCT",
+    "MIN_HOLD_STRETCH_PCT",
     "NOT_MODELLED",
     "SLEEVE_CONTRACT",
     "SLEEVE_DISCLAIMER",

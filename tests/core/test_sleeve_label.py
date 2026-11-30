@@ -200,3 +200,30 @@ def test_invalid_specs_are_refused(overrides: dict[str, object]) -> None:
 def test_a_source_is_required() -> None:
     with pytest.raises(SleeveLabelError, match="source_required"):
         SleeveSource("", "d" * 64, "x")
+
+
+def test_stretch_tube_must_get_over_a_wider_part_above_it() -> None:
+    body = math.pi * 62.0
+    ring = body * 1.15
+    stations = (
+        SleeveStation(0.0, body),
+        SleeveStation(100.0, body),
+        SleeveStation(110.0, ring),
+        SleeveStation(120.0, ring),
+    )
+    tight = _spec(
+        stations=stations, bottom_mm=0.0, top_mm=100.0, kind="stretch", film_capacity_pct=15.0
+    )
+    design = design_sleeve(tight)
+    assert design.feasible and not design.usable  # 18.4 % needed to pass the ring
+    roomy = design_sleeve(
+        _spec(
+            stations=stations, bottom_mm=0.0, top_mm=100.0, kind="stretch", film_capacity_pct=30.0
+        )
+    )
+    assert roomy.usable
+
+
+def test_stretch_needs_some_hold() -> None:
+    with pytest.raises(SleeveLabelError, match="hold_stretch"):
+        _spec(kind="stretch", clearance_pct=0.0)
