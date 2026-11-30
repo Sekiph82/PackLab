@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -40,6 +42,17 @@ def test_owner_scripts_use_stable_runtime_and_atomic_staging() -> None:
     )
     post = (ROOT / "tools/dev/post_codex_owner_dev_refresh.ps1").read_text(encoding="utf-8")
     assert "Copy-Item -LiteralPath $_.FullName" in current_refresh
+    # the running-app refusal happens before anything is deployed or rebuilt
+    assert "close PackLab first. Nothing was changed." in post
+    guard = "if (Test-PackLabRunning) { throw"
+    launcher_swap = post.index("& (Join-Path $PSScriptRoot 'build_owner_packlab_exe.ps1')")
+    assert post.index(guard) < post.index(
+        "& (Join-Path $PSScriptRoot 'update_owner_dev_runtime.ps1')"
+    )
+    # checked again right before the launcher is replaced (the point of no return)
+    assert post.rindex(guard) < launcher_swap and post.rindex(guard) > post.index(guard)
+    title_check = "$_.ProcessName -like 'python*' -and $_.MainWindowTitle -like 'PackLab Studio*'"
+    assert title_check in post and title_check in current_refresh
     assert post.index("refresh_owner_packlab_shortcuts.ps1") < post.index(
         "update_owner_dev_current_runtime.ps1"
     )
@@ -532,6 +545,20 @@ def test_failed_locked_sync_preserves_previous_runtime(tmp_path: Path) -> None:
 def test_compatibility_current_runtime_switch_keeps_only_current_release(tmp_path: Path) -> None:
     if not shutil.which("powershell.exe"):
         return
+    probe = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-Command",
+            "@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like "
+            "'python*' -and $_.MainWindowTitle -like 'PackLab Studio*' }).Count",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.stdout.strip() not in ("", "0"):
+        pytest.skip("a PackLab Studio window is open on this machine; the switch rightly refuses")
     owner_root = tmp_path / "owner runtime with spaces"
     first_id = "a" * 40 + "-" + "b" * 32
     second_id = "c" * 40 + "-" + "d" * 32
