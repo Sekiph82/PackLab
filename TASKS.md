@@ -980,3 +980,41 @@ Audit: coordination/sessions/M18-C001/PL-0450_STUDIO_REAL_WINDOW_AUDIT_V01.md (o
 - [ ] **PL-POVU-VAULT-001:** Integrate verified PUBLIC `Sekiph82/POVU-Brand-Vault` release as read-only import into POVU packaging projects. Source: `C:\Users\sekip\Desktop\Character Reference Sheets\Character Refence Sheets`; two heroes, seven villains, one separate Bactro Gang group, newest POVU logo and original ICO package. Hash-verify, never transform canonical master files. Sole source of truth: the owner-designated folder above, imported into the public Vault. Use only freshly calculated hashes of the files actually imported; no previous brand registry or historical digest matching. Replace every existing POVU logo/ICO usage in the application with this exact release and rebuild/test; preserve unrelated application branding.
 - [ ] **PL-POVU-VAULT-002:** Use the new exact POVU logo and approved character cutouts in POVU label/packaging concepts and product mockups; preserve measurable geometry, dielines and legal claim validation. Explicitly **DO NOT** replace `apps/windows-studio/assets/branding/PackLab.ico`, PackLab app logo or its standalone product identity.
 - [ ] **PL-POVU-VAULT-003:** Implement approval/rollback evidence, missing-or-changed SHA failure, export QA and real Windows app screenshots; keep offline synthetic data separate from real owner packaging evidence. Use the designated owner-authorized public Vault assets by pinned SHA; exclude any other proprietary or confidential source files from public PackLab history.
+
+
+## M21 - POVU ecosystem: stabilisation, PackLab Server, multi-user, ERP integration, department clients (owner mandate 2026-11-30)
+
+Source: `docs/ecosystem/POVU_CLAUDE_EXECUTION_HANDOFF.md` (commit 0f984c28) and the ERP lead mandate https://github.com/Sekiph82/fmcg-erp-system/blob/main/docs/ecosystem/POVU_CLAUDE_EXECUTION_HANDOFF.md. Audit evidence: `docs/audits/` (PR #69, merge 85158ae4, nine audit files, 590 unique IDs). The mandate settles audit decisions D1-D5: ERP SKU/UUID is the key; Brand Vault owns approved brand masters and ERP the final print release; one shared pallet/container/vehicle optimizer runs beside ERP; approval uses ERP identity; PackLab owns validated packaging geometry. Gates: PL-0493..PL-0501 and PL-0502..PL-0506 are dependency-ready now; PL-0507..PL-0513 need ERP contract v1 (`fmcg-erp-system/contracts/`, not published at ERP 834765bb on 2026-11-30) and are developed only against labelled contract mocks until then; physical accuracy, iPhone, Apple signing, legal and factory gates stay open. Executor: CLAUDE (autonomous); acceptance needs independent `packlab-reviewer` evidence.
+
+### M21-S01 - Stabilisation and local specialist gaps (PL-FIX)
+- [ ] **PL-0493** Revalidate UI-thread freezes and autosave/recovery integrity after PRs #55-#70 and #71 (draft recovery off the UI thread); move Apply dimensions (~0.4 s) off the UI thread if still blocking; record timings on the owner flow in the real app.
+- [ ] **PL-0494** Make `supplier_comparison.py` and `shelf_lineup.py` reachable from the Studio window (audit F); real-app check.
+- [ ] **PL-0495** Stale documentation: dependency/license register Blender row (render code and button exist), `CLAUDE.md` backlog counts, audit section F items; licence status of every runtime dependency stays truthful.
+- [ ] **PL-0496** Parametric carton and shipping case (FEFCO 0201 regular slotted container first): internal dimensions from product footprint, count layout and board/flute allowances; panels, flaps, glue joint; cut/crease dieline as SVG with mm units, revision identity and `print_ready=false` until physical verification (audit AUD-20).
+- [ ] **PL-0497** Sleeve label model and sleeve dieline (shrink/stretch sleeve lay-flat, seam overlap, shrink allowance) on the existing label dieline contract (AUD-25).
+- [ ] **PL-0498** STEP import into a Design Model reference and one recorded round-trip interoperability check (AUD-24).
+- [ ] **PL-0499** Product-contact flag and engineering material fields on packaging components (AUD-26); no chemistry engine in PackLab, chemical compatibility comes from FormuLab (PL-0511).
+- [ ] **PL-0500** Per-pack sustainability metrics: pack-to-product weight ratio, material mass split, declared recycled content, from declared component masses (AUD-23).
+- [ ] **PL-0501** Software-ready physical calibration support complete (printable target, capture and analysis path for PL-0068/PL-0220..PL-0224); actual hardware evidence stays BLOCKED in those tasks.
+
+### M21-S02 - PackLab Server and multi-user (PL-SERVER)
+- [ ] **PL-0502** Company-hosted PackLab Server (headless, Qt-free, reuses `packlab_core`): central packaging project/library store, separately owned metadata, HTTPS JSON API, portable container deployment, configurable URLs/secrets, runs with every desktop off; never exposes the iPhone capture receiver.
+- [ ] **PL-0503** Versioned, content-addressed asset references (SHA-256) with S3-compatible private object storage adapter and resumable authorized transfer; raw captures/mesh working sets stay private.
+- [ ] **PL-0504** Per-user drafts, checkout and revision conflict management (expected_version, idempotency keys, immutable released revisions) with server-enforced permissions.
+- [ ] **PL-0505** Desktop sync agent: separate local cache and durable command queue, single-writer lock on local project storage, automatic catch-up after reconnect; user-session background process first.
+- [ ] **PL-0506** Identity and roles: OIDC PKCE/Bearer desktop sign-in, server token validation, scoped service accounts, department roles (design, production, QC, warehouse) enforced on the server; no stale offline approvals.
+
+### M21-S03 - ERP integration and departments (PL-INTEGRATION)
+- [ ] **PL-0507** Consume pinned ERP contract v1 (version + SHA): ERP UUID/code crosswalks, error envelope, change-feed cursor/snapshot, replay/gap/duplicate handling, sync health. **BLOCKED_BY ERP-CONTRACT v1.**
+- [ ] **PL-0508** Automatic ERP master-data read projections: SKU, materials, suppliers, prices, stock/lot where authorised, BOM, GS1, filling targets, line/warehouse constraints. **BLOCKED_BY PL-0507.**
+- [ ] **PL-0509** Commands to ERP: authorised changes and packaging BOM revision proposals; stock count/correction only as ERP movement commands, never balance overwrites. **BLOCKED_BY PL-0507.**
+- [ ] **PL-0510** Publish immutable packaging specifications (units, uncertainty, calibration, components/assembly, weight/capacity/tolerances, engineering revision, asset hashes); estimates never authorise manufacturing; ERP validates and approves. Local schema and refusal rules dependency-ready; ERP publication **BLOCKED_BY PL-0507**.
+- [ ] **PL-0511** FormuLab chemical compatibility and approved regulatory label text through central APIs; PackLab keeps only mechanical compatibility. **BLOCKED_BY FormuLab server/contract.**
+- [ ] **PL-0512** Brand Vault verified assets by digest with private production distribution; final print release in ERP (with PL-POVU-VAULT-001..003).
+- [ ] **PL-0513** Warehouse department workspace: role-limited view of approved specs, carton/pallet configurations, handling/stacking constraints, packaging verification and damage/fit observations, load planning through the single ERP-side optimizer; ERP stays stock/lot/location/dispatch authority (no WMS, no second optimizer).
+- [ ] **PL-0514** Design, production and QC department profiles on the same released revisions; approved data visible in ERP with Studio closed.
+
+### M21-S04 - Acceptance and closure
+- [ ] **PL-0515** Multi-client acceptance: two installed Studio clients (one warehouse role) plus ERP UI; permissions, offline, large assets, release rejects, migration and rollback; sanitized screenshots and exact SHAs.
+- [ ] **PL-0516** Enterprise installer/update/rollback, backup/restore and GitHub-blocked operation; SBOM and private registry migration plan. Public builds stay blocked by the licence gate.
+- [ ] **PL-0517** Reconcile the 590 capability rows with task IDs (done / partial / external / out of scope) and report to the ERP lead.
