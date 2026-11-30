@@ -21,12 +21,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 CONTRACT_NAME = "povu-ecosystem"
-CONTRACT_VERSION = "1.0.0"
-CONTRACT_CONTENT_SHA256 = "9ad4385e56a0bfb5c493df0d4faa6b1be1aa299f1abe89e66662ebd54942dad6"
-CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release b77a43f, read at 60fb01e5b4)"
+CONTRACT_VERSION = "1.2.0"
+CONTRACT_CONTENT_SHA256 = "e031a588e6ec0ffa5c11a3a072502b736c49c2ea55693c1ce6219b9fe478efc3"
+CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release 1.2.0 at 7977e97)"
 CONTRACT_DIRNAME = f"{CONTRACT_NAME}-{CONTRACT_VERSION}"
 
-UNITS = frozenset({"g", "kg", "t", "mg", "mL", "L", "m3", "mm", "cm", "m", "m2", "pcs", "%"})
+UNITS = frozenset(
+    {"g", "kg", "t", "mg", "mL", "L", "m3", "mm", "cm", "m", "m2", "pcs", "%", "g/m2", "kN/m", "N"}
+)
 # Packaging Library family (packlab_core.packaging_asset.PackagingFamily) -> contract family.
 # UNKNOWN is refused. Jerrycans, closures, triggers and pumps are stored as OTHER in the library
 # today (see the PL-0507 conflict review).
@@ -37,11 +39,12 @@ FAMILY_MAP = {
     "POUCH": "pouch",
     "CAN": "can",
     "CARTON": "carton",
+    "JERRYCAN": "jerrycan",  # not a library family yet; ready for when it is
     "OTHER": "other",
 }
-# ERP's approval digest covers exactly these fields (ERP backend/tests/test_m57_contract_v1.py,
-# reproduced from the golden fixture in tests/core/test_erp_contract.py).
-SPEC_DIGEST_FIELDS = ("packaging_item", "source", "family", "dimensions")
+# 1.2.0: the digest covers the whole release except these, with artifacts replaced by the
+# sorted list of their content_sha256 (reproduced from ERP's golden fixtures in the tests).
+SPEC_DIGEST_EXCLUDED = ("release_id", "released_at", "approval", "content_sha256")
 _DIMENSION_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _DECIMAL = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
 
@@ -127,7 +130,7 @@ class SpecDimension:
 
     name: str
     nominal_mm: float
-    provenance: str  # measured | supplier_fact | estimate | unknown
+    provenance: str  # measured | supplier_fact | designed | estimate | unknown
     scale_state: str  # metric_verified | metric_unverified | relative | not_applicable
     tolerance_minus_mm: float | None = None
     tolerance_plus_mm: float | None = None
@@ -160,10 +163,17 @@ class SpecDimension:
                 raise ErpContractError(f"dimension_tolerance_must_not_be_negative: {self.name}")
 
     def releasable(self) -> bool:
-        return (self.provenance == "measured" and self.scale_state == "metric_verified") or (
-            self.provenance == "supplier_fact"
-            and self.scale_state in ("metric_verified", "not_applicable")
-        )
+        if self.provenance == "measured":
+            return self.scale_state == "metric_verified"
+        if self.provenance == "supplier_fact":
+            return self.scale_state in ("metric_verified", "not_applicable")
+        if self.provenance == "designed":  # CAD/dieline nominal: needs design tolerances
+            return (
+                self.scale_state == "not_applicable"
+                and self.tolerance_minus_mm is not None
+                and self.tolerance_plus_mm is not None
+            )
+        return False
 
     def as_contract(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "nominal": quantity(self.nominal_mm, "mm")}
@@ -195,8 +205,14 @@ def spec_content(
     nominal_volume: tuple[float, str] | None = None,
     empty_weight_g: float | None = None,
     supersedes_release_id: str | None = None,
+    materials: Iterable[tuple[Mapping[str, str], str | None, float]] = (),
+    product_contact: bool | None = None,
+    sustainability: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The part of a ``packaging_spec_release`` that the approval digest covers.
+    """Everything of a ``packaging_spec_release`` except its id, time, approval and digest.
+
+    ``materials``: (ERP material ref, component name or None, mass in g). ``sustainability``:
+    ``recycled_content_percent`` (number), ``recyclability_class`` (text), ``mass_per_pack_g``.
 
     Refuses estimated, unknown or unverified geometry: the contract rejects it and an estimate
     must never authorise manufacturing.
@@ -231,14 +247,46 @@ def spec_content(
     if empty_weight_g is not None:
         content["empty_weight"] = quantity(empty_weight_g, "g")
     arts = [dict(a) for a in artifacts]
+    if any(d.provenance == "designed" for d in dims) and not any(
+        a.get("kind") in ("dieline", "drawing") for a in arts
+    ):
+        raise ErpContractError("designed_geometry_needs_a_dieline_or_drawing_artifact")
     if arts:
         content["artifacts"] = arts
+    mats = []
+    for ref, component, mass_g in materials:
+        item: dict[str, Any] = {"material": dict(ref), "mass": quantity(mass_g, "g")}
+        if component:
+            item["component"] = component
+        mats.append(item)
+    if mats:
+        content["materials"] = mats
+    if product_contact is not None:
+        if type(product_contact) is not bool:
+            raise ErpContractError("product_contact_must_be_true_or_false")
+        content["product_contact"] = product_contact
+    if sustainability is not None:
+        block: dict[str, Any] = {}
+        if sustainability.get("recycled_content_percent") is not None:
+            block["recycled_content_percent"] = decimal_text(
+                sustainability["recycled_content_percent"]
+            )
+        if sustainability.get("recyclability_class"):
+            block["recyclability_class"] = str(sustainability["recyclability_class"])
+        if sustainability.get("mass_per_pack_g") is not None:
+            block["mass_per_pack"] = quantity(sustainability["mass_per_pack_g"], "g")
+        if block:
+            content["sustainability"] = block
     return content
 
 
 def spec_digest(content: Mapping[str, Any]) -> str:
-    """ERP's approval digest of a packaging spec: canonical JSON of SPEC_DIGEST_FIELDS only."""
-    return canonical_sha256({name: content[name] for name in SPEC_DIGEST_FIELDS})
+    """ERP 1.2.0 digest of a packaging spec: canonical JSON of the release without
+    SPEC_DIGEST_EXCLUDED, artifacts replaced by the sorted list of their content_sha256."""
+    body = {k: v for k, v in content.items() if k not in SPEC_DIGEST_EXCLUDED}
+    if "artifacts" in body:
+        body["artifacts"] = sorted(a["content_sha256"] for a in body["artifacts"])
+    return canonical_sha256(body)
 
 
 def packaging_spec_release(
@@ -322,6 +370,75 @@ def command(
         "issued_at": issued_at,
         "issued_by": dict(issued_by),
     }
+
+
+def spec_import_command(
+    release: Mapping[str, Any],
+    *,
+    intent_id: str,
+    issued_by: Mapping[str, str],
+    issued_at: str,
+) -> dict[str, Any]:
+    """``packaging_spec.import_release`` command around an approved release."""
+    return command(
+        intent_id=intent_id,
+        command_type="packaging_spec.import_release",
+        company_id=str(release["company_id"]),
+        issued_by=issued_by,
+        issued_at=issued_at,
+        payload={"release": dict(release)},
+    )
+
+
+def packaging_bom_proposal(
+    *,
+    parent: Mapping[str, str],
+    basis_pcs: int,
+    lines: Iterable[tuple[str, Mapping[str, str], float, str]],
+    source_revision_id: str,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Payload of ``bom.propose_draft`` for a packaging BOM. ``lines``: (item_kind, ERP ref,
+    quantity, unit) with item_kind ``packaging_item`` or ``material``. ERP keeps it a DRAFT."""
+    if type(basis_pcs) is not int or basis_pcs < 1:
+        raise ErpContractError("bom_basis_must_be_a_positive_count")
+    out_lines = []
+    for number, (kind, ref, amount, unit) in enumerate(lines, start=1):
+        if kind not in ("packaging_item", "material"):
+            raise ErpContractError("bom_line_item_kind_invalid")
+        out_lines.append(
+            {
+                "line_no": number,
+                "item_kind": kind,
+                "item": dict(ref),
+                "quantity": quantity(amount, unit),
+            }
+        )
+    if not out_lines:
+        raise ErpContractError("bom_lines_required")
+    payload: dict[str, Any] = {
+        "bom_kind": "packaging",
+        "parent": dict(parent),
+        "basis": quantity(basis_pcs, "pcs"),
+        "lines": out_lines,
+        "source": {"system": "packlab", "revision_id": source_revision_id},
+    }
+    if notes:
+        payload["notes"] = notes
+    return payload
+
+
+def artifact_upload_request(artifact: Mapping[str, Any]) -> dict[str, Any]:
+    """Announce a content-addressed artifact; ERP answers ``artifact_upload_grant``."""
+    request = {
+        "content_sha256": artifact["content_sha256"],
+        "byte_size": artifact["byte_size"],
+        "media_type": artifact["media_type"],
+        "file_name": artifact["file_name"],
+    }
+    if artifact.get("kind"):
+        request["kind"] = artifact["kind"]
+    return request
 
 
 @dataclass(slots=True)
@@ -433,5 +550,8 @@ __all__ = [
     "release_hash",
     "spec_content",
     "spec_digest",
+    "spec_import_command",
+    "packaging_bom_proposal",
+    "artifact_upload_request",
     "verify_vendored_contract",
 ]

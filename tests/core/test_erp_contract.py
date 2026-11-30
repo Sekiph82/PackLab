@@ -36,7 +36,7 @@ def test_vendored_contract_matches_the_pinned_release() -> None:
 
 @pytest.mark.parametrize("path", sorted((V1 / "fixtures" / "valid").glob("*.json")), ids=str)
 def test_erp_golden_valid_fixtures(path: Path) -> None:
-    assert _valid(path.stem, json.loads(path.read_text(encoding="utf-8")))
+    assert _valid(path.stem.split("__")[0], json.loads(path.read_text(encoding="utf-8")))
 
 
 @pytest.mark.parametrize("path", sorted((V1 / "fixtures" / "invalid").glob("*.json")), ids=str)
@@ -209,10 +209,11 @@ def test_golden_feed_page_and_cursor_expiry_lead_to_a_snapshot() -> None:
         ec.raise_for_error({**error, "code": "cursor_expired"})
 
 
-def test_spec_digest_reproduces_the_erp_golden_fixture() -> None:
-    fixture = json.loads(
-        (V1 / "fixtures/valid/packaging_spec_release.json").read_text(encoding="utf-8")
-    )
+@pytest.mark.parametrize(
+    "name", ["packaging_spec_release.json", "packaging_spec_release__designed_jerrycan.json"]
+)
+def test_spec_digest_reproduces_the_erp_golden_fixtures(name: str) -> None:
+    fixture = json.loads((V1 / "fixtures/valid" / name).read_text(encoding="utf-8"))
     assert ec.spec_digest(fixture) == fixture["content_sha256"]
     assert fixture["approval"]["content_sha256"] == fixture["content_sha256"]
 
@@ -252,6 +253,110 @@ def test_invalid_dimensions_are_refused(kwargs: dict[str, Any]) -> None:
 
 def test_measured_but_not_applicable_scale_is_not_releasable() -> None:
     assert not ec.SpecDimension("h", 1.0, "measured", "not_applicable").releasable()
+
+
+def _designed(name: str, value: float) -> ec.SpecDimension:
+    return ec.SpecDimension(name, value, "designed", "not_applicable", 1.0, 1.0)
+
+
+def test_designed_geometry_needs_tolerances_and_a_dieline(tmp_path: Path) -> None:
+    assert not ec.SpecDimension("h", 1.0, "designed", "not_applicable").releasable()
+    assert not ec.SpecDimension("h", 1.0, "designed", "metric_unverified", 1, 1).releasable()
+    content = _content(tmp_path, dimensions=[_designed("inside_length", 248.0)])
+    message = ec.packaging_spec_release(
+        content,
+        approval={
+            "decision": "approved",
+            "approver": ENGINEER,
+            "decided_at": "2026-11-30T09:00:00Z",
+            "content_sha256": ec.spec_digest(content),
+            "reason": "synthetic design approval",
+        },
+        released_at="2026-11-30T09:00:00Z",
+    )
+    assert _valid("packaging_spec_release", message)
+    with pytest.raises(ec.ErpContractError, match="dieline_or_drawing"):
+        _content(tmp_path, dimensions=[_designed("inside_length", 248.0)], artifacts=[])
+
+
+def test_materials_contact_and_sustainability_are_in_the_release_and_its_digest(
+    tmp_path: Path,
+) -> None:
+    material = {"id": "00000000-0000-4000-8000-000000000007", "code": "MAT-KRAFT-B"}
+    plain = _content(tmp_path)
+    full = _content(
+        tmp_path,
+        materials=[(material, "case board", 184.2)],
+        product_contact=False,
+        sustainability={
+            "recycled_content_percent": 70,
+            "recyclability_class": "paper",
+            "mass_per_pack_g": 184.2,
+        },
+    )
+    assert full["materials"][0]["mass"] == {"value": "184.2", "unit": "g"}
+    assert full["sustainability"]["mass_per_pack"] == {"value": "184.2", "unit": "g"}
+    assert ec.spec_digest(full) != ec.spec_digest(plain)  # 1.2.0 binds these fields too
+    approval = {
+        "decision": "approved",
+        "approver": ENGINEER,
+        "decided_at": "2026-11-30T09:00:00Z",
+        "content_sha256": ec.spec_digest(full),
+        "reason": "x",
+    }
+    release = ec.packaging_spec_release(full, approval=approval, released_at="2026-11-30T09:00:00Z")
+    assert _valid("packaging_spec_release", release)
+    command = ec.spec_import_command(
+        release,
+        intent_id="5f0c7a52-3d1e-4b7a-9a0e-6c2f4b1d8e09",
+        issued_by=ENGINEER,
+        issued_at="2026-11-30T09:00:00Z",
+    )
+    assert _valid("command", command)
+    assert _valid("packaging_spec_import_release_payload", command["payload"])
+    with pytest.raises(ec.ErpContractError, match="product_contact"):
+        _content(tmp_path, product_contact="no")
+
+
+def test_packaging_bom_proposal_and_artifact_upload_request(tmp_path: Path) -> None:
+    payload = ec.packaging_bom_proposal(
+        parent={"id": "00000000-0000-4000-8000-000000000020", "code": "SKU-1L-OVAL"},
+        basis_pcs=1,
+        lines=[
+            (
+                "packaging_item",
+                {"id": "00000000-0000-4000-8000-000000000021", "code": "BTL-1L"},
+                1,
+                "pcs",
+            ),
+            (
+                "packaging_item",
+                {"id": "00000000-0000-4000-8000-000000000022", "code": "CAP-28"},
+                1,
+                "pcs",
+            ),
+            (
+                "material",
+                {"id": "00000000-0000-4000-8000-000000000023", "code": "LBL-PP"},
+                0.002,
+                "m2",
+            ),
+        ],
+        source_revision_id="packaging-asset:" + "a" * 64,
+    )
+    assert _valid("bom_propose_draft_payload", payload)
+    assert [line["line_no"] for line in payload["lines"]] == [1, 2, 3]
+    with pytest.raises(ec.ErpContractError, match="item_kind"):
+        ec.packaging_bom_proposal(
+            parent={"id": "x", "code": "y"},
+            basis_pcs=1,
+            lines=[("product", {"id": "x", "code": "y"}, 1, "pcs")],
+            source_revision_id="r",
+        )
+    dieline = tmp_path / "case.dxf"
+    dieline.write_bytes(b"0\r\nEOF\r\n")
+    request = ec.artifact_upload_request(ec.artifact_ref(dieline, "image/vnd.dxf", "dieline"))
+    assert _valid("artifact_upload_request", request)
 
 
 def test_volume_unit_and_approver_are_checked(tmp_path: Path) -> None:
