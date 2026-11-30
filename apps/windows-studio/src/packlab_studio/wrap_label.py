@@ -12,7 +12,9 @@ from PySide6.QtWidgets import QLabel, QMenu, QWidget
 from .i18n import tr
 
 _BREAK = "\u200b"  # zero-width space: invisible, and a place where a line may wrap
-_AFTER = re.compile(r"([\\/_:])")
+# After a separator, and every 16 characters inside a long id (a 64-digit revision hash
+# has no separator at all and was cut off at the edge instead).
+_AFTER = re.compile(r"([\\/_:]|[0-9A-Za-z]{16}(?=[0-9A-Za-z]))")
 
 
 class WrapLabel(QLabel):
