@@ -133,7 +133,12 @@ class LibraryStore:
                 self._db.execute("ROLLBACK")
                 raise
             else:
-                self._db.execute("COMMIT")
+                try:
+                    self._db.execute("COMMIT")
+                except BaseException:
+                    if self._db.in_transaction:  # never leave the connection inside a failed tx
+                        self._db.execute("ROLLBACK")
+                    raise
             finally:
                 self._depth = 0
 

@@ -60,6 +60,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         try:
             url = urlsplit(self.path)
+            if self.headers.get("Transfer-Encoding"):
+                raise _BadRequest("transfer_encoding_not_supported")
+            if method == "GET" and (self.headers.get("Content-Length") or "0").strip() != "0":
+                raise _BadRequest("get_must_not_have_a_body")
             if method == "GET" and url.path == "/health":
                 self._send(200, {"status": "ok", "service": SERVICE, "api_version": API_VERSION})
                 return
@@ -228,7 +232,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not store.object_visible(sha, include_drafts=drafts):
             raise StoreError(404, "object_not_found")
         path = store.object_path(sha)
+        self.close_connection = True
         self.send_response(200)
+        self.send_header("Connection", "close")
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(path.stat().st_size))
         self.send_header("ETag", f'"{sha}"')
@@ -238,13 +244,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, body: object) -> None:
         data = json.dumps(body).encode("utf-8")
-        if status >= 400:
-            # The request body may be unread (refused before reading); never parse it as the
-            # next request on this connection.
-            self.close_connection = True
+        # One request per connection: a body the handler did not read can never be parsed as
+        # the next request (ponytail: no keep-alive; the reverse proxy pools its own side).
+        self.close_connection = True
         self.send_response(status)
-        if self.close_connection:
-            self.send_header("Connection", "close")
+        self.send_header("Connection", "close")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")

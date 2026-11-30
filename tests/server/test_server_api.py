@@ -323,3 +323,27 @@ def test_observers_do_not_learn_about_drafts_or_who_edits(base: str) -> None:
     design.call("POST", f"/v1/items/{item_id}/checkout", {"ttl_s": 600})
     seen = wh.call("GET", f"/v1/items/{item_id}", key=None)[1]
     assert seen["version"] is None and seen["checked_out_by"] is None
+
+
+@pytest.mark.parametrize("path", ["/health", "/v1/items"])
+def test_a_get_body_is_never_parsed_as_a_second_request(base: str, path: str) -> None:
+    crlf = bytes([13, 10])
+    smuggled = crlf.join([b"GET /v1/feed HTTP/1.1", b"Host: x", b"Authorization: Bearer wh-token"])
+    smuggled += crlf + crlf
+    head = crlf.join(
+        [
+            f"GET {path} HTTP/1.1".encode(),
+            b"Host: x",
+            b"Authorization: Bearer design-token",
+            f"Content-Length: {len(smuggled)}".encode(),
+        ]
+    )
+    answer = _raw_http(base, head + crlf + crlf + smuggled)
+    assert answer.count(b"HTTP/1.1 ") == 1 and b" 400 " in answer.split(crlf)[0]
+
+
+def test_every_response_closes_the_connection(base: str) -> None:
+    crlf = bytes([13, 10])
+    one = crlf.join([b"GET /health HTTP/1.1", b"Host: x"]) + crlf + crlf
+    answer = _raw_http(base, one + one)
+    assert answer.count(b"HTTP/1.1 200") == 1 and b"Connection: close" in answer
