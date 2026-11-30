@@ -38,6 +38,7 @@ from packlab_core.technical_drawing_pdf import export_technical_drawing_pdf
 from packlab_core.technical_drawing_title_block import build_technical_drawing_title_block
 
 from .i18n import tr
+from .wrap_label import WrapLabel
 
 
 class ExportSourceKind(StrEnum):
@@ -90,7 +91,7 @@ class EngineeringExportView(QWidget):
         self.source_selector.addItem(
             "Editable Design Model / CAD", ExportSourceKind.DESIGN_MODEL.value
         )
-        self.source_summary = QLabel(self)
+        self.source_summary = WrapLabel("", self)
         self.source_summary.setObjectName("packlab.export.source-summary")
         self.source_summary.setWordWrap(True)
         self.available_formats = QLabel(self)
@@ -112,7 +113,7 @@ class EngineeringExportView(QWidget):
         self.plain_disclaimer.setObjectName("packlab.export.plain-disclaimer")
         self.plain_disclaimer.setWordWrap(True)
         # F10: what to do when there is nothing to export (instead of an empty dropdown).
-        self.empty_state = QLabel("", self)
+        self.empty_state = WrapLabel("", self)
         self.empty_state.setObjectName("packlab.export.empty-state")
         self.empty_state.setWordWrap(True)
         self.format_selector.setPlaceholderText("No format: nothing to export yet")
@@ -121,7 +122,7 @@ class EngineeringExportView(QWidget):
         self.cancel_button = QPushButton("Cancel", self)
         self.cancel_button.setObjectName("packlab.export.cancel")
         self.cancel_button.hide()  # F10: nothing runs in the background to cancel
-        self.status = QLabel("No export requested.", self)
+        self.status = WrapLabel("No export requested.", self)
         self.status.setObjectName("packlab.export.status")
         self.status.setWordWrap(True)
 

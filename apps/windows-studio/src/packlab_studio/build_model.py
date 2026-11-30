@@ -64,6 +64,7 @@ from .jobs import TERMINAL_STATES, JobManager, JobRecord, JobState
 from .project import ProjectManager
 from .reconstruction_execution import ReconstructionExecutionService
 from .reconstruction_workspace import ReconstructionWorkspace, ReconstructionWorkspaceManager
+from .wrap_label import WrapLabel
 
 BUILD_PRESET = "studio-cpu-v1"  # High quality: the original pipeline
 # Build quality presets (Settings > Build quality). Fast cuts an 81-photo CPU build from ~2 h:
@@ -1192,7 +1193,7 @@ class BuildModelView(QWidget):
         self._steps: dict[str, str] = {}  # job_id -> last progress message ("5/8 ...")
         self._history_args: tuple[list[Any], Path | None, dict[str, str] | None] | None = None
         self.title = QLabel("Build 3D model", self)
-        self.status = QLabel(
+        self.status = WrapLabel(
             "Select a scan in Capture Inbox and press Build model, or import one with "
             "automatic building switched on in Settings.",
             self,
@@ -1248,7 +1249,7 @@ class BuildModelView(QWidget):
         history_layout = QVBoxLayout(history_box)
         history_layout.addWidget(self.history, 1)
         # PL-0482: which part scans (closure/body/assembled, upright/upside down) exist.
-        self.parts_label = QLabel("", self)
+        self.parts_label = WrapLabel("", self)
         self.parts_label.setObjectName("packlab.reconstruction.parts")
         self.parts_label.setTextFormat(Qt.TextFormat.PlainText)
         history_layout.addWidget(self.parts_label)

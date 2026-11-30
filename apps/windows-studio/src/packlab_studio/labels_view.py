@@ -53,6 +53,7 @@ from .viewport import (
     ViewportRenderMode,
     ViewportService,
 )
+from .wrap_label import WrapLabel
 
 if TYPE_CHECKING:
     from .shell import StudioMainWindow
@@ -133,7 +134,7 @@ class LabelsView(QWidget):
             QFileDialog.getExistingDirectory(self, title, str(self._start_folder()))
         )
 
-        self.model_summary = QLabel(workbench.summary(), self)
+        self.model_summary = WrapLabel(workbench.summary(), self)
         self.model_summary.setObjectName("packlab.labels.model-summary")
         self.model_summary.setWordWrap(True)
         self.open_button = self._button("Open Design Model…", "open-design-model", self.open_model)
@@ -262,7 +263,7 @@ class LabelsView(QWidget):
         render_form.addRow(self.cancel_render_button)
         render_form.addRow(self.mockup_preview)
 
-        self.status = QLabel("Open a Design Model to place labels.", self)
+        self.status = WrapLabel("Open a Design Model to place labels.", self)
         self.status.setObjectName("packlab.labels.status")
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

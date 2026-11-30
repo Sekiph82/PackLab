@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QVBoxLayout,
@@ -43,6 +42,7 @@ from .packaging_library_backup import PackagingLibraryBackupService
 from .packaging_library_browser import PackagingLibraryBrowserService, PackagingLibraryBrowserView
 from .packaging_library_contact_sheet import PackagingLibraryContactSheetExporter
 from .preferences import documents_folder  # F15 start folder, never the bare home
+from .wrap_label import WrapLabel
 
 _FAMILY = {
     PackageFamily.JAR: PackagingFamily.JAR,
@@ -171,7 +171,7 @@ class LibraryActionsBar(QWidget):
         self.contact_button = self._button(
             "Export contact sheet…", "contact-sheet", self.export_contact_sheet
         )
-        self.status = QLabel(
+        self.status = WrapLabel(
             "Create SKU uses the selected asset; artwork comes from the Labels tab.", self
         )
         self.status.setObjectName("packlab.library.actions-status")

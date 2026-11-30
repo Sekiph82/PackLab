@@ -22,6 +22,7 @@ from .viewport import (
     ViewportCamera,
     ViewportState,
 )
+from .wrap_label import WrapLabel
 
 _BACKGROUND = QColor("#101820")
 
@@ -140,7 +141,7 @@ class ScanDesignReviewWidget(QWidget):
         for label in (self.scan_label, self.design_label, self.overlay_label):
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setMinimumSize(220, 180)
-        self.status_label = QLabel()
+        self.status_label = WrapLabel()
         self.mode_picker = QComboBox()
         self.mode_picker.addItem("Side by side", DesignReviewMode.SIDE_BY_SIDE.value)
         self.mode_picker.addItem("Ghosted overlay", DesignReviewMode.GHOSTED.value)

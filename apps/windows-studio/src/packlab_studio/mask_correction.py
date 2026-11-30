@@ -20,6 +20,8 @@ from packlab_core.manual_mask_correction import (
 )
 from packlab_core.segmentation import MaskArtifact, MaskRaster
 
+from .wrap_label import WrapLabel
+
 
 class MaskCanvas(QWidget):
     """Display the parent mask and report clicked mask-grid coordinates."""
@@ -92,7 +94,7 @@ class MaskCorrectionView(QWidget):
         self.mode = QComboBox(self)
         self.mode.addItem("Paint foreground", ManualMaskEditAction.PAINT.value)
         self.mode.addItem("Erase to background", ManualMaskEditAction.ERASE.value)
-        self.status = QLabel("Open a mask correction session to begin.", self)
+        self.status = WrapLabel("Open a mask correction session to begin.", self)
         self.submit_button = QPushButton("Submit correction", self)
         self.cancel_button = QPushButton("Cancel", self)
         self.undo_button = QPushButton("Undo", self)

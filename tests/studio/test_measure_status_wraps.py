@@ -6,11 +6,12 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 from tests.studio.test_measure_design import window  # noqa: E402,F401
 
-from packlab_studio.measure_view import _StatusLabel  # noqa: E402
 from packlab_studio.navigation import Route  # noqa: E402
+from packlab_studio.wrap_label import WrapLabel  # noqa: E402
 
 PATH = (
     "C:\\Users\\owner\\Desktop\\PackLab\\projects\\default\\derived\\design_model\\"
@@ -24,7 +25,7 @@ def test_a_saved_file_path_does_not_set_the_width_of_the_status_line() -> None:
     _app = QApplication.instance() or QApplication([])
     plain = QLabel(SAID)
     plain.setWordWrap(True)
-    label = _StatusLabel()
+    label = WrapLabel()
     label.setText(SAID)
     assert label.text() == SAID  # readers of the status see what was said
     assert label.minimumWidth() == 1
@@ -49,3 +50,52 @@ def test_long_texts_neither_widen_the_page_nor_squeeze_the_model(window) -> None
     assert view.minimumSizeHint().width() == width
     assert view.viewer.height() >= 260
     assert view.width() <= window.width()
+
+
+def test_copied_text_is_the_real_path_and_rich_text_is_left_alone() -> None:
+    app = QApplication.instance() or QApplication([])
+    label = WrapLabel(SAID)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setSelection(0, len(QLabel.text(label)))
+    label.copy_selection()
+    assert app.clipboard().text() == SAID  # no hidden characters in a pasted path
+    rich = "<b>saved</b> to a/b_c:d"
+    label.setText(rich)
+    assert QLabel.text(label) == rich and label.text() == rich
+    label.clear()
+    assert label.text() == "" and QLabel.text(label) == ""
+
+
+def test_every_page_line_that_can_show_a_path_wraps(window) -> None:  # noqa: F811
+    """The same defect sat in the other pages' message lines: none may set the width of
+    the window, whatever it is told to show."""
+    window.resize(1400, 800)
+    window.show()
+    QApplication.processEvents()
+    width = window.minimumSizeHint().width()
+    labels = window.findChildren(WrapLabel)
+    names = {label.objectName() for label in labels}
+    assert len(labels) >= 25
+    assert {
+        "packlab.measure.status",
+        "packlab.export.status",
+        "packlab.labels.status",
+        "packlab.library.actions-status",
+        "packlab.families.status",
+        "packlab.scan-master.status",
+        "packlab.scene.details",
+    } <= names
+    for label in labels:
+        label.setText(SAID)
+        assert label.text() == SAID and label.minimumWidth() == 1, label.objectName()
+    QApplication.processEvents()
+    assert window.minimumSizeHint().width() <= width
+
+
+def test_a_tag_like_word_does_not_switch_the_wrap_points_off() -> None:
+    _app = QApplication.instance() or QApplication([])
+    label = WrapLabel("<part>-photo saved a/b")
+    assert "\u200b" in QLabel.text(label)  # Qt shows this as plain text, so it may wrap
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText("<b>phone</b> a/b")
+    assert "\u200b" in QLabel.text(label) and label.text() == "<b>phone</b> a/b"

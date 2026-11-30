@@ -44,6 +44,7 @@ from .jobs import JobManager, JobState
 from .measure_view import _display
 from .model_viewer import ModelViewerView
 from .viewport import MeshGeometry, SceneObjectKind, ViewportRenderMode, ViewportService
+from .wrap_label import WrapLabel
 
 CAPTURED = "captured"
 STANDALONE = "standalone"
@@ -133,11 +134,11 @@ class PackageFamiliesView(QWidget):
         self.part.setObjectName("packlab.families.export-part")
         self.part.currentIndexChanged.connect(lambda _index: self.design_changed.emit())
         self.export_button = button("Export selected part…", "export", self.request_export)
-        self.details = QLabel("Choose a package family.")
+        self.details = WrapLabel("Choose a package family.")
         self.details.setObjectName("packlab.families.details")
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.status = QLabel("")
+        self.status = WrapLabel("")
         self.status.setObjectName("packlab.families.status")
         self.status.setWordWrap(True)
         self.busy = QProgressBar()

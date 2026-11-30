@@ -16,6 +16,8 @@ from packlab_core.packaging_asset import (
 )
 from packlab_core.packaging_sku_library import PackagingSkuRevision
 
+from .wrap_label import WrapLabel
+
 _MIN_ITEMS = 2
 _MAX_ITEMS = 12
 _MAX_DIMENSION_MM = 10_000.0
@@ -206,7 +208,7 @@ class ShelfLineupWidget(QWidget):
         self.authority_label = QLabel(
             "SCHEMATIC PREVIEW · NOT PRODUCT GEOMETRY · NOT SHELF-FIT CERTIFICATION"
         )
-        self.rows_label = QLabel(self._entry_text())
+        self.rows_label = WrapLabel(self._entry_text())
         self.rows_label.setTextFormat(Qt.TextFormat.PlainText)
         self.rows_label.setWordWrap(True)
         self.plot = _ShelfPlot(plan, self)

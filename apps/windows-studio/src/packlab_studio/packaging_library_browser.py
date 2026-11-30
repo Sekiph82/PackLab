@@ -45,6 +45,7 @@ from packlab_core.packaging_sku_library import (
 
 from .packaging_library_audit import PackagingAssetRelationship
 from .viewport import QtRasterViewportAdapter, SceneObjectKind, ViewportService
+from .wrap_label import WrapLabel
 
 _ID = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -788,7 +789,7 @@ class CreatePackagingSkuDialog(QDialog):
         self.artwork_view = QListWidget(self)
         self.artwork_view.setObjectName("packlab.library.create-sku.artwork")
         self.artwork_view.setMaximumHeight(120)
-        self.error_label = QLabel("", self)
+        self.error_label = WrapLabel("", self)
         self.error_label.setObjectName("packlab.library.create-sku.error")
         form.addRow("SKU ID", self.sku_id_field)
         form.addRow("Name", self.display_name_field)
@@ -898,7 +899,7 @@ class PackagingLibraryBrowserView(QWidget):
         self.refresh_button.setObjectName("packlab.library.refresh")
         self.create_sku_button = QPushButton("Create SKU from selected geometry", self)
         self.create_sku_button.setObjectName("packlab.library.create-sku")
-        self.selection_summary = QLabel("No asset selected.", self)
+        self.selection_summary = WrapLabel("No asset selected.", self)
         self.selection_summary.setObjectName("packlab.library.selection")
         self.item_view = QListWidget(self)
         self.item_view.setObjectName("packlab.library.assets")
@@ -911,7 +912,7 @@ class PackagingLibraryBrowserView(QWidget):
         self.item_view.setWordWrap(True)
         self.state_view = QStackedWidget(self)
         self.state_view.setObjectName("packlab.library.state")
-        self.state_message = QLabel("Loading Packaging Library…", self)
+        self.state_message = WrapLabel("Loading Packaging Library…", self)
         self.state_message.setObjectName("packlab.library.state-message")
         self.state_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.state_view.addWidget(self.state_message)

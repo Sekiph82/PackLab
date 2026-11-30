@@ -54,6 +54,7 @@ from .capture_inbox import counted_role, local_time
 from .i18n import tr
 from .jobs import TERMINAL_STATES, JobManager, JobState
 from .project import PROJECT_PARTS, ProjectManager
+from .wrap_label import WrapLabel
 
 PART_LABELS = {"closure": "Closure", "body": "Body", "assembled": "Assembled"}
 STATUS_TEXT = {
@@ -645,7 +646,7 @@ class ScenePanel(QWidget):
         self.tree.setHeaderLabels([tr("Part"), tr("Status")])
         self.tree.itemSelectionChanged.connect(self._selection_changed)
         self.tree.itemChanged.connect(self._visibility_changed)
-        self.details = QLabel("")
+        self.details = WrapLabel("")
         self.details.setObjectName("packlab.scene.details")
         self.details.setWordWrap(True)
         self.combine_button = QPushButton(tr("Combine part"))
