@@ -58,7 +58,7 @@ class CartonCaseSpec:
             raise CartonCaseError("board_caliper_out_of_range")
         tab_ok = 3 * self.board_caliper_mm <= self.glue_tab_mm <= 100.0
         if not (math.isfinite(self.glue_tab_mm) and tab_ok):
-            raise CartonCaseError("glue_tab_too_narrow")
+            raise CartonCaseError("glue_tab_out_of_range")
         for optional in (self.board_grammage_gsm, self.edge_crush_kn_per_m):
             if optional is not None and not (math.isfinite(optional) and optional > 0.0):
                 raise CartonCaseError("declared_board_property_must_be_positive")
@@ -105,6 +105,7 @@ class CartonCaseDesign:
             "spec": self.spec.as_dict(),
             "units_per_case": self.units_per_case,
             "inside_mm": list(self.inside_mm),
+            "inside_axes": "length>=width (FEFCO L is the longer side), depth",
             "outside_mm": list(self.outside_mm),
             "blank_mm": list(self.blank_mm),
             "blank_area_m2": self.blank_area_m2,
