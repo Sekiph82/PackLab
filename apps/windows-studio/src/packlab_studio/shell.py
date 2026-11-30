@@ -1036,15 +1036,30 @@ class StudioMainWindow(QMainWindow):
                         QTimer.singleShot(200, when_free)
                         return
                     recovery = self.project_manager.recovery
-                    offered = recovery is not None and any(
-                        entry.item_id == AUTOSAVE_DRAFT_JOB
-                        and entry.status is RecoveryStatus.RESUMABLE
-                        for entry in recovery.inspect()
-                    )
+                    try:
+                        offered = recovery is not None and any(
+                            entry.item_id == AUTOSAVE_DRAFT_JOB
+                            and entry.status is RecoveryStatus.RESUMABLE
+                            for entry in recovery.inspect()
+                        )
+                    except (OSError, ValueError, AttributeError, TypeError) as error:
+                        # unreadable recovery record: never restore blindly, and say why
+                        measure.status.setText(
+                            tr("Recover draft: not restored - the recovery record cannot be read: ")
+                            + str(error)
+                        )
+                        return
                     # Discarded, or superseded by a save, or the owner designed meanwhile:
                     # the old draft must not be laid over newer work.
                     if offered and measure.design is None:
                         measure.restore_draft(draft)
+                    else:
+                        measure.status.setText(
+                            tr(
+                                "Recover draft: not restored - it was discarded or saved, "
+                                "or a newer design was made meanwhile."
+                            )
+                        )
 
                 QTimer.singleShot(200, when_free)
             else:

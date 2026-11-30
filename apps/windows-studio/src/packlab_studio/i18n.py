@@ -700,4 +700,10 @@ TURKISH: dict[str, str] = {
     "the glue tab must be at least three board calipers wide and at most 100 mm.": "yapıştırma kulağı en az üç mukavva kalınlığı, en fazla 100 mm genişliğinde olmalı.",
     "the glue tab is wider than the case's narrow side panel.": "yapıştırma kulağı kolinin dar yan panelinden geniş.",
     "declared board values must be positive.": "beyan edilen mukavva değerleri pozitif olmalı.",
+    "Recover draft: not restored - it was discarded or saved, or a newer design was made meanwhile.": (
+        "Taslak kurtarma: geri yüklenmedi - taslak silinmiş ya da kaydedilmiş, veya bu arada daha yeni bir tasarım yapılmış."
+    ),
+    "Recover draft: not restored - the recovery record cannot be read: ": (
+        "Taslak kurtarma: geri yüklenmedi - kurtarma kaydı okunamıyor: "
+    ),
 }
