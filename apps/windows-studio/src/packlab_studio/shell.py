@@ -1019,7 +1019,30 @@ class StudioMainWindow(QMainWindow):
             and isinstance(measure, MeasureDesignView)
         ):
             self.navigation.navigate(Route.MEASURE_DESIGN)
-            measure.restore_draft(draft)
+            if measure.busy:
+                keep = True
+                measure.status.setText(
+                    tr(
+                        "Recover draft: not now - another step is still being worked out. "
+                        "The draft stays offered: open the project again to restore it."
+                    )
+                )
+            else:
+                keep = measure.restore_draft(draft)  # True: restored, or the re-fit started
+            recovery = self.project_manager.recovery
+            if keep and recovery is not None:
+                # Accepting only kept the file. Offer it again until the restored design is
+                # saved (saving discards it; editing re-autosaves it): a re-fit that fails,
+                # or a window closed during the 8-14 s re-fit, must not lose the draft.
+                try:
+                    recovery.checkpoint(
+                        AUTOSAVE_DRAFT_JOB,
+                        area="temp",
+                        relative_path=AUTOSAVE_DRAFT_PATH,
+                        resumable=True,
+                    )
+                except (OSError, ValueError) as error:
+                    self.save_indicator.setText(f"Autosave failed: {error}")
         return item
 
     def discard_recovery(self, item_id: str):

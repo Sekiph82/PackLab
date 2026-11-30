@@ -373,6 +373,11 @@ class MeasureDesignView(QWidget):
             "depth_mm": self.depth_mm.value(),
         }
 
+    @property
+    def busy(self) -> bool:
+        """A step or a fit is being worked out; a new one is refused until it is done."""
+        return self._step is not None or self._fit_job is not None
+
     def restore_draft(self, draft: dict[str, Any]) -> bool:
         """Re-fit the draft's Scan Master and apply the draft's dimensions. The fit takes
         8-14 s on a real bottle, so it runs on a worker thread; True: restored (in place)

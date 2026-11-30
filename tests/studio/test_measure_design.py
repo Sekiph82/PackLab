@@ -861,3 +861,85 @@ def test_fit_again_and_save_after_undo_stay_truthful(window, tmp_path) -> None:
     window.redo()
     view.fit_button.click()  # fits again (the design was cleared by the undo) and saves
     assert view.design is not None, view.status.text()
+
+
+def test_a_recovered_draft_stays_offered_until_the_restored_design_is_saved(
+    window, tmp_path, monkeypatch
+) -> None:
+    """Accepting only keeps the file; the checkpoint stays until the draft is saved, so a
+    re-fit that fails (or a window closed during it) does not lose the owner's edits."""
+    import time
+
+    from packlab_studio.recovery import RecoveryStatus
+    from packlab_studio.shell import AUTOSAVE_DRAFT_JOB, StudioMainWindow
+
+    app = create_application(["packlab-history"])
+    view = _promoted_design(window, tmp_path)
+    view.height_mm.setValue(47.5)
+    assert window.autosave_draft()
+    window.hide()  # "crash"
+
+    def restart(name: str) -> StudioMainWindow:
+        studio = StudioMainWindow(
+            diagnostics_root=tmp_path / f"diagnostics-{name}",
+            packaging_library_root=tmp_path / f"library-{name}",
+        )
+        studio.open_project(tmp_path / "project")
+        app.processEvents()
+        return studio
+
+    def offered(studio: StudioMainWindow) -> list[str]:
+        return [
+            item.job_id
+            for item in studio.project_manager.recovery.inspect()
+            if item.status is RecoveryStatus.RESUMABLE
+        ]
+
+    # 1. The re-fit fails on the worker: the draft is still offered.
+    second = restart("second")
+    try:
+        restored = second.route_stack.views[Route.MEASURE_DESIGN]
+        restored.background = True
+
+        real = md.fit_design_automatically
+
+        def broken(*_args, **_kwargs):
+            raise md.MeasureDesignError("fit failed")
+
+        monkeypatch.setattr(md, "fit_design_automatically", broken)
+        assert second.accept_recovery(AUTOSAVE_DRAFT_JOB) is not None
+        deadline = time.monotonic() + 60
+        while restored.busy:
+            assert time.monotonic() < deadline
+            app.processEvents()
+            time.sleep(0.01)
+        assert restored.design is None and "fit failed" in restored.status.text()
+        assert offered(second) == [AUTOSAVE_DRAFT_JOB]
+    finally:
+        second.hide()
+    monkeypatch.setattr(md, "fit_design_automatically", real)
+
+    # 2. The page is busy when the owner accepts: nothing starts, the draft stays offered.
+    third = restart("third")
+    try:
+        page = third.route_stack.views[Route.MEASURE_DESIGN]
+        page._step = (object(), "Open", None, None, None)  # a step in flight
+        assert third.accept_recovery(AUTOSAVE_DRAFT_JOB) is not None
+        assert "stays offered" in page.status.text() and page.design is None
+        assert offered(third) == [AUTOSAVE_DRAFT_JOB]
+        page._step = None
+    finally:
+        third.hide()
+
+    # 3. Restored and saved: the draft is no longer offered.
+    fourth = restart("fourth")
+    try:
+        page = fourth.route_stack.views[Route.MEASURE_DESIGN]
+        assert fourth.accept_recovery(AUTOSAVE_DRAFT_JOB) is not None
+        assert page.design is not None, page.status.text()
+        assert page.design.height == pytest.approx(47.5)
+        assert offered(fourth) == [AUTOSAVE_DRAFT_JOB]  # restored, not saved yet
+        page.save_button.click()
+        assert offered(fourth) == [], page.status.text()
+    finally:
+        fourth.close()
