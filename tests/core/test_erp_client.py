@@ -1,4 +1,9 @@
-"""PackLab ERP client against a local MOCK of ERP M57.S03 and its IdP (not the real ERP)."""
+"""PackLab ERP client against a local MOCK of ERP M57.S03 and its IdP (not the real ERP).
+
+The mock follows the real routes read from fmcg-erp-system (752ea0f): absolute signed upload
+URL, FastAPI ``{"detail": {"code", "message"}}`` errors without a retryable field, 409 for a
+digest mismatch and for a second upload of a stored artifact.
+"""
 
 from __future__ import annotations
 
@@ -12,22 +17,26 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.core.test_erp_contract import COMPANY, ENGINEER, _content
+from tests.core.test_erp_contract import ENGINEER, _content
 
 from packlab_core import erp_contract as ec
 from packlab_core.erp_client import ClientCredentials, ErpClient, ErpRequestError
-
-TOKEN = "mock-access-token"
 
 
 class MockErp(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
-        self.token_calls = 0
+        self.tokens_issued = 0
+        self.valid_tokens: set[str] = set()
         self.artifacts: dict[str, dict[str, Any]] = {}
-        self.stored: dict[str, bytes] = {}
         self.releases: dict[str, dict[str, Any]] = {}
-        self.seen_auth: list[str] = []
+        self.upload_host = "127.0.0.1"
+        self.redirect_releases = False
+        self.drop_next_put_answer = False
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -36,9 +45,11 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args: object) -> None:
         pass
 
-    def _reply(self, status: int, body: object) -> None:
+    def _reply(self, status: int, body: object, headers: dict[str, str] | None = None) -> None:
         data = json.dumps(body).encode()
         self.send_response(status)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -47,63 +58,67 @@ class _Handler(BaseHTTPRequestHandler):
     def _body(self) -> bytes:
         return self.rfile.read(int(self.headers.get("Content-Length") or 0))
 
+    def _authorised(self) -> bool:
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Bearer ") or header[7:] not in self.server.valid_tokens:
+            self._reply(401, {"detail": "Not authenticated"})
+            return False
+        return True
+
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlsplit(self.path).path
         if path == "/token":
             form = urllib.parse.parse_qs(self._body().decode())
-            self.server.token_calls += 1
             if form.get("client_secret") != ["s3cret"] or form.get("audience") != ["povu-erp-api"]:
                 self._reply(401, {"error": "invalid_client"})
                 return
-            self._reply(200, {"access_token": TOKEN, "expires_in": 300})
+            self.server.tokens_issued += 1
+            token = f"token-{self.server.tokens_issued}"
+            self.server.valid_tokens.add(token)
+            self._reply(200, {"access_token": token, "expires_in": 300})
             return
-        self.server.seen_auth.append(self.headers.get("Authorization", ""))
-        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
-            self._reply(401, {"detail": "Not authenticated"})
+        if not self._authorised():
             return
         doc = json.loads(self._body())
         if path == "/api/v1/ecosystem/artifacts/upload-requests":
             known = self.server.artifacts.get(doc["content_sha256"])
-            if known and known["stored"]:
-                self._reply(
-                    201,
-                    {
-                        "artifact_id": known["id"],
-                        "upload_url": "https://x/unused",
-                        "expires_at": "2026-12-01T10:00:00Z",
-                        "already_stored": True,
-                    },
-                )
-                return
             artifact_id = (
                 known["id"]
                 if known
-                else f"00000000-0000-4000-8000-{len(self.server.artifacts):012d}"
+                else (f"00000000-0000-4000-8000-{len(self.server.artifacts):012d}")
             )
-            self.server.artifacts[doc["content_sha256"]] = {
-                "id": artifact_id,
-                "doc": doc,
-                "stored": False,
-            }
+            if not known:
+                self.server.artifacts[doc["content_sha256"]] = {
+                    "id": artifact_id,
+                    "doc": doc,
+                    "stored": None,
+                }
+            stored = bool(known and known["stored"] is not None)
+            url = (
+                f"http://{self.server.upload_host}:{self.server.server_address[1]}"
+                f"/api/v1/ecosystem/artifacts/upload/{artifact_id}?exp=1&sig=x"
+            )
             self._reply(
                 201,
                 {
                     "artifact_id": artifact_id,
-                    "upload_url": f"/api/v1/ecosystem/artifacts/upload/{artifact_id}?exp=1&sig=x",
+                    "upload_url": url,
                     "expires_at": "2026-12-01T10:00:00Z",
-                    "already_stored": False,
+                    "already_stored": stored,
                 },
             )
         elif path == "/api/v1/ecosystem/packaging-releases":
+            if self.server.redirect_releases:
+                self._reply(307, {}, {"Location": "http://example.invalid/elsewhere"})
+                return
             if ec.spec_digest(doc) != doc["content_sha256"]:
                 self._reply(
-                    422,
+                    409,
                     {
-                        "error": "validation_failed",
-                        "code": "validation_failed",
-                        "detail": "digest mismatch",
-                        "retryable": False,
-                        "correlation_id": "c1",
+                        "detail": {
+                            "code": "digest_mismatch",
+                            "message": "content_sha256 does not match",
+                        }
                     },
                 )
                 return
@@ -114,17 +129,24 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(404, {"detail": "Not Found"})
 
     def do_PUT(self) -> None:  # noqa: N802
-        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
-            self._reply(401, {"detail": "Not authenticated"})
+        if not self._authorised():
             return
         artifact_id = urllib.parse.urlsplit(self.path).path.rsplit("/", 1)[-1]
         data = self._body()
         entry = next(a for a in self.server.artifacts.values() if a["id"] == artifact_id)
+        if entry["stored"] is not None:
+            self._reply(
+                409, {"detail": "This artifact is already stored; an upload link is used once."}
+            )
+            return
         if hashlib.sha256(data).hexdigest() != entry["doc"]["content_sha256"]:
             self._reply(422, {"detail": "The uploaded bytes do not match"})
             return
-        entry["stored"] = True
-        self.server.stored[artifact_id] = data
+        entry["stored"] = data
+        if self.server.drop_next_put_answer:  # stored, but the answer is lost on the way back
+            self.server.drop_next_put_answer = False
+            self._reply(502, {"detail": "bad gateway"})
+            return
         self._reply(200, {"artifact_id": artifact_id, "status": "READY"})
 
 
@@ -140,21 +162,15 @@ def erp() -> Iterator[MockErp]:
 
 
 def _client(server: MockErp, secret: str = "s3cret") -> tuple[ErpClient, ClientCredentials]:
-    base = f"http://127.0.0.1:{server.server_address[1]}"
-    token = ClientCredentials(base + "/token", "packlab-server", secret, allow_loopback_http=True)
-    return ErpClient(base, token, allow_loopback_http=True), token
+    token = ClientCredentials(
+        server.base + "/token", "packlab-server", secret, allow_loopback_http=True
+    )
+    return ErpClient(server.base, token, allow_loopback_http=True, timeout_s=5), token
 
 
-def test_upload_then_release_round_trip_on_the_mock(erp: MockErp, tmp_path: Path) -> None:
-    client, token = _client(erp)
-    dieline = tmp_path / "case.svg"
-    dieline.write_bytes(b"<svg/>")
-    artifact = client.upload_artifact(dieline, "image/svg+xml", "dieline")
-    assert erp.stored[artifact["artifact_id"]] == b"<svg/>"
-    again = client.upload_artifact(dieline, "image/svg+xml", "dieline")  # already stored
-    assert again["artifact_id"] == artifact["artifact_id"] and len(erp.stored) == 1
-    content = _content(tmp_path, artifacts=[artifact])
-    release = ec.packaging_spec_release(
+def _release(tmp_path: Path, artifacts: list[dict[str, Any]]) -> dict[str, Any]:
+    content = _content(tmp_path, artifacts=artifacts)
+    return ec.packaging_spec_release(
         content,
         approval={
             "decision": "approved",
@@ -165,29 +181,89 @@ def test_upload_then_release_round_trip_on_the_mock(erp: MockErp, tmp_path: Path
         },
         released_at="2026-12-01T09:00:00Z",
     )
+
+
+def _file(tmp_path: Path, data: bytes = b"<svg/>") -> Path:
+    path = tmp_path / "case.svg"
+    path.write_bytes(data)
+    return path
+
+
+def test_upload_then_release_round_trip_on_the_mock(erp: MockErp, tmp_path: Path) -> None:
+    client, token = _client(erp)
+    artifact = client.upload_artifact(_file(tmp_path), "image/svg+xml", "dieline")
+    stored = next(a for a in erp.artifacts.values() if a["id"] == artifact["artifact_id"])
+    assert stored["stored"] == b"<svg/>"
+    again = client.upload_artifact(_file(tmp_path), "image/svg+xml", "dieline")
+    assert again["artifact_id"] == artifact["artifact_id"]  # already_stored: no second PUT
+    release = _release(tmp_path, [artifact])
     assert client.import_packaging_release(release) == (
         True,
         {"spec_id": "spec-1", "status": "DRAFT"},
     )
     assert client.import_packaging_release(release)[0] is False  # idempotent on release_id
-    assert erp.token_calls == 1  # the token is cached
-    assert all(header == f"Bearer {TOKEN}" for header in erp.seen_auth)
+    assert erp.tokens_issued == 1  # cached
     assert "s3cret" not in repr(token)
-    assert content["company_id"] == COMPANY
 
 
-def test_refusals_map_to_errors_without_leaking_secrets(erp: MockErp, tmp_path: Path) -> None:
+def test_a_rotated_token_is_fetched_again_once(erp: MockErp, tmp_path: Path) -> None:
     client, _ = _client(erp)
-    tampered = {"release_id": "r", "content_sha256": "0" * 64, **_content(tmp_path)}
+    release = _release(tmp_path, [])
+    client.import_packaging_release(release)
+    erp.valid_tokens.clear()  # the IdP rotated/revoked it
+    assert client.import_packaging_release(release)[0] is False
+    assert erp.tokens_issued == 2
+
+
+def test_a_lost_put_answer_is_recovered_by_asking_again(erp: MockErp, tmp_path: Path) -> None:
+    client, _ = _client(erp)
+    erp.drop_next_put_answer = True
+    with pytest.raises(ErpRequestError) as lost:
+        client.upload_artifact(_file(tmp_path), "image/svg+xml", "dieline")
+    assert lost.value.retryable  # 502
+    artifact = client.upload_artifact(_file(tmp_path), "image/svg+xml", "dieline")
+    assert artifact["artifact_id"]  # already_stored on the second call
+
+
+def test_redirects_are_refused_and_never_count_as_success(erp: MockErp, tmp_path: Path) -> None:
+    client, _ = _client(erp)
+    erp.redirect_releases = True
+    with pytest.raises(ErpRequestError) as refused:
+        client.import_packaging_release(_release(tmp_path, []))
+    assert refused.value.status == 307 and refused.value.code == "redirect_refused"
+
+
+def test_the_token_never_goes_to_an_upload_host_other_than_erp(
+    erp: MockErp, tmp_path: Path
+) -> None:
+    client, _ = _client(erp)
+    erp.upload_host = "localhost"  # another origin than the configured ERP base URL
+    with pytest.raises(ec.ErpContractError, match="host_not_trusted"):
+        client.upload_artifact(_file(tmp_path), "image/svg+xml", "dieline")
+    allowed = ErpClient(
+        erp.base,
+        ClientCredentials(
+            erp.base + "/token", "packlab-server", "s3cret", allow_loopback_http=True
+        ),
+        upload_origins=[f"http://localhost:{erp.server_address[1]}"],
+        allow_loopback_http=True,
+    )
+    assert allowed.upload_artifact(_file(tmp_path, b"<svg>2</svg>"), "image/svg+xml", "dieline")
+
+
+def test_real_error_shape_is_mapped(erp: MockErp, tmp_path: Path) -> None:
+    client, _ = _client(erp)
+    tampered = {**_release(tmp_path, []), "content_sha256": "0" * 64}
     with pytest.raises(ErpRequestError) as refused:
         client.import_packaging_release(tampered)
-    assert refused.value.status == 422 and refused.value.code == "validation_failed"
-    assert refused.value.retryable is False
+    error = refused.value
+    assert error.status == 409 and error.code == "digest_mismatch" and not error.retryable
+    assert "does not match" in error.detail
 
     bad_client, _ = _client(erp, secret="wrong")
     with pytest.raises(ErpRequestError) as denied:
         bad_client.import_packaging_release(tampered)
-    assert denied.value.code == "token_refused" and "wrong" not in str(denied.value)
+    assert denied.value.code == "invalid_client" and "wrong" not in str(denied.value)
 
 
 def test_https_is_required_and_unreachable_is_retryable() -> None:
