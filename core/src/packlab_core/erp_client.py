@@ -65,7 +65,8 @@ _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect).open
 
 def _origin(url: str) -> tuple[str, str, int | None]:
     parts = urllib.parse.urlsplit(url)
-    return parts.scheme, (parts.hostname or "").lower(), parts.port
+    default = {"https": 443, "http": 80}.get(parts.scheme)
+    return parts.scheme, (parts.hostname or "").lower(), parts.port or default
 
 
 def _check_url(url: str, *, allow_loopback_http: bool) -> str:
@@ -78,8 +79,11 @@ def _check_url(url: str, *, allow_loopback_http: bool) -> str:
 
 
 class ClientCredentials:
-    """Client-credentials token source (``client_secret_post`` with an ``audience`` field, as
-    the ERP's IdP expects); cached in memory until shortly before expiry."""
+    """Client-credentials token source, Auth0/Okta style (``client_secret_post`` plus an
+    ``audience`` field; ``audience=None`` omits it, e.g. for Keycloak). The ERP only checks the
+    token's aud (povu-erp-api), azp/client_id and expiry; which company IdP issues it is a
+    deployment choice, so real IdP interoperability stays an external gate. Cached in memory
+    until shortly before expiry."""
 
     def __init__(
         self,
@@ -87,7 +91,7 @@ class ClientCredentials:
         client_id: str,
         client_secret: str,
         *,
-        audience: str = ERP_AUDIENCE,
+        audience: str | None = ERP_AUDIENCE,
         scope: str = "packaging_release.import artifacts.write",
         timeout_s: float = 30.0,
         allow_loopback_http: bool = False,
@@ -113,15 +117,15 @@ class ClientCredentials:
         with self._lock:
             if self._token and time.monotonic() < self._expires:
                 return self._token
-            body = urllib.parse.urlencode(
-                {
-                    "grant_type": "client_credentials",
-                    "client_id": self.client_id,
-                    "client_secret": self.__secret,
-                    "audience": self.audience,
-                    "scope": self.scope,
-                }
-            ).encode()
+            form = {
+                "grant_type": "client_credentials",
+                "client_id": self.client_id,
+                "client_secret": self.__secret,
+                "scope": self.scope,
+            }
+            if self.audience:
+                form["audience"] = self.audience
+            body = urllib.parse.urlencode(form).encode()
             request = urllib.request.Request(
                 self.token_url,
                 data=body,
