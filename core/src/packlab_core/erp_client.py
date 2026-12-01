@@ -88,8 +88,8 @@ class ClientCredentials:
     def __init__(
         self,
         token_url: str,
-        client_id: str,
-        client_secret: str,
+        service_account_id: str,
+        service_account_secret: str,
         *,
         audience: str | None = ERP_AUDIENCE,
         scope: str = "packaging_release.import artifacts.write",
@@ -98,10 +98,10 @@ class ClientCredentials:
         opener: Opener = _NO_REDIRECT_OPENER,
     ) -> None:
         self.token_url = _check_url(token_url, allow_loopback_http=allow_loopback_http)
-        if not client_id or not client_secret:
+        if not service_account_id or not service_account_secret:
             raise ErpContractError("erp_client_credentials_required")
-        self.client_id = client_id
-        self.__secret = client_secret
+        self.client_id = service_account_id  # the OAuth client id of the ERP service account
+        self.__secret = service_account_secret
         self.audience = audience
         self.scope = scope
         self._timeout = timeout_s
