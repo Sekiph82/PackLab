@@ -3,7 +3,21 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Current pin: 1.2.0 (2026-12-01)
+## Current pin: 1.2.1 (2026-12-01)
+
+| Field | Value |
+|---|---|
+| Version | `1.2.1` |
+| content_sha256 | `f43902fe5a61a8e2d93251eacbaf2ef2b3fe155091614d4261d1dbab406bc3bc` |
+| Source | `Sekiph82/fmcg-erp-system` release 7ab5d8b7 (read at main 752ea0f; contract unchanged since) |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.2.1/` (unmodified; earlier copies stay in Git history) |
+
+1.2.1 settles the open question below: a release without artifacts is digested with
+`"artifacts": []` present (a digest computed without the key is refused). PackLab already did
+this; the new golden fixture `packaging_spec_release__no_artifacts` (digest `d2821e54…`) is
+reproduced in `tests/core/test_erp_contract.py`. No other change for PackLab.
+
+## Pin 1.2.0 (2026-12-01, superseded by 1.2.1)
 
 | Field | Value |
 |---|---|
