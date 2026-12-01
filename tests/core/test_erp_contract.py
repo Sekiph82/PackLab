@@ -214,6 +214,7 @@ def test_golden_feed_page_and_cursor_expiry_lead_to_a_snapshot() -> None:
     [
         "packaging_spec_release.json",
         "packaging_spec_release__designed_jerrycan.json",
+        "packaging_spec_release__no_artifacts.json",
         "packaging_spec_import_release_payload.json",
     ],
 )
