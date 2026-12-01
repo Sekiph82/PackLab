@@ -94,7 +94,7 @@ class ClientCredentials:
         service_account_secret: str,
         *,
         audience: str | None = ERP_AUDIENCE,
-        scope: str = "packaging_release.import artifacts.write feed.read",
+        scope: str = "packaging_release.import artifacts.write",  # add feed.read for sync
         timeout_s: float = 30.0,
         allow_loopback_http: bool = False,
         opener: Opener = _NO_REDIRECT_OPENER,
@@ -205,8 +205,9 @@ class ErpClient:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def feed_page(self, cursor: str | None, limit: int = 500) -> dict[str, Any]:
-        """One ``change_feed_page`` after ``cursor`` (None/empty: from the start). A pruned or
-        foreign cursor raises ErpRequestError code ``cursor_expired`` (status 410)."""
+        """One ``change_feed_page`` after ``cursor`` (None/empty: from the start). A pruned
+        cursor raises ErpRequestError ``cursor_expired`` (410); a cursor ERP cannot decode,
+        e.g. from another company, ``validation_failed`` (422)."""
         query = urllib.parse.urlencode({"cursor": cursor or "", "limit": max(1, min(limit, 500))})
         _status, page = self._call("GET", f"{self.base_url}{FEED_PATH}?{query}", None)
         if not isinstance(page, dict) or not isinstance(page.get("events"), list):
