@@ -1,0 +1,289 @@
+"""PackLab server -> ERP client for the POVU contract (PL-0510 transport part).
+
+Server-to-server calls only: an IdP client-credentials Bearer token for the registered PackLab
+service account (audience ``povu-erp-api``). Desktops never call these routes. Uses the
+standard library only.
+
+Safety rules:
+- HTTPS only (a loopback test server is the one exception, and only when asked for).
+- Redirects are never followed and only 200/201 count as success, so a token is never carried
+  to another host and a redirect is never mistaken for an import.
+- The service token is only ever sent to the ERP origin (``base_url``) or an explicitly allowed
+  upload origin; a signed upload URL naming any other host is refused.
+- Tokens and client secrets never appear in repr, errors or logs.
+
+Routes (ERP M57.S03): POST /api/v1/ecosystem/packaging-releases (body = packaging_spec_release),
+POST /api/v1/ecosystem/artifacts/upload-requests (artifact_upload_request ->
+artifact_upload_grant), then PUT the bytes to the single-use signed upload URL.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+from .erp_contract import ErpContractError, artifact_ref, artifact_upload_request
+
+ERP_AUDIENCE = "povu-erp-api"
+RELEASES_PATH = "/api/v1/ecosystem/packaging-releases"
+UPLOAD_REQUESTS_PATH = "/api/v1/ecosystem/artifacts/upload-requests"
+_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+_SUCCESS = (200, 201)
+
+Opener = Callable[..., Any]
+
+
+class ErpRequestError(ErpContractError):
+    """A refused or failed ERP call. ``retryable``: the same call may succeed later."""
+
+    def __init__(
+        self, status: int, code: str, detail: str, retryable: bool, correlation_id: str = ""
+    ) -> None:
+        super().__init__(f"erp_{status}_{code}: {detail}")
+        self.status = status
+        self.code = code
+        self.detail = detail
+        self.retryable = retryable
+        self.correlation_id = correlation_id
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None  # the 3xx surfaces as an HTTPError and is refused below
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect).open
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urllib.parse.urlsplit(url)
+    default = {"https": 443, "http": 80}.get(parts.scheme)
+    return parts.scheme, (parts.hostname or "").lower(), parts.port or default
+
+
+def _check_url(url: str, *, allow_loopback_http: bool) -> str:
+    scheme, host, _port = _origin(url)
+    if scheme == "https" and host:
+        return url
+    if scheme == "http" and allow_loopback_http and host in _LOOPBACK:
+        return url
+    raise ErpContractError("erp_url_must_be_https")
+
+
+class ClientCredentials:
+    """Client-credentials token source, Auth0/Okta style (``client_secret_post`` plus an
+    ``audience`` field; ``audience=None`` omits it, e.g. for Keycloak). The ERP only checks the
+    token's aud (povu-erp-api), azp/client_id and expiry; which company IdP issues it is a
+    deployment choice, so real IdP interoperability stays an external gate. Cached in memory
+    until shortly before expiry."""
+
+    def __init__(
+        self,
+        token_url: str,
+        service_account_id: str,
+        service_account_secret: str,
+        *,
+        audience: str | None = ERP_AUDIENCE,
+        scope: str = "packaging_release.import artifacts.write",
+        timeout_s: float = 30.0,
+        allow_loopback_http: bool = False,
+        opener: Opener = _NO_REDIRECT_OPENER,
+    ) -> None:
+        self.token_url = _check_url(token_url, allow_loopback_http=allow_loopback_http)
+        if not service_account_id or not service_account_secret:
+            raise ErpContractError("erp_client_credentials_required")
+        self.client_id = service_account_id  # the OAuth client id of the ERP service account
+        self.__secret = service_account_secret
+        self.audience = audience
+        self.scope = scope
+        self._timeout = timeout_s
+        self._opener = opener
+        self._lock = threading.Lock()
+        self._token: str | None = None
+        self._expires = 0.0
+
+    def __repr__(self) -> str:  # never show the secret
+        return f"ClientCredentials(token_url={self.token_url!r}, client_id={self.client_id!r})"
+
+    def __call__(self) -> str:
+        with self._lock:
+            if self._token and time.monotonic() < self._expires:
+                return self._token
+            form = {
+                "grant_type": "client_credentials",
+                "client_id": self.client_id,
+                "client_secret": self.__secret,
+                "scope": self.scope,
+            }
+            if self.audience:
+                form["audience"] = self.audience
+            body = urllib.parse.urlencode(form).encode()
+            request = urllib.request.Request(
+                self.token_url,
+                data=body,
+                method="POST",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            status, answer = _exchange(self._opener, request, self._timeout)
+            token = answer.get("access_token") if isinstance(answer, dict) else None
+            if status not in _SUCCESS or not isinstance(token, str) or not token:
+                oauth = answer.get("error") if isinstance(answer, dict) else None
+                code = oauth if isinstance(oauth, str) and oauth.isidentifier() else "token_refused"
+                raise ErpRequestError(status, code, "identity provider refused", status >= 500)
+            lifetime = answer.get("expires_in", 300)
+            lifetime = lifetime if isinstance(lifetime, (int, float)) and lifetime > 0 else 300
+            self._token = token
+            self._expires = time.monotonic() + max(10.0, float(lifetime) - 30.0)
+            return token
+
+    def forget(self) -> None:
+        with self._lock:
+            self._token, self._expires = None, 0.0
+
+
+class ErpClient:
+    def __init__(
+        self,
+        base_url: str,
+        token: Callable[[], str],
+        *,
+        upload_origins: Iterable[str] = (),
+        timeout_s: float = 30.0,
+        allow_loopback_http: bool = False,
+        opener: Opener = _NO_REDIRECT_OPENER,
+    ) -> None:
+        self.base_url = _check_url(base_url.rstrip("/"), allow_loopback_http=allow_loopback_http)
+        self._token = token
+        self._timeout = timeout_s
+        self._loopback = allow_loopback_http
+        self._opener = opener
+        self._trusted = {_origin(self.base_url)} | {
+            _origin(_check_url(o, allow_loopback_http=allow_loopback_http)) for o in upload_origins
+        }
+
+    def import_packaging_release(self, release: Mapping[str, Any]) -> tuple[bool, dict[str, Any]]:
+        """Send an approved release. Returns (created, ERP answer): 201 created, 200 a repeat
+        of the same release_id (ERP is idempotent on it)."""
+        status, answer = self._call("POST", self.base_url + RELEASES_PATH, _json(dict(release)))
+        return status == 201, answer
+
+    def upload_artifact(self, path: Path, media_type: str, kind: str) -> dict[str, Any]:
+        """Announce, then upload one file; returns the contract ``artifact`` with ERP's id.
+
+        Safe to call again after any failure: the ERP answers ``already_stored`` for a digest it
+        holds (also when an earlier upload succeeded but its answer was lost)."""
+        data = Path(path).read_bytes()
+        artifact = artifact_ref(Path(path), media_type, kind)
+        if hashlib.sha256(data).hexdigest() != artifact["content_sha256"]:
+            raise ErpContractError("artifact_changed_while_reading")
+        for attempt in (1, 2):
+            grant = self._grant(artifact)
+            artifact["artifact_id"] = str(grant["artifact_id"])
+            if grant.get("already_stored") is True:
+                return artifact
+            url = urllib.parse.urljoin(self.base_url + "/", str(grant.get("upload_url", "")))
+            _check_url(url, allow_loopback_http=self._loopback)
+            if _origin(url) not in self._trusted:
+                raise ErpContractError("erp_upload_url_host_not_trusted")
+            try:
+                self._call("PUT", url, (data, media_type))
+                return artifact
+            except ErpRequestError as error:
+                # 409: stored meanwhile (a lost answer); ask again and get already_stored
+                if error.status != 409 or attempt == 2:
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _grant(self, artifact: Mapping[str, Any]) -> dict[str, Any]:
+        status, grant = self._call(
+            "POST", self.base_url + UPLOAD_REQUESTS_PATH, _json(artifact_upload_request(artifact))
+        )
+        if not isinstance(grant, dict) or not grant.get("artifact_id"):
+            raise ErpRequestError(status, "grant_invalid", "upload grant has no artifact id", False)
+        return grant
+
+    def _call(self, method: str, url: str, body: tuple[bytes, str]) -> tuple[int, Any]:
+        if _origin(url) not in self._trusted:
+            raise ErpContractError("erp_url_host_not_trusted")
+        for attempt in (1, 2):
+            request = urllib.request.Request(
+                url,
+                data=body[0],
+                method=method,
+                headers={
+                    "Authorization": "Bearer " + self._token(),
+                    "Accept": "application/json",
+                    "Content-Type": body[1],
+                },
+            )
+            status, answer = _exchange(self._opener, request, self._timeout)
+            if status in _SUCCESS:
+                return status, answer
+            if status == 401 and attempt == 1 and hasattr(self._token, "forget"):
+                self._token.forget()  # rotated or revoked token: fetch a new one, try once more
+                continue
+            raise _error(status, answer)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _json(body: object) -> tuple[bytes, str]:
+    return json.dumps(body, separators=(",", ":")).encode("utf-8"), "application/json"
+
+
+def _exchange(opener: Opener, request: urllib.request.Request, timeout: float) -> tuple[int, Any]:
+    try:
+        with opener(request, timeout=timeout) as response:
+            status, raw = int(response.status), response.read()
+    except urllib.error.HTTPError as error:
+        try:
+            status, raw = int(error.code), error.read()
+        finally:
+            error.close()
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise ErpRequestError(0, "unreachable", type(error).__name__, True) from None
+    try:
+        return status, (json.loads(raw) if raw else {})
+    except ValueError:
+        return status, {"detail": raw[:200].decode("utf-8", "replace")}
+
+
+def _error(status: int, answer: Any) -> ErpRequestError:
+    retry_default = status >= 500 or status == 429
+    if 300 <= status < 400:
+        return ErpRequestError(status, "redirect_refused", "ERP answered with a redirect", False)
+    if not isinstance(answer, dict):
+        return ErpRequestError(status, "http_error", "", retry_default)
+    detail = answer.get("detail", answer)
+    source = detail if isinstance(detail, dict) else answer
+    code = source.get("code") if isinstance(source.get("code"), str) else "http_error"
+    message = source.get("message", source.get("detail", detail))
+    errors = source.get("errors")
+    text = str(message) if not isinstance(message, dict) else json.dumps(message)
+    if errors:
+        text += " " + json.dumps(errors)[:500]
+    retryable = source.get("retryable")
+    return ErpRequestError(
+        status,
+        str(code),
+        text,
+        retryable if isinstance(retryable, bool) else retry_default,
+        str(source.get("correlation_id", answer.get("correlation_id", ""))),
+    )
+
+
+__all__ = [
+    "ERP_AUDIENCE",
+    "RELEASES_PATH",
+    "UPLOAD_REQUESTS_PATH",
+    "ClientCredentials",
+    "ErpClient",
+    "ErpRequestError",
+]
