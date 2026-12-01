@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.core.test_erp_contract import ENGINEER, _content
+from tests.core.test_erp_contract import COMPANY, ENGINEER, _content
 
 from packlab_core import erp_contract as ec
 from packlab_core.erp_client import ClientCredentials, ErpClient, ErpRequestError
+from packlab_core.erp_sync import load_projection, records_of, sync
 
 
 class MockErp(ThreadingHTTPServer):
@@ -33,6 +34,8 @@ class MockErp(ThreadingHTTPServer):
         self.upload_host = "127.0.0.1"
         self.redirect_releases = False
         self.drop_next_put_answer = False
+        self.feed_events: list[dict[str, Any]] = []
+        self.feed_expired = False
 
     @property
     def base(self) -> str:
@@ -107,6 +110,20 @@ class _Handler(BaseHTTPRequestHandler):
                     "already_stored": stored,
                 },
             )
+        elif path == "/api/v1/sync/snapshots":
+            entities = sorted({e["entity"] for e in self.server.feed_events})
+            high = len(self.server.feed_events)
+            self._reply(
+                201,
+                {
+                    "company_id": COMPANY,
+                    "snapshot_id": "snap-1",
+                    "as_of_sequence": high,
+                    "entities": [{"entity": e, "count": 1, "pages": 1} for e in entities],
+                    "resume_cursor": f"c.{high}",
+                    "expires_at": "2026-12-01T10:00:00Z",
+                },
+            )
         elif path == "/api/v1/ecosystem/packaging-releases":
             if self.server.redirect_releases:
                 self._reply(307, {}, {"Location": "http://example.invalid/elsewhere"})
@@ -125,6 +142,56 @@ class _Handler(BaseHTTPRequestHandler):
             created = doc["release_id"] not in self.server.releases
             self.server.releases[doc["release_id"]] = doc
             self._reply(201 if created else 200, {"spec_id": "spec-1", "status": "DRAFT"})
+        else:
+            self._reply(404, {"detail": "Not Found"})
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._authorised():
+            return
+        parts = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(parts.query)
+        events = self.server.feed_events
+        if parts.path == "/api/v1/sync/feed":
+            if self.server.feed_expired:
+                self.server.feed_expired = False
+                self._reply(
+                    410,
+                    {
+                        "error": "expired",
+                        "code": "cursor_expired",
+                        "detail": "take a snapshot",
+                        "retryable": False,
+                        "correlation_id": "c-410",
+                    },
+                )
+                return
+            cursor = query.get("cursor", [""])[0]
+            after = int(cursor.split(".")[1]) if cursor else 0
+            rows = [e for e in events if e["sequence"] > after][: int(query["limit"][0])]
+            last = rows[-1]["sequence"] if rows else after
+            self._reply(
+                200,
+                {
+                    "company_id": COMPANY,
+                    "events": rows,
+                    "next_cursor": f"c.{last}",
+                    "has_more": last < len(events),
+                    "high_watermark": len(events),
+                },
+            )
+        elif parts.path.startswith("/api/v1/sync/snapshots/"):
+            _, _, snapshot_id, entity = parts.path.rsplit("/", 3)
+            rows = [e for e in events if e["entity"] == entity]
+            self._reply(
+                200,
+                {
+                    "snapshot_id": snapshot_id,
+                    "as_of_sequence": len(events),
+                    "entity": entity,
+                    "page": 1,
+                    "events": rows,
+                },
+            )
         else:
             self._reply(404, {"detail": "Not Found"})
 
@@ -275,3 +342,36 @@ def test_https_is_required_and_unreachable_is_retryable() -> None:
     with pytest.raises(ErpRequestError) as unreachable:
         client.import_packaging_release({"release_id": "r"})
     assert unreachable.value.retryable is True and unreachable.value.code == "unreachable"
+
+
+def _event(seq: int, entity: str, record: str, code: str) -> dict[str, Any]:
+    return {
+        "sequence": seq,
+        "event_id": f"00000000-0000-4000-8000-{seq:012d}",
+        "company_id": COMPANY,
+        "entity": entity,
+        "record_id": record,
+        "op": "upsert",
+        "version": seq,
+        "committed_at": "2026-12-01T09:00:00Z",
+        "data": {"code": code},
+    }
+
+
+def test_feed_and_snapshot_calls_drive_a_sync_over_http(erp: MockErp, tmp_path: Path) -> None:
+    client, _ = _client(erp)
+    erp.feed_events = [
+        _event(1, "packaging_item", "p1", "BTL-1L"),
+        _event(2, "supplier", "s1", "S"),
+    ]
+    path = tmp_path / "erp.json"
+    report = sync(client, load_projection(path, COMPANY), path)
+    assert report.snapshots_taken == 1 and report.lag == 0
+    erp.feed_events.append(_event(3, "packaging_item", "p2", "CAP-28"))
+    assert sync(client, load_projection(path, COMPANY), path).events_applied == 1
+    erp.feed_expired = True  # ERP answers 410 cursor_expired once
+    erp.feed_events.append(_event(4, "material", "m1", "LBL"))
+    report = sync(client, load_projection(path, COMPANY), path)
+    assert report.snapshots_taken == 1
+    codes = [r["code"] for r in records_of(load_projection(path, COMPANY), "packaging_item")]
+    assert codes == ["BTL-1L", "CAP-28"]

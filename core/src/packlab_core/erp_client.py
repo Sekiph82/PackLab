@@ -35,6 +35,8 @@ from .erp_contract import ErpContractError, artifact_ref, artifact_upload_reques
 ERP_AUDIENCE = "povu-erp-api"
 RELEASES_PATH = "/api/v1/ecosystem/packaging-releases"
 UPLOAD_REQUESTS_PATH = "/api/v1/ecosystem/artifacts/upload-requests"
+FEED_PATH = "/api/v1/sync/feed"
+SNAPSHOTS_PATH = "/api/v1/sync/snapshots"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _SUCCESS = (200, 201)
 
@@ -92,7 +94,7 @@ class ClientCredentials:
         service_account_secret: str,
         *,
         audience: str | None = ERP_AUDIENCE,
-        scope: str = "packaging_release.import artifacts.write",
+        scope: str = "packaging_release.import artifacts.write feed.read",
         timeout_s: float = 30.0,
         allow_loopback_http: bool = False,
         opener: Opener = _NO_REDIRECT_OPENER,
@@ -202,6 +204,36 @@ class ErpClient:
                     raise
         raise AssertionError("unreachable")  # pragma: no cover
 
+    def feed_page(self, cursor: str | None, limit: int = 500) -> dict[str, Any]:
+        """One ``change_feed_page`` after ``cursor`` (None/empty: from the start). A pruned or
+        foreign cursor raises ErpRequestError code ``cursor_expired`` (status 410)."""
+        query = urllib.parse.urlencode({"cursor": cursor or "", "limit": max(1, min(limit, 500))})
+        _status, page = self._call("GET", f"{self.base_url}{FEED_PATH}?{query}", None)
+        if not isinstance(page, dict) or not isinstance(page.get("events"), list):
+            raise ErpRequestError(200, "feed_page_invalid", "not a change_feed_page", False)
+        return page
+
+    def create_snapshot(self) -> dict[str, Any]:
+        """A consistent ``snapshot_manifest`` (valid about an hour)."""
+        _status, manifest = self._call("POST", self.base_url + SNAPSHOTS_PATH, _json({}))
+        if not isinstance(manifest, dict) or not manifest.get("snapshot_id"):
+            raise ErpRequestError(201, "snapshot_invalid", "not a snapshot_manifest", False)
+        return manifest
+
+    def snapshot_events(self, manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Every record of the snapshot, as ``change_event`` upserts, all entities and pages."""
+        snapshot_id = urllib.parse.quote(str(manifest["snapshot_id"]), safe="")
+        events: list[dict[str, Any]] = []
+        for entry in manifest.get("entities", []):
+            entity = urllib.parse.quote(str(entry["entity"]), safe="")
+            for page in range(1, int(entry.get("pages", 0)) + 1):
+                url = f"{self.base_url}{SNAPSHOTS_PATH}/{snapshot_id}/{entity}?page={page}"
+                _status, body = self._call("GET", url, None)
+                if not isinstance(body, dict) or not isinstance(body.get("events"), list):
+                    raise ErpRequestError(200, "snapshot_page_invalid", "no events", False)
+                events.extend(body["events"])
+        return events
+
     def _grant(self, artifact: Mapping[str, Any]) -> dict[str, Any]:
         status, grant = self._call(
             "POST", self.base_url + UPLOAD_REQUESTS_PATH, _json(artifact_upload_request(artifact))
@@ -210,19 +242,15 @@ class ErpClient:
             raise ErpRequestError(status, "grant_invalid", "upload grant has no artifact id", False)
         return grant
 
-    def _call(self, method: str, url: str, body: tuple[bytes, str]) -> tuple[int, Any]:
+    def _call(self, method: str, url: str, body: tuple[bytes, str] | None) -> tuple[int, Any]:
         if _origin(url) not in self._trusted:
             raise ErpContractError("erp_url_host_not_trusted")
         for attempt in (1, 2):
+            headers = {"Authorization": "Bearer " + self._token(), "Accept": "application/json"}
+            if body is not None:
+                headers["Content-Type"] = body[1]
             request = urllib.request.Request(
-                url,
-                data=body[0],
-                method=method,
-                headers={
-                    "Authorization": "Bearer " + self._token(),
-                    "Accept": "application/json",
-                    "Content-Type": body[1],
-                },
+                url, data=None if body is None else body[0], method=method, headers=headers
             )
             status, answer = _exchange(self._opener, request, self._timeout)
             if status in _SUCCESS:
@@ -281,6 +309,8 @@ def _error(status: int, answer: Any) -> ErpRequestError:
 
 __all__ = [
     "ERP_AUDIENCE",
+    "FEED_PATH",
+    "SNAPSHOTS_PATH",
     "RELEASES_PATH",
     "UPLOAD_REQUESTS_PATH",
     "ClientCredentials",
