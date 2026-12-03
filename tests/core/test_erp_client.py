@@ -44,6 +44,9 @@ class MockErp(ThreadingHTTPServer):
         self.load_requests: list[dict[str, Any]] = []
         self.load_optimizer_missing = False
         self.load_request_invalid = False
+        self.step_up_fresh = False  # whether the person's token carries a fresh second factor
+        self.load_paths: list[str] = []
+        self.device_requests: list[dict[str, Any]] = []
 
     @property
     def base(self) -> str:
@@ -120,7 +123,18 @@ class _Handler(BaseHTTPRequestHandler):
                     "already_stored": stored,
                 },
             )
-        elif path == "/api/v1/sync/load-plans/solve":
+        elif path == "/api/v1/identity/devices":
+            self.server.device_requests.append(doc)
+            if not self.server.step_up_fresh:
+                self._reply(
+                    401,
+                    {"detail": {"code": "step_up_required", "message": "fresh MFA needed"}},
+                    {"WWW-Authenticate": 'Bearer error="insufficient_user_authentication"'},
+                )
+                return
+            self._reply(201, {"id": "7e57de01-0000-4000-8000-000000000001", "app": doc["app"]})
+        elif path in ("/api/v1/sync/load-plans/solve", "/api/v1/logistics/load-plans/solve"):
+            self.server.load_paths.append(path)
             self.server.load_requests.append(doc)
             if self.server.load_request_invalid:
                 self._reply(422, {"detail": {"code": "invalid_load_request", "message": "x"}})
@@ -488,3 +502,55 @@ def test_the_device_id_never_goes_to_a_foreign_upload_host(erp: MockErp, tmp_pat
     assert erp.put_device_ids == [None]  # the PUT to the foreign signed URL
     with pytest.raises(ec.ErpContractError, match="device_id_must_be_a_uuid"):
         ErpClient(erp.base, token, allow_loopback_http=True, device_id=123)  # type: ignore[arg-type]
+
+
+def test_a_desktop_registers_its_first_device_with_step_up_then_plans_as_a_person(
+    erp: MockErp,
+) -> None:
+    """Contract 7a (ERP f7f40214): register without X-Device-Id, step-up first; then the
+    person's load plan goes to the staff route with the device id."""
+    from packlab_core.load_plan import LoadItem, LoadSpace, load_plan_request
+
+    token = ClientCredentials(
+        erp.base + "/token", "packlab-server", "s3cret", allow_loopback_http=True
+    )
+    fresh = ErpClient(erp.base, token, allow_loopback_http=True)
+    with pytest.raises(ErpRequestError) as refused:
+        fresh.register_device("WAREHOUSE-PC-1")
+    assert refused.value.status == 401 and refused.value.code == "step_up_required"
+    erp.step_up_fresh = True
+    device = fresh.register_device("WAREHOUSE-PC-1")
+    assert erp.device_ids[-1] is None  # the registration call itself carries no device
+    person = ErpClient(erp.base, token, allow_loopback_http=True, device_id=device)
+    with pytest.raises(ec.ErpContractError, match="already_registered"):
+        person.register_device("again")
+    request = load_plan_request(
+        [LoadSpace("P", 1200, 800, 1500, 1000)], [LoadItem("c", 400, 300, 250, 8)]
+    )
+    person.solve_load_plan(request)
+    assert erp.load_paths[-1] == "/api/v1/logistics/load-plans/solve"
+    assert erp.device_ids[-1] == device
+    fresh.solve_load_plan(request)  # a service account keeps the sync route
+    assert erp.load_paths[-1] == "/api/v1/sync/load-plans/solve"
+
+
+def test_device_registration_body_and_a_person_token_without_refresh(erp: MockErp) -> None:
+    """Review L1/L2: the exact body; a person's token (no forget) makes one call on 401."""
+    calls: list[int] = []
+    token = ClientCredentials(
+        erp.base + "/token", "packlab-server", "s3cret", allow_loopback_http=True
+    )
+
+    def person_token() -> str:  # a TokenSource-like callable: no forget()
+        calls.append(1)
+        return token()
+
+    person = ErpClient(erp.base, person_token, allow_loopback_http=True)
+    with pytest.raises(ErpRequestError, match="step_up_required"):
+        person.register_device("  PC  ")
+    assert len(calls) == 1  # no refresh retry without forget()
+    erp.step_up_fresh = True
+    person.register_device("  " + "W" * 200 + "  ")
+    assert erp.device_requests[-1] == {"app": "packlab", "name": "W" * 120}
+    with pytest.raises(ec.ErpContractError, match="name_required"):
+        person.register_device("   ")
