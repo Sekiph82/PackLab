@@ -44,6 +44,7 @@ from packlab_core.subprocess_runner import NO_WINDOW
 
 from .build_model import DEFAULT_BUILD_QUALITY, SUPPORTED_COLMAP_VERSIONS, BuildModelView
 from .capture_inbox import CaptureInboxView
+from .design_library_view import DesignLibraryView
 from .design_workbench import DesignWorkbench
 from .engine_config import discover_engines
 from .engineering_export import EngineeringExportView
@@ -74,6 +75,7 @@ class Route(StrEnum):
     PACKAGE_FAMILIES = "package-families"
     SHIPPING_CASE = "shipping-case"
     WAREHOUSE = "warehouse"
+    DESIGN_LIBRARY = "design-library"
 
 
 # Navigation label / page title, one-line plain-language description, standard Qt icon.
@@ -138,6 +140,11 @@ ROUTE_TEXT: dict[Route, tuple[str, str, QStyle.StandardPixmap]] = {
         "Design a corrugated shipping case around the product and export its dieline.",
         QStyle.StandardPixmap.SP_DriveHDIcon,
     ),
+    Route.DESIGN_LIBRARY: (
+        "Design Library",
+        "Server drafts: check out, edit, save without overwriting others, and release.",
+        QStyle.StandardPixmap.SP_DriveNetIcon,
+    ),
     Route.WAREHOUSE: (
         "Warehouse",
         "Released packaging from the PackLab Server and warehouse observations.",
@@ -160,7 +167,13 @@ NAVIGATION_GROUPS: tuple[tuple[str, tuple[Route, ...]], ...] = (
     ),
     (
         "Design",
-        (Route.MEASURE_DESIGN, Route.LABELS, Route.PACKAGE_FAMILIES, Route.LIBRARY),
+        (
+            Route.MEASURE_DESIGN,
+            Route.LABELS,
+            Route.PACKAGE_FAMILIES,
+            Route.LIBRARY,
+            Route.DESIGN_LIBRARY,
+        ),
     ),
     ("Production", (Route.SHIPPING_CASE, Route.EXPORTS)),
     ("Warehouse", (Route.WAREHOUSE,)),
@@ -583,6 +596,8 @@ ROUTE_FACTORIES: dict[Route, RouteFactory] = {
     ),
     Route.SHIPPING_CASE: lambda s: ShippingCaseView(s.get("case_destination_provider")),
     Route.WAREHOUSE: lambda s: WarehouseView(s.get("warehouse_data_root")),
+    # same data root: the server address and issuer typed on either page are shared
+    Route.DESIGN_LIBRARY: lambda s: DesignLibraryView(s.get("warehouse_data_root")),
 }
 
 
