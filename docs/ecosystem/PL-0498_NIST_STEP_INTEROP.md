@@ -34,7 +34,10 @@ manufacturing authority). PMI (tolerances, annotations) is not read by PackLab.
 
 **Measured part:** size, volume, area and the viewer mesh come from the file's solids (its faces
 when it has no solid). Loose construction curves and faces are left out: they had made AP203
-CTC-01 look 1170 x 650 mm for an 800 x 450 mm part and FTC-07 AP242 35 mm taller.
+CTC-01 look 1170 x 650 mm for an 800 x 450 mm part and FTC-07 AP242 35 mm taller. The
+"Solids/faces" and "B-rep valid" columns still describe the whole file (FTC-07 AP242's 306 faces
+include its 2 loose ones). "Matching sizes" compares the sorted dimensions: STC-06 is the same
+part in another orientation.
 
 Volumes and sizes as computed by OCCT through PackLab:
 

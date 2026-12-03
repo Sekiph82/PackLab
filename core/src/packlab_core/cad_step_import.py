@@ -130,7 +130,7 @@ def _import(
     # The part is its solids (its faces when it has none): loose curves, points and faces in
     # some files (construction geometry, PMI support) are not the object and made it look
     # bigger (PL-0498: NIST CTC-01 by curves, FTC-07 AP242 by two loose faces).
-    part = _part(shape, occ) if solids > 0 else shape
+    part = _part(shape, occ, "TopAbs_SOLID" if solids > 0 else "TopAbs_FACE")
     box = occ["Bnd"].Bnd_Box()
     occ["BRepBndLib"].BRepBndLib.AddOptimal_s(part, box, False, False)
     if box.IsVoid():  # faceted-only (tessellated) STEP: no exact surfaces to measure
@@ -189,12 +189,12 @@ def _declared_units(reader: Any, occ: dict[str, Any]) -> tuple[str, ...]:
     return tuple(name or "unnamed_length_unit" for name in names)
 
 
-def _part(shape: Any, occ: dict[str, Any]) -> Any:
-    """A compound of the shape's solids only."""
+def _part(shape: Any, occ: dict[str, Any], kind: str) -> Any:
+    """A compound of the shape's solids (or faces) only."""
     compound = occ["TopoDS"].TopoDS_Compound()
     builder = occ["BRep"].BRep_Builder()
     builder.MakeCompound(compound)
-    explorer = occ["TopExp"].TopExp_Explorer(shape, occ["TopAbs"].TopAbs_SOLID)
+    explorer = occ["TopExp"].TopExp_Explorer(shape, getattr(occ["TopAbs"], kind))
     while explorer.More():
         builder.Add(compound, explorer.Current())
         explorer.Next()
