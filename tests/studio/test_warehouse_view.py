@@ -134,3 +134,53 @@ def test_a_vanished_selection_is_cleared_and_stale_loops_are_ignored(
     before = view.status_label.text()
     view._show_status((object(), SyncStatus(last_error="invalid_token")))  # not the current loop
     assert view.status_label.text() == before
+
+
+def test_a_saved_sign_in_resumes_and_sign_out_forgets_it(qt_app, base: str, tmp_path: Path) -> None:  # noqa: ANN001
+    """PL-0506: the refresh token is kept with DPAPI for this Windows user; resume refreshes it."""
+    import threading
+
+    from tests.core.test_desktop_signin import MockIdp
+
+    from packlab_core import secure_store
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    idp = MockIdp()
+    threading.Thread(target=idp.serve_forever, daemon=True).start()
+    try:
+        path = tmp_path / "signin.dpapi"
+        secure_store.save(
+            path,
+            {
+                "server_url": base,
+                "issuer": idp.issuer,
+                "app_client": "packlab-desktop",
+                "identity": "idp|wally",
+                "refresh_token": "rt-1",
+            },
+        )
+        view = WarehouseView(tmp_path)
+        view.allow_loopback_http = True
+        _wait(qt_app, lambda: idp.refreshes == 1 and view.agent is not None)
+        assert secure_store.load(path)["refresh_token"] == "rt-1"  # kept (the IdP did not rotate)
+        view.sign_out()
+        assert secure_store.load(path) is None and view.loop is None
+        # a saved refresh token the IdP no longer accepts is dropped
+        secure_store.save(
+            path,
+            {
+                "server_url": base,
+                "issuer": idp.issuer,
+                "app_client": "packlab-desktop",
+                "identity": "idp|wally",
+                "refresh_token": "revoked",
+            },
+        )
+        stale = WarehouseView(tmp_path)
+        stale.allow_loopback_http = True
+        _wait(qt_app, lambda: secure_store.load(path) is None)
+        _wait(qt_app, lambda: "sign in again" in stale.status_label.text())
+    finally:
+        idp.shutdown()
+        idp.server_close()

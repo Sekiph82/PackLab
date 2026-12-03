@@ -199,6 +199,7 @@ class TokenSource:
         app_client_id: str,
         tokens: TokenSet,
         clock: Callable[[], float] = time.time,
+        on_refresh: Callable[[TokenSet], None] | None = None,
     ) -> None:
         self.endpoints, self.app_client_id, self.tokens, self.clock = (
             endpoints,
@@ -206,12 +207,15 @@ class TokenSource:
             tokens,
             clock,
         )
+        self.on_refresh = on_refresh  # e.g. keep a rotated refresh token in the secure store
         self._lock = threading.Lock()
 
     def __call__(self) -> str:
         with self._lock:
             if self.clock() > self.tokens.expires_at - REFRESH_MARGIN_S:
                 self.tokens = refresh(self.endpoints, self.app_client_id, self.tokens, self.clock)
+                if self.on_refresh is not None:
+                    self.on_refresh(self.tokens)
             return self.tokens.access_token
 
 
