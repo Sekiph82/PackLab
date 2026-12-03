@@ -11,6 +11,10 @@
     "assets/calibration/a4-packlab-calibration-mat.svg": {
       "bytes": 5188,
       "sha256": "465faf01032931b781eab878dc543ec7172f9a7cc1145ef92c46922947babbec"
+    },
+    "tests/fixtures/nist_step/nist_ftc_11_asme1_rb.stp": {
+      "bytes": 7461,
+      "sha256": "ee5ac75690efcbb399299e7fa74861f34ec274d2427c0e4354cc0024cb095d37"
     }
   },
   "approved_synthetic_fixtures": {
