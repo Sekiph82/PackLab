@@ -357,3 +357,18 @@ def test_running_jobs_show_in_the_status_bar(monkeypatch, tmp_path) -> None:
     finally:
         window.close()
         app.processEvents()
+
+
+def test_an_item_selected_by_assistive_technology_opens_its_page(monkeypatch, tmp_path) -> None:
+    """Screen readers / UI Automation select an item without making it current."""
+    app, window = _window(monkeypatch, tmp_path)
+    try:
+        window.show()
+        item = window.navigation_panel.item_for(Route.SETTINGS)
+        window.navigation_panel.list.clearSelection()
+        item.setSelected(True)  # what a SelectionItemPattern.Select() does
+        app.processEvents()
+        assert window.navigation.current_route is Route.SETTINGS
+    finally:
+        window.close()
+        app.processEvents()

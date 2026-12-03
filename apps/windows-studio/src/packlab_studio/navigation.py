@@ -478,6 +478,8 @@ class NavigationPanel(QWidget):
                 item.setData(0x0100, route.value)
                 self.list.addItem(item)
         self.list.currentItemChanged.connect(self._on_item_changed)
+        # screen readers and UI Automation select an item without making it current
+        self.list.itemSelectionChanged.connect(self._on_selection_changed)
         self.parts_button = QPushButton(
             style.standardIcon(QStyle.StandardPixmap.SP_FileDialogListView), tr("Scene / Objects")
         )
@@ -533,6 +535,12 @@ class NavigationPanel(QWidget):
     ) -> None:
         if current is not None:
             self.route_requested.emit(str(current.data(0x0100)))
+
+    def _on_selection_changed(self) -> None:
+        selected = self.list.selectedItems()
+        if len(selected) == 1 and selected[0] is not self.list.currentItem():
+            if selected[0].data(0x0100) is not None:  # a page, never a group heading
+                self.list.setCurrentItem(selected[0])
 
 
 RouteFactory = Callable[[dict[str, Any]], QWidget]
