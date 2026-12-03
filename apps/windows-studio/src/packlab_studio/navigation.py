@@ -56,6 +56,7 @@ from .package_families_view import PackageFamiliesView
 from .packaging_library_browser import PackagingLibraryBrowserView
 from .shipping_case_view import ShippingCaseView
 from .version import AboutView
+from .warehouse_view import WarehouseView
 from .wrap_label import WrapLabel
 
 
@@ -72,6 +73,7 @@ class Route(StrEnum):
     LABELS = "labels"
     PACKAGE_FAMILIES = "package-families"
     SHIPPING_CASE = "shipping-case"
+    WAREHOUSE = "warehouse"
 
 
 # Navigation label / page title, one-line plain-language description, standard Qt icon.
@@ -136,6 +138,11 @@ ROUTE_TEXT: dict[Route, tuple[str, str, QStyle.StandardPixmap]] = {
         "Design a corrugated shipping case around the product and export its dieline.",
         QStyle.StandardPixmap.SP_DriveHDIcon,
     ),
+    Route.WAREHOUSE: (
+        "Warehouse",
+        "Released packaging from the PackLab Server and warehouse observations.",
+        QStyle.StandardPixmap.SP_DriveNetIcon,
+    ),
 }
 
 
@@ -156,6 +163,7 @@ NAVIGATION_GROUPS: tuple[tuple[str, tuple[Route, ...]], ...] = (
         (Route.MEASURE_DESIGN, Route.LABELS, Route.PACKAGE_FAMILIES, Route.LIBRARY),
     ),
     ("Production", (Route.SHIPPING_CASE, Route.EXPORTS)),
+    ("Warehouse", (Route.WAREHOUSE,)),
     ("App", (Route.SETTINGS,)),
 )
 
@@ -566,6 +574,7 @@ ROUTE_FACTORIES: dict[Route, RouteFactory] = {
         s.get("project_manager"), job_manager=s.get("job_manager")
     ),
     Route.SHIPPING_CASE: lambda s: ShippingCaseView(s.get("case_destination_provider")),
+    Route.WAREHOUSE: lambda s: WarehouseView(s.get("warehouse_data_root")),
 }
 
 

@@ -1,0 +1,82 @@
+"""PL-0513: the Warehouse page against a real local PackLab Server (static warehouse token)."""
+
+# ruff: noqa: F811 - pytest fixture "base" is imported and used as an argument
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from tests.server.test_server_api import Client, base  # noqa: F401 - fixture
+
+from packlab_studio.app import create_application
+from packlab_studio.warehouse_view import WarehouseView
+
+
+@pytest.fixture()
+def qt_app(monkeypatch):  # noqa: ANN201
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    return create_application(["packlab-warehouse-test"])
+
+
+def _wait(app, condition, seconds: float = 15.0) -> None:  # noqa: ANN001
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.05)
+    assert condition()
+
+
+def test_warehouse_sees_released_packaging_and_records_an_observation(
+    qt_app,
+    base: str,
+    tmp_path: Path,  # noqa: ANN001
+) -> None:
+    design = Client(base, "design-token")
+    item = design.call(
+        "POST",
+        "/v1/items",
+        {"kind": "shipping_case", "name": "Case 12x", "payload": {}, "assets": []},
+    )[1]
+    design.call(
+        "POST", "/v1/items", {"kind": "label", "name": "Draft only", "payload": {}, "assets": []}
+    )
+    design.call(
+        "POST",
+        f"/v1/items/{item['id']}/release",
+        {"expected_version": item["version"], "metric_status": "DESIGN_NOMINAL"},
+    )
+    view = WarehouseView(tmp_path)
+    try:
+        view.connect_with(base, lambda: "wh-token", allow_loopback_http=True)
+        _wait(qt_app, lambda: view.table.rowCount() == 1)  # the draft stays invisible
+        assert view.table.item(0, 0).text() == "Case 12x"
+        view.table.selectRow(0)
+        view.kind.setCurrentIndex(view.kind.findData("damage"))
+        view.note.setText("3 cases crushed on layer 4")
+        view.record_button.click()
+        _wait(
+            qt_app,
+            lambda: (
+                len(design.call("GET", f"/v1/items/{item['id']}", key=None)[1]["observations"]) == 1
+            ),
+        )
+        seen = design.call("GET", f"/v1/items/{item['id']}", key=None)[1]["observations"][0]
+        assert seen["kind"] == "damage" and seen["text"] == "3 cases crushed on layer 4"
+        _wait(
+            qt_app,
+            lambda: view.table.item(0, 3) is not None and view.table.item(0, 3).text() == "1",
+        )
+        assert "Online" in view.status_label.text()
+    finally:
+        assert view.disconnect_sync()
+
+
+def test_sign_in_needs_the_three_fields(qt_app, tmp_path: Path) -> None:  # noqa: ANN001
+    view = WarehouseView(tmp_path)
+    view.server_url.setText("")
+    view.start_sign_in()
+    assert "Enter the server address" in view.status_label.text()
+    view.record_observation()  # not connected: nothing to record
+    assert "Choose a released item" in view.message.text()

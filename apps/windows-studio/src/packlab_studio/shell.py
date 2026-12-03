@@ -78,6 +78,7 @@ from .recovery import RecoveryItem, RecoveryManager, RecoveryStatus
 from .scan_master_promotion import ScanMasterPromotionAction, ScanMasterPromotionRequest
 from .shutdown import ShutdownCoordinator
 from .version import current_build_info
+from .warehouse_view import WarehouseView
 from .workspace import DockId, WorkspaceManager
 
 AUTOSAVE_DRAFT_JOB = "autosave-design-draft"
@@ -1241,6 +1242,9 @@ class StudioMainWindow(QMainWindow):
         capture_inbox = self.route_stack.views[Route.CAPTURE_INBOX]
         if isinstance(capture_inbox, CaptureInboxView):
             capture_inbox.shutdown()
+        warehouse = self.route_stack.views.get(Route.WAREHOUSE)
+        if isinstance(warehouse, WarehouseView):
+            warehouse.disconnect_sync()  # the background sync ends with the window
         self.autosave.shutdown_flush()
         self.project_manager.close(allow_active_jobs=self._shutdown_requested)
         if self.preferences is not None:

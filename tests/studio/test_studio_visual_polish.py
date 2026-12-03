@@ -326,7 +326,7 @@ def test_navigation_is_grouped_in_work_order(monkeypatch, tmp_path) -> None:
         nav = window.navigation_panel.list
         rows = [nav.item(row) for row in range(nav.count())]
         headings = [item.text() for item in rows if item.data(0x0100) is None]
-        assert headings == ["SCAN", "DESIGN", "PRODUCTION", "APP"]
+        assert headings == ["SCAN", "DESIGN", "PRODUCTION", "WAREHOUSE", "APP"]
         for item in rows:
             if item.data(0x0100) is None:
                 assert item.flags() == Qt.ItemFlag.NoItemFlags  # a label, never a page
