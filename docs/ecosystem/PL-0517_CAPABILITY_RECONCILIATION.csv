@@ -1,6 +1,6 @@
 row_id,title,owner_system,status,task_ids,evidence
 1,ERP,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-2,MDM,ERP (PackLab consumes),partial,PL-0507; PL-0508,PR #78/#81/#84 contract pin; PR #86 erp_sync projection incl. crosswalk; gate E2E 17/17 (coordination/sessions/M21-C001/ERP_GATE_E2E_V01.md); not run by server or shown in Studio
+2,MDM,ERP (PackLab consumes),partial,PL-0507; PL-0508,PR #78/#81/#84 contract pin; PR #86 core/src/packlab_core/erp_sync.py projection incl. crosswalk; gate E2E 17/17 (coordination/sessions/M21-C001/ERP_GATE_E2E_V01.md); not run by server or shown in Studio
 3,BPM,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 4,Corporate Performance Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 5,Strategic Planning,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -8,7 +8,7 @@ row_id,title,owner_system,status,task_ids,evidence
 7,Project Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 8,Portfolio Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 9,Document Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-10,Digital Approval,ERP (PackLab release needs an ERP-linked approver),external,PL-0510; PL-0504,"erp_contract.packaging_spec_release requires a human approval; Keycloak gate run refused synthetic approver 422 approver_not_linked, real import waits for owner (ERP_GATE_E2E_KEYCLOAK_V01.md)"
+10,Digital Approval,ERP (PackLab release needs an ERP-linked approver),external,PL-0510,"core/src/packlab_core/erp_contract.py packaging_spec_release requires a human approval; Keycloak gate run refused synthetic approver 422 approver_not_linked, real import waits for owner (coordination/sessions/M21-C001/ERP_GATE_E2E_KEYCLOAK_V01.md)"
 11,Electronic Signature,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 12,Corporate Intranet,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 13,Knowledge Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -26,7 +26,7 @@ row_id,title,owner_system,status,task_ids,evidence
 25,Production Order Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 26,Batch Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 27,Electronic Batch Record,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-28,BOM Management,ERP (PackLab proposes),partial,PL-0509; PL-0484,erp_contract.packaging_bom_proposal payload only (PR #81); no client call sends it; assembly from scans PL-0484 open
+28,BOM Management,ERP (PackLab proposes),partial,PL-0509; PL-0484,core/src/packlab_core/erp_contract.py packaging_bom_proposal payload only (PR #81); no client call sends it; assembly from scans PL-0484 open
 29,Recipe Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 30,Mixing Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 31,Filling Line Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -63,7 +63,7 @@ row_id,title,owner_system,status,task_ids,evidence
 62,LIMS,FormuLab,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 63,SDS Management,FormuLab,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 64,GHS Classification Assistant,FormuLab,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-65,Product Specification Management,ERP (PackLab publishes),external,PL-0510; PL-0514,"spec release builder, ErpClient, server publisher (PR #85, #107); gate import 201 + idempotent 200 (ERP_GATE_E2E_V01.md); needs owner-linked approver, production ERP/IdP and physical benchmark"
+65,Product Specification Management,ERP (PackLab publishes),external,PL-0510; PL-0514,"spec release builder, ErpClient, server publisher (PR #85, #107); gate import 201 + idempotent 200 (coordination/sessions/M21-C001/ERP_GATE_E2E_V01.md); needs owner-linked approver, production ERP/IdP and physical benchmark"
 66,PLM,ERP,partial,PL-0504; PL-0510,released immutable revisions on PackLab Server (PR #109); revision/approval events to ERP audit log not built
 67,NPD,FormuLab,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 68,Formulation Version Control,FormuLab,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -76,27 +76,27 @@ row_id,title,owner_system,status,task_ids,evidence
 75,Product Efficacy Testing,FormuLab,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 76,Packaging Lifecycle Management,PackLab (state mirrored to ERP),partial,"PL-0332..PL-0338, PL-0344, PL-0415..PL-0417 (checked); PL-0504; PL-0510; PL-0514; PL-0410; PL-0419","drafts/checkout/release PR #109, production/QC on released revisions PR #107; Design Library real-app check pending; PL-0410/0419 need the factory"
 77,3D Packaging Scanner,PackLab,partial,M03-M05 (checked); PL-0440; PL-0478; PL-0481; PL-0482; PL-0489; PL-0491,one real-device run (coordination/sessions/M18-C001/CLAUDE_TEST_EVIDENCE_REAL_DEVICE_PACKSCAN_V01.md); delete scan and coverage rule still software work; device checks need iPhone 16
-78,Photogrammetry Software,PackLab,partial,M07-M08 (checked); PL-0386; PL-0437; PL-0481,COLMAP/OpenMVS chain (reconstruction_orchestrator.py); 3/17 photos registered on one owner capture (PL-0481); PL-0437 needs physical ground truth
+78,Photogrammetry Software,PackLab,partial,M07-M08 (checked); PL-0386; PL-0437; PL-0481,COLMAP/OpenMVS chain (core/src/packlab_core/reconstruction_orchestrator.py); 3/17 photos registered on one owner capture (PL-0481); PL-0437 needs physical ground truth
 79,Packaging CAD Integration,PackLab,partial,PL-0289..PL-0302 (checked); PL-0498; PL-0471,"STEP import PR #83/#93, NIST 32/33 files imported (docs/ecosystem/PL-0498_NIST_STEP_INTEROP.md, PR #92); Design Model reference record open"
-80,Parametric Bottle Designer,PackLab,partial,M11-M12 (checked); PL-0388; PL-0389; PL-0462; PL-0488; PL-0492,revolved_design_model.py; owner oval fit in real app (M21 REAL-APP CHECK 2026-11-30); PL-0462 repeatability and PL-0492 oval open
-81,Packaging Measurement,PackLab,external,PL-0202..PL-0219 (checked); PL-0068; PL-0220..PL-0224; PL-0387; PL-0446; PL-0501,every dimension METRIC_UNVERIFIED; A4 mat record REJECTED_MARKER_ENCODING (docs/calibration/verification-records/2026-10-04-a4-owner-print-v01.md); printer/caliper needed; PL-0501 software support not started
-82,Label Design Studio,PackLab (geometry) / FormuLab (content),partial,PL-0310..PL-0317 (checked); PL-0497; PL-0487; PL-0475; PL-0511,"sleeve labels PR #80 (sleeve_label.py), Sleeve dialog not yet checked in real app; labels on every part open; FormuLab text PL-0511 blocked"
-83,Dieline Generator,PackLab,partial,PL-0313; PL-0314; PL-0317 (checked); PL-0496; PL-0497,carton dieline PR #73/#76 (carton_case.py) seen in real app 2026-11-30; sleeve dieline PR #80; print_ready=false until physical verification
+80,Parametric Bottle Designer,PackLab,partial,M11-M12 (checked); PL-0388; PL-0389; PL-0462; PL-0488; PL-0492,core/src/packlab_core/revolved_design_model.py; owner oval fit in real app (M21 REAL-APP CHECK 2026-11-30); PL-0462 repeatability and PL-0492 oval open
+81,Packaging Measurement,PackLab,partial,PL-0202..PL-0219 (checked); PL-0068; PL-0220..PL-0224; PL-0387; PL-0446; PL-0501,"every dimension METRIC_UNVERIFIED; PL-0501 software calibration support not started and PL-0387/PL-0446 have open software parts; physical acceptance stays externally gated (printer, caliper; docs/calibration/verification-records/2026-10-04-a4-owner-print-v01.md REJECTED_MARKER_ENCODING)"
+82,Label Design Studio,PackLab (geometry) / FormuLab (content),partial,PL-0310..PL-0317 (checked); PL-0497; PL-0487; PL-0475; PL-0511,"sleeve labels PR #80 (core/src/packlab_core/sleeve_label.py), Sleeve dialog not yet checked in real app; labels on every part open; FormuLab text PL-0511 blocked"
+83,Dieline Generator,PackLab,partial,"PL-0313, PL-0314, PL-0317 (checked); PL-0496; PL-0497",carton dieline PR #73/#76 (core/src/packlab_core/carton_case.py) seen in real app 2026-11-30; sleeve dieline PR #80; print_ready=false until physical verification
 84,Packaging Cost Calculator,ERP (costing),out_of_scope,PL-0500; PL-0510 (feed only),no prices in PackLab by design (docs/audits/PACKLAB_PROPOSED_BACKLOG.md section E); mass/material travel in the spec release
-85,Pallet Pattern Optimizer,"ERP (single optimizer, D3) / PackLab (request)",partial,PL-0513; PL-0496,"load_plan.py request builder PR #91, Warehouse ERP box PR #105; gate solve PASS (ERP_GATE_E2E_KEYCLOAK_V01.md); carton/pallet constraint views not built"
-86,Carton Designer,PackLab,external,PL-0496,"carton_case.py + Shipping Case page PR #73/#76, real-app run 2026-11-30; board/flute allowances caliper-only, print_ready=false and BCT an estimate until a physical sample is verified"
+85,Pallet Pattern Optimizer,"ERP (single optimizer, D3) / PackLab (request)",partial,PL-0513; PL-0496,"core/src/packlab_core/load_plan.py request builder PR #91, Warehouse ERP box PR #105; gate solve PASS (coordination/sessions/M21-C001/ERP_GATE_E2E_KEYCLOAK_V01.md); carton/pallet constraint views not built"
+86,Carton Designer,PackLab,external,PL-0496,"core/src/packlab_core/carton_case.py + Shipping Case page PR #73/#76, real-app run 2026-11-30; board/flute allowances caliper-only, print_ready=false and BCT an estimate until a physical sample is verified"
 87,Container Load Optimizer,"ERP (owns the plan, single optimizer) / PackLab (request)",partial,PL-0513,"same request path as 085 (PR #91, #104, #105); proposal only, axle loads unchecked; MOCK and gate stack only"
-88,Artwork Management,Brand Vault / ERP (master); PackLab consumes,partial,PL-0315; PL-0316; PL-0336; PL-0416 (checked); PL-0512; PL-POVU-VAULT-001..003,local artwork import and revisions (label_artwork.py); no Brand Vault code in source
+88,Artwork Management,Brand Vault / ERP (master); PackLab consumes,partial,"PL-0315, PL-0316, PL-0336, PL-0416 (checked); PL-0512; PL-POVU-VAULT-001..003",local artwork import and revisions (core/src/packlab_core/label_artwork.py); no Brand Vault code in source
 89,Artwork Approval System,ERP (final print release),not_started,PL-0512; PL-POVU-VAULT-003,no PackLab code reads an ERP print-release result
-90,Packaging Mockup Generator,PackLab,partial,PL-0324..PL-0331 (checked); PL-0475; PL-POVU-VAULT-002,blender_render.py and Render mockup button; no recorded real-window render with POVU artwork
+90,Packaging Mockup Generator,PackLab,partial,PL-0324..PL-0331 (checked); PL-0475; PL-POVU-VAULT-002,core/src/packlab_core/blender_render.py and Render mockup button; no recorded real-window render with POVU artwork
 91,Barcode & QR Generator,ERP (GS1),not_started,"PL-0508 (GS1 read named, not built)","erp_sync projects product/material/packaging_item/supplier/price/warehouse/fx/crosswalk, no GS1; no symbol placement code"
 92,Label Compliance Checker,FormuLab / ERP,not_started,PL-0511,blocked by FormuLab server/contract; geometric print-fit checks have no task
 93,Packaging Material Database,"ERP (material master) / PackLab (visual, geometric)",partial,PL-0318..PL-0323 (checked); PL-0499; PL-0508; PL-0410,engineering fields + product-contact flag PR #77; ERP material projection PR #86; PL-0410 needs the factory library
 94,Print Quality Management,ERP (QMS),not_started,,approved artwork/dieline reference for print QC not built; no task
-95,Packaging Sustainability Analyzer,PackLab (per pack) / ERP (ESG),partial,PL-0322 (checked); PL-0500,"pack_sustainability.py PR #77 (review V01 PASS_WITH_FINDINGS, fixes not re-reviewed); recyclability class not built"
+95,Packaging Sustainability Analyzer,PackLab (per pack) / ERP (ESG),partial,PL-0322 (checked); PL-0500,"core/src/packlab_core/pack_sustainability.py PR #77 (review V01 PASS_WITH_FINDINGS, fixes not re-reviewed); recyclability class not built"
 96,QMS,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 97,Incoming Quality Control,ERP (QMS),partial,PL-0514; PL-0221,QC records on released revisions PR #107; QC results not sent (no contract message); tolerances wait on PL-0221 physical thresholds
-98,In-process Quality Control,ERP (QMS),partial,PL-0514,production/QC department profile on released revisions PR #107 (CLAUDE_PEER_REVIEW_PL0514_V02.md); publisher not run against a real ERP
+98,In-process Quality Control,ERP (QMS),partial,PL-0514,production/QC department profile on released revisions PR #107 (coordination/sessions/M21-C001/CLAUDE_PEER_REVIEW_PL0514_V02.md); QC results not sent (no contract message); publisher not run against a real ERP
 99,Finished Goods QC,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 100,CAPA Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 101,Nonconformance Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -202,7 +202,7 @@ row_id,title,owner_system,status,task_ids,evidence
 201,Driver Mobile App,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 202,Electronic Proof of Delivery,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 203,Delivery Scheduling,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-204,Vehicle Load Optimization,ERP (single optimizer),partial,PL-0513,ErpClient.solve_load_plan service and staff solve PASS on gate stack (ERP_GATE_E2E_KEYCLOAK_V01.md); axle loads unchecked
+204,Vehicle Load Optimization,ERP (single optimizer),partial,PL-0513,ErpClient.solve_load_plan service and staff solve PASS on gate stack (coordination/sessions/M21-C001/ERP_GATE_E2E_KEYCLOAK_V01.md); axle loads unchecked
 205,Fuel Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 206,Vehicle Maintenance,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 207,Driver Performance,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -357,7 +357,7 @@ row_id,title,owner_system,status,task_ids,evidence
 356,B2C E-commerce Website,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 357,B2B E-commerce Portal,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 358,D2C Mobile App,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-359,PIM,ERP (PackLab feeds),external,PL-0510; PL-0503,release carries asset SHA-256; artifact upload + already_stored PASS on gate stack (ERP_GATE_E2E_V01.md); real import waits for owner approver and production ERP
+359,PIM,ERP (PackLab feeds),external,PL-0510,"release carries asset SHA-256; artifact upload goes through the ERP signed single-use link of PL-0510 (core/src/packlab_core/erp_client.py upload_artifact), not the unbuilt PL-0503 S3 adapter; upload + already_stored PASS on gate stack (coordination/sessions/M21-C001/ERP_GATE_E2E_V01.md); real import waits for owner approver and production ERP"
 360,OMS,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 361,Shopping Cart,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 362,Payment Gateway Integration,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -422,7 +422,7 @@ row_id,title,owner_system,status,task_ids,evidence
 421,Focus Group Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 422,Product Concept Testing,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 423,Price Sensitivity Analysis,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-424,Competitor Packaging Analysis,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
+424,Competitor Packaging Analysis,ERP (market research) / PackLab (packaging comparison views),partial,PL-0494,apps/windows-studio/src/packlab_studio/supplier_comparison.py and shelf_lineup.py reachable from the Library page (PR #79); real-app check with real assets pending (owner library empty)
 425,Product Review Intelligence,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 426,New Product Launch Tracker,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 427,Trend Forecasting,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -491,11 +491,11 @@ row_id,title,owner_system,status,task_ids,evidence
 490,Hazardous Waste Tracking,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 491,Wastewater Monitoring,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 492,ESG Reporting,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-493,Carbon Footprint Calculator,ERP (ESG),external,PL-0500; PL-0510,"material mass split in the spec release sustainability block (contract 1.2.0, PR #81); not yet published to a production ERP"
+493,Carbon Footprint Calculator,ERP (ESG),partial,PL-0500; PL-0510,"material mass split in the spec release sustainability block (contract 1.2.0, PR #81); open: PL-0500 review fixes from PR #77 not yet re-reviewed (see row 095); not yet published to a production ERP"
 494,Product Lifecycle Assessment,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 495,Water Footprint,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 496,Recycling Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-497,EPR Management,ERP (EHS),external,PL-0500; PL-0510,"packaging mass by material in the spec release (PR #77, #81); not yet published to a production ERP"
+497,EPR Management,ERP (EHS),partial,PL-0500; PL-0510,"packaging mass by material in the spec release (PR #77, #81); open: PL-0500 review fixes from PR #77 not yet re-reviewed (see row 095); not yet published to a production ERP"
 498,Environmental Compliance,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 499,Safety Training,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 500,Occupational Health Records,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -530,8 +530,8 @@ row_id,title,owner_system,status,task_ids,evidence
 529,Insurance Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 530,Corporate Governance,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 531,IAM,ERP / company IdP,partial,PL-0506,"server token validation PR #94, desktop PKCE PR #97, DPAPI PR #102, revocation PR #106; Keycloak gate PASS with synthetic users; audience wiring, RFC 9207 iss, invalid_grant re-sign-in open"
-532,SSO,ERP / company IdP,partial,PL-0506,PKCE browser sign-in to realm povu PASS on gate stack (ERP_GATE_E2E_KEYCLOAK_V01.md); no production IdP yet
-533,RBAC,ERP / company IdP,partial,PL-0506; PL-0504,department roles from a token claim enforced on PackLab Server (packlab_server/oidc.py); Design Library honours server permissions (PR #109)
+532,SSO,ERP / company IdP,partial,PL-0506,"PKCE browser sign-in to realm povu PASS on gate stack (coordination/sessions/M21-C001/ERP_GATE_E2E_KEYCLOAK_V01.md); open PL-0506 software: audience wiring, RFC 9207 iss, invalid_grant re-sign-in, Studio sign-in wiring; no production IdP yet"
+533,RBAC,ERP / company IdP,partial,PL-0506; PL-0504,department roles from a token claim enforced on PackLab Server (server/src/packlab_server/oidc.py); Design Library honours server permissions (PR #109)
 534,MFA,Company IdP,external,PL-0506; PL-0510,step-up acr_values/max_age PR #104; password+TOTP sign-in PASS on gate realm; production IdP not available
 535,ITSM,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 536,IT Asset Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
@@ -539,14 +539,14 @@ row_id,title,owner_system,status,task_ids,evidence
 538,Server Monitoring,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 539,SIEM,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 540,Endpoint Security Integration,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-541,Backup Management,PackLab (own data) / ERP IT,partial,PL-0345; PL-0418 (checked); PL-0516; PL-0412,server backup/restore PR #108 (server/src/packlab_server/backup.py); not wired into launcher/installer; PL-0412 needs the factory library
+541,Backup Management,PackLab (own data) / ERP IT,partial,"PL-0345, PL-0418 (checked); PL-0516; PL-0412",server backup/restore PR #108 (server/src/packlab_server/backup.py); not wired into launcher/installer; PL-0412 needs the factory library
 542,Disaster Recovery,ERP IT / PackLab Server,partial,PL-0516,staged restore and runbook (docs/ecosystem/PL-0516_OPERATIONS.md); token/OIDC files need their own protected backup
 543,Secrets Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 544,Vulnerability Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 545,API Gateway,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 546,Integration Platform,ERP,partial,PL-0505; PL-0507; PL-0508; PL-0509; PL-0510,"contract tests vs ERP golden fixtures, sync agent PR #96/#98, server ERP outbox PR #107; publisher not run against a real ERP"
 547,Software License Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-548,Audit Logging,PackLab (local provenance) / ERP (enterprise log),partial,PL-0338 (checked),"append-only local audit (packaging_library_audit.py); approval events to the ERP audit log not built, no task"
+548,Audit Logging,PackLab (local provenance) / ERP (enterprise log),partial,PL-0338 (checked),"append-only local audit (apps/windows-studio/src/packlab_studio/packaging_library_audit.py); approval events to the ERP audit log not built, no task"
 549,Application Monitoring,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 550,Mobile Device Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 551,Business Intelligence,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)

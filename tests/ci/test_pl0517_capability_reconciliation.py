@@ -2,6 +2,7 @@
 
 import csv
 import re
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,10 +29,40 @@ def test_titles_match_the_capability_inventory() -> None:
     assert {int(r["row_id"]): r["title"] for r in _rows()} == titles
 
 
-def test_done_rows_have_no_open_task() -> None:
-    # ponytail: only explicit PL-nnnn tokens are checked, not the inside of "a..b" ranges.
+TASK_ID = r"PL-POVU-VAULT-\d{3}|IMG-V3-\d{2}|PL-\d{4}"
+
+
+def _ids(group: str) -> list[str]:
+    """Task ids in one ';' group; 'PL-0202..PL-0219' and 'IMG-V3-01..IMG-V3-04' are expanded."""
+    ids = []
+    for first, last in re.findall(rf"({TASK_ID})(?:\.\.((?:{TASK_ID})))?", group):
+        if not last:
+            ids.append(first)
+            continue
+        prefix, width = first.rsplit("-", 1)[0], len(first.rsplit("-", 1)[1])
+        lo, hi = int(first.rsplit("-", 1)[1]), int(last.rsplit("-", 1)[1])
+        assert last.startswith(prefix) and lo < hi, group
+        ids += [f"{prefix}-{n:0{width}d}" for n in range(lo, hi + 1)]
+    return ids
+
+
+def test_cited_tasks_exist_with_the_claimed_checkbox_state() -> None:
     tasks = (ROOT / "TASKS.md").read_text(encoding="utf-8")
-    open_ids = set(re.findall(r"^- \[ \] \*\*(PL-\d{4})\*\*", tasks, re.M))
+    state = dict(
+        (task, box) for box, task in re.findall(rf"^- \[([ x])\] \*\*({TASK_ID})\b", tasks, re.M)
+    )
     for row in _rows():
-        if row["status"] == "done":
-            assert not open_ids & set(re.findall(r"PL-\d{4}", row["task_ids"])), row["row_id"]
+        for group in filter(None, (g.strip() for g in row["task_ids"].split(";"))):
+            want = "x" if group.endswith("(checked)") else " "
+            assert row["status"] != "done" or want == "x", row["row_id"]
+            for task in _ids(group):
+                assert state.get(task) == want, (row["row_id"], task, state.get(task))
+
+
+def test_markdown_summary_counts_match_csv() -> None:
+    text = CSV_PATH.with_suffix(".md").read_text(encoding="utf-8")
+    shown = {
+        s: int(n) for s, n in re.findall(r"^\| (\w+) \| (\d+) \|$", text, re.M) if s in STATUSES
+    }
+    counts = Counter(r["status"] for r in _rows())
+    assert shown == {s: counts[s] for s in STATUSES}
