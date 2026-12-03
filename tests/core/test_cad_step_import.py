@@ -105,3 +105,51 @@ def test_bad_files_are_refused(tmp_path: Path, name: str, content: bytes, code: 
     path.write_bytes(content)
     with pytest.raises(StepImportError, match=code):
         import_step_reference(path)
+
+
+NIST = Path(__file__).resolve().parents[1] / "fixtures" / "nist_step" / "nist_ftc_11_asme1_rb.stp"
+
+
+def test_a_step_file_written_by_another_cad_system_imports() -> None:
+    """PL-0498 interop: NIST FTC-11 (AP203, a commercial CAD writer; see PROVENANCE.md)."""
+    import hashlib
+
+    assert hashlib.sha256(NIST.read_bytes()).hexdigest() == (
+        "a5abfea460499dc31bc812aca68917948a117565fea4f5a080e36eb32f39650d"
+    )
+    reference = import_step_reference(NIST)
+    assert reference.declared_length_units == ("millimetre",)
+    assert reference.solid_count == 1 and reference.brep_valid
+    assert all(math.isclose(a, b, abs_tol=1e-3) for a, b in zip(reference.size_mm, (63, 63, 3)))
+    assert reference.volume_mm3 is not None and 0 < reference.volume_mm3 < 63 * 63 * 3
+    record = reference.as_dict()
+    assert record["authority_class"] == "EXTERNAL_CAD_REFERENCE"
+    assert record["measured_by_packlab"] is False
+
+
+def test_faceted_only_and_kernel_failures_are_refusals(monkeypatch) -> None:  # noqa: ANN001
+    from packlab_core import cad_step_import
+
+    real = cad_step_import._occt()
+
+    class _NoBounds:  # what a faceted-only (tessellated) STEP gives: a void box
+        @staticmethod
+        def AddOptimal_s(*_args: object) -> None:  # noqa: N802
+            return None
+
+    monkeypatch.setattr(
+        cad_step_import,
+        "_occt",
+        lambda: {**real, "BRepBndLib": type("M", (), {"BRepBndLib": _NoBounds})},
+    )
+    with pytest.raises(StepImportError, match="step_import_no_exact_surfaces"):
+        import_step_reference(NIST)
+
+    class _Broken:
+        @staticmethod
+        def BRepCheck_Analyzer(*_args: object) -> None:  # noqa: N802
+            raise RuntimeError("Standard_ConstructionError")
+
+    monkeypatch.setattr(cad_step_import, "_occt", lambda: {**real, "BRepCheck": _Broken})
+    with pytest.raises(StepImportError, match="step_import_kernel_error: RuntimeError"):
+        import_step_reference(NIST)

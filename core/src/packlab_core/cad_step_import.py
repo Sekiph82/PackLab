@@ -95,6 +95,21 @@ def import_step_reference(
     if not (0.001 <= linear_deflection_mm <= 10.0 and 0.01 <= angular_deflection_rad <= 1.0):
         raise StepImportError("step_import_tessellation_invalid")
     occ = _occt()
+    try:
+        return _import(source, data, occ, linear_deflection_mm, angular_deflection_rad)
+    except (StepImportError, MemoryError):
+        raise
+    except Exception as error:  # an OCCT failure on a foreign file is a refusal, not a crash
+        raise StepImportError(f"step_import_kernel_error: {type(error).__name__}") from error
+
+
+def _import(
+    source: Path,
+    data: bytes,
+    occ: dict[str, Any],
+    linear_deflection_mm: float,
+    angular_deflection_rad: float,
+) -> StepImportReference:
     reader = occ["STEPControl"].STEPControl_Reader()
     if reader.ReadFile(str(source)) != occ["IFSelect"].IFSelect_RetDone:
         raise StepImportError("step_import_unreadable")
@@ -114,6 +129,8 @@ def import_step_reference(
     valid = bool(occ["BRepCheck"].BRepCheck_Analyzer(shape).IsValid())
     box = occ["Bnd"].Bnd_Box()
     occ["BRepBndLib"].BRepBndLib.AddOptimal_s(shape, box, False, False)
+    if box.IsVoid():  # faceted-only (tessellated) STEP: no exact surfaces to measure
+        raise StepImportError("step_import_no_exact_surfaces")
     bounds = tuple(float(v) for v in box.Get())
     volume_props = occ["GProp"].GProp_GProps()
     occ["BRepGProp"].BRepGProp.VolumeProperties_s(shape, volume_props)
@@ -163,7 +180,9 @@ def _declared_units(reader: Any, occ: dict[str, Any]) -> tuple[str, ...]:
     angles = occ["TColStd"].TColStd_SequenceOfAsciiString()
     solid_angles = occ["TColStd"].TColStd_SequenceOfAsciiString()
     reader.FileUnits(lengths, angles, solid_angles)
-    return tuple(lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1))
+    names = (lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1))
+    # e.g. CONVERSION_BASED_UNIT('inch') in some AP242 files: scaled right, but no name
+    return tuple(name or "unnamed_length_unit" for name in names)
 
 
 def _count(shape: Any, occ: dict[str, Any], kind: str) -> int:
