@@ -11,6 +11,7 @@ import hmac
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "design": frozenset({"read", "read_drafts", "edit", "release", "observe", "upload"}),
@@ -31,9 +32,17 @@ class AuthError(Exception):
 class Principal:
     user: str
     role: str
+    roles: tuple[str, ...] = ()  # every department role (OIDC): permissions are their union
 
     def can(self, permission: str) -> bool:
-        return permission in ROLE_PERMISSIONS.get(self.role, frozenset())
+        return any(
+            permission in ROLE_PERMISSIONS.get(role, frozenset())
+            for role in (self.role, *self.roles)
+        )
+
+
+class Authenticator(Protocol):
+    def authenticate(self, authorization: str | None) -> Principal: ...
 
 
 class TokenRegistry:
@@ -44,7 +53,8 @@ class TokenRegistry:
         for token_hash, entry in entries.items():
             role = entry.get("role", "")
             user = entry.get("user", "")
-            if role not in ROLE_PERMISSIONS or not user or len(token_hash) != 64:
+            reserved = user.startswith(("idp:", "service:"))  # OIDC principal names
+            if role not in ROLE_PERMISSIONS or not user or reserved or len(token_hash) != 64:
                 raise AuthError(f"invalid token entry for user {user!r}")
             self._entries[token_hash.lower()] = Principal(user=user, role=role)
 
@@ -66,4 +76,4 @@ class TokenRegistry:
         raise AuthError("invalid_token")
 
 
-__all__ = ["ROLE_PERMISSIONS", "AuthError", "Principal", "TokenRegistry"]
+__all__ = ["ROLE_PERMISSIONS", "AuthError", "Authenticator", "Principal", "TokenRegistry"]
