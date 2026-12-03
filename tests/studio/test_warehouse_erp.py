@@ -152,6 +152,7 @@ def test_register_and_plan_through_the_company_sign_in(
 
         view.sign_out()  # the ERP token was this person's: the next plan signs in again
         assert panel._token is None
+        _wait(qt_app, lambda: [r["token"] for r in idp.revocations] == ["rt-1"])  # at the IdP too
         panel.plan_button.click()
         _wait(qt_app, lambda: panel.plan_button.isEnabled())
         assert len(idp.seen_queries) == 2 and "acr_values" not in idp.seen_queries[-1]

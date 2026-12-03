@@ -34,6 +34,8 @@ class MockIdp(ThreadingHTTPServer):
         self.deny = False
         self.trailing_slash = False
         self.seen_queries: list[dict[str, str]] = []
+        self.revocation_endpoint: str | None = "/revoke"  # None: the IdP announces none
+        self.revocations: list[dict[str, str]] = []
 
     @property
     def issuer(self) -> str:
@@ -64,6 +66,17 @@ class _Idp(BaseHTTPRequestHandler):
                     "issuer": self.server.issuer,
                     "authorization_endpoint": base + "/authorize",
                     "token_endpoint": base + "/token",
+                    **(
+                        {
+                            "revocation_endpoint": (
+                                self.server.revocation_endpoint
+                                if self.server.revocation_endpoint.startswith("http")
+                                else base + self.server.revocation_endpoint
+                            )
+                        }
+                        if self.server.revocation_endpoint
+                        else {}
+                    ),
                 },
             )
             return
@@ -85,6 +98,12 @@ class _Idp(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         form = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(length).decode()).items()}
+        if urllib.parse.urlsplit(self.path).path == "/revoke":
+            self.server.revocations.append(form)
+            self.send_response(200)  # RFC 7009: empty 200, also for an unknown token
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if form["grant_type"] == "authorization_code":
             sent = self.server.codes.pop(form["code"], None)
             digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
@@ -218,3 +237,24 @@ def test_step_up_parameters_reach_the_idp(idp: MockIdp) -> None:
     sent = idp.seen_queries[-1]
     assert sent["acr_values"] == "urn:povu:acr:mfa" and sent["max_age"] == "300"
     assert sent["audience"] == "povu-erp-api"
+
+
+def test_revoke_signs_out_at_the_idp_and_never_fails_the_sign_out(idp: MockIdp) -> None:
+    """RFC 7009: the refresh token is revoked; no endpoint, an unsafe one or an unreachable
+    IdP only answer False."""
+    from packlab_core.desktop_signin import IdpEndpoints, revoke
+
+    endpoints = discover(idp.issuer, allow_loopback_http=True)
+    assert endpoints.revocation_endpoint == idp.issuer + "/revoke"
+    assert revoke(endpoints, "packlab-desktop", "rt-1") is True
+    assert idp.revocations == [
+        {"token": "rt-1", "token_type_hint": "refresh_token", "client_id": "packlab-desktop"}
+    ]
+    assert revoke(endpoints, "packlab-desktop", "") is False  # nothing to revoke
+    idp.revocation_endpoint = None
+    assert discover(idp.issuer, allow_loopback_http=True).revocation_endpoint is None
+    idp.revocation_endpoint = "http://idp.example/revoke"  # plain http, not loopback: unsafe
+    assert discover(idp.issuer, allow_loopback_http=True).revocation_endpoint is None
+    gone = IdpEndpoints(idp.issuer, "x", "y", "http://127.0.0.1:9/revoke")
+    assert revoke(gone, "packlab-desktop", "rt-1", timeout_s=2) is False
+    assert len(idp.revocations) == 1
