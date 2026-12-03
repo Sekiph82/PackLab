@@ -38,6 +38,7 @@ class MockErp(ThreadingHTTPServer):
         self.feed_events: list[dict[str, Any]] = []
         self.feed_expired = False
         self.client_versions: list[str | None] = []
+        self.put_authorizations: list[str | None] = []
         self.load_requests: list[dict[str, Any]] = []
         self.load_optimizer_missing = False
         self.load_request_invalid = False
@@ -240,8 +241,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(404, {"detail": "Not Found"})
 
     def do_PUT(self) -> None:  # noqa: N802
-        if not self._authorised():
-            return
+        # ERP 5c2f23ca: the signed single-use link alone authorizes the upload
+        self.server.put_authorizations.append(self.headers.get("Authorization"))
         artifact_id = urllib.parse.urlsplit(self.path).path.rsplit("/", 1)[-1]
         data = self._body()
         entry = next(a for a in self.server.artifacts.values() if a["id"] == artifact_id)
@@ -363,7 +364,8 @@ def test_the_token_never_goes_to_an_upload_host_other_than_erp(
         allow_loopback_http=True,
     )
     assert allowed.upload_artifact(_file(tmp_path, b"<svg>2</svg>"), "image/svg+xml", "dieline")
-    assert erp.client_versions[-2:] == [ec_client.CLIENT_VERSION, None]  # grant yes, PUT no
+    assert erp.client_versions[-1] == ec_client.CLIENT_VERSION  # the grant call
+    assert erp.put_authorizations and set(erp.put_authorizations) == {None}  # PUT: link only
 
 
 def test_real_error_shape_is_mapped(erp: MockErp, tmp_path: Path) -> None:
