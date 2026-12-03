@@ -109,7 +109,8 @@ class LibraryStore:
         self.uploads = self.root / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
         self._uploads_lock = threading.Lock()
-        self._session_locks: dict[str, threading.Lock] = {}
+        # a fixed set of locks, picked by upload id: never grows, whatever ids clients send
+        self._session_locks = [threading.Lock() for _ in range(64)]
         self._clock = clock
         # ponytail: one connection behind one lock = single writer; PostgreSQL if load demands.
         self._lock = threading.RLock()
@@ -231,7 +232,7 @@ class LibraryStore:
                 os.fsync(handle.fileno())
             received += len(chunk)
             meta["touched"] = self._clock()  # expiry counts from the last chunk
-            (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            _replace_text(folder / "meta.json", json.dumps(meta))
             if received < meta["size"]:
                 return {"upload_id": upload_id, "received": received, "complete": False}
             digest = hashlib.sha256()
@@ -240,7 +241,6 @@ class LibraryStore:
                     digest.update(block)
             if digest.hexdigest() != meta["sha256"]:
                 shutil.rmtree(folder, ignore_errors=True)
-                self._session_locks.pop(upload_id, None)
                 raise StoreError(422, "upload_sha256_mismatch")
             target = self._object_path(meta["sha256"])
             if not target.exists():
@@ -251,7 +251,6 @@ class LibraryStore:
                     if not target.exists():  # same content may have arrived meanwhile
                         raise
             shutil.rmtree(folder, ignore_errors=True)
-            self._session_locks.pop(upload_id, None)
         return {
             "upload_id": upload_id,
             "received": received,
@@ -260,8 +259,8 @@ class LibraryStore:
         }
 
     def _session_lock(self, upload_id: str) -> threading.Lock:
-        with self._uploads_lock:
-            return self._session_locks.setdefault(upload_id, threading.Lock())
+        digest = hashlib.sha256(upload_id.encode("utf-8", "replace")).digest()
+        return self._session_locks[digest[0] % len(self._session_locks)]
 
     def _upload(self, user: str, upload_id: str) -> tuple[Path, dict[str, Any]]:
         try:
@@ -280,20 +279,32 @@ class LibraryStore:
         return folder, meta
 
     def _sweep_uploads(self) -> list[dict[str, Any]]:
-        """Remove uploads idle past the TTL; return the meta of those still open."""
+        """Remove uploads idle past the TTL; return the meta of those still open. A session
+        whose lock is busy (a chunk is being written) is open by definition and skipped."""
         now = self._clock()
-        alive = []
+        alive: list[dict[str, Any]] = []
         for folder in self.uploads.iterdir():
+            lock = self._session_lock(folder.name)
+            if not lock.acquire(blocking=False):
+                alive.append({"user": None, "size": 0})  # counts toward the total cap
+                continue
             try:
-                meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-                stale = now - float(meta.get("touched", meta["created"])) > UPLOAD_TTL_S
-            except (OSError, ValueError, KeyError, TypeError):
-                stale = True
-            if stale:
-                shutil.rmtree(folder, ignore_errors=True)
-                self._session_locks.pop(folder.name, None)
-            else:
-                alive.append(meta)
+                try:
+                    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                    stale = now - float(meta.get("touched", meta["created"])) > UPLOAD_TTL_S
+                except (OSError, ValueError, KeyError, TypeError):
+                    # unreadable: stale only once the folder itself is old (never mid-write)
+                    meta = {"user": None, "size": 0}
+                    try:
+                        stale = time.time() - folder.stat().st_mtime > UPLOAD_TTL_S
+                    except OSError:
+                        stale = True
+                if stale:
+                    shutil.rmtree(folder, ignore_errors=True)
+                else:
+                    alive.append(meta)
+            finally:
+                lock.release()
         return alive
 
     def object_path(self, sha: str) -> Path:
@@ -633,3 +644,15 @@ def _digest(value: object) -> str:
 
 
 __all__ = ["METRIC_STATUSES", "OBSERVATION_KINDS", "LibraryStore", "Revision", "StoreError"]
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write a whole file at once: a reader sees the old or the new text, never half."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)

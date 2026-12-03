@@ -103,8 +103,12 @@ def test_caps_activity_expiry_bytes_and_a_busy_target(tmp_path: Path, monkeypatc
         real_replace = store_module.os.replace
 
         def busy(src: str, dst: object) -> None:
-            store_module.Path(dst).parent.mkdir(parents=True, exist_ok=True)  # type: ignore[arg-type]
-            store_module.Path(dst).write_bytes(DATA)  # type: ignore[arg-type]
+            target = store_module.Path(dst)  # type: ignore[arg-type]
+            if target.name != SHA:  # only the object file is busy
+                real_replace(src, dst)  # type: ignore[arg-type]
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(DATA)
             raise PermissionError("in use")
 
         monkeypatch.setattr(store_module.os, "replace", busy)
@@ -115,3 +119,71 @@ def test_caps_activity_expiry_bytes_and_a_busy_target(tmp_path: Path, monkeypatc
             store.upload_status("ann", "{" + upload_id + "}")
     finally:
         store.close()
+
+
+def test_a_sweep_never_removes_an_upload_in_progress(tmp_path: Path) -> None:
+    """Review V02 H1: another user opening an upload sweeps, but never a live session."""
+    import threading
+
+    store = LibraryStore(tmp_path)
+    try:
+        data = os.urandom(200 * 512)
+        sha = __import__("hashlib").sha256(data).hexdigest()
+        upload_id = store.begin_upload("dee", sha, len(data))["upload_id"]
+        stop = threading.Event()
+
+        def sweep() -> None:
+            while not stop.is_set():
+                with store._uploads_lock:
+                    store._sweep_uploads()
+
+        sweeper = threading.Thread(target=sweep)
+        sweeper.start()
+        try:
+            for offset in range(0, len(data), 512):
+                store.append_upload("dee", upload_id, offset, data[offset : offset + 512])
+        finally:
+            stop.set()
+            sweeper.join()
+        assert store.object_path(sha).read_bytes() == data
+    finally:
+        store.close()
+
+
+def test_lock_count_and_caps_stay_bounded(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Review V02 M4 and L5."""
+    import uuid
+
+    store = LibraryStore(tmp_path)
+    try:
+        for _ in range(2000):
+            with pytest.raises(StoreError):
+                store.upload_status("dee", str(uuid.uuid4()))
+        assert len(store._session_locks) == 64
+        half = store_module.MAX_UPLOAD_BYTES
+        store.begin_upload("big", "1" * 64, half)
+        store.begin_upload("big", "2" * 64, half)  # 16 GiB declared
+        with pytest.raises(StoreError, match="too_many_open_uploads"):
+            store.begin_upload("big", "3" * 64, 1)
+        monkeypatch.setattr(store_module, "MAX_OPEN_UPLOADS", 3)
+        store.begin_upload("c", "4" * 64, 1)
+        with pytest.raises(StoreError, match="too_many_open_uploads"):
+            store.begin_upload("d", "5" * 64, 1)
+    finally:
+        store.close()
+
+
+def test_an_oversized_chunk_is_refused(base: str) -> None:  # noqa: F811
+    design = Client(base, "design-token")
+    session = design.call("POST", "/v1/uploads", {"sha256": SHA, "size": len(DATA)}, key=None)[1]
+    import http.client
+    import urllib.parse
+
+    url = urllib.parse.urlsplit(base)
+    connection = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+    connection.putrequest("PUT", f"/v1/uploads/{session['upload_id']}?offset=0")
+    connection.putheader("Authorization", "Bearer design-token")
+    connection.putheader("Content-Length", str(store_module.MAX_CHUNK_BYTES + 1))
+    connection.endheaders()  # the server refuses on the declared size, before any body
+    assert connection.getresponse().status == 413
+    connection.close()
