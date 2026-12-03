@@ -704,7 +704,8 @@ class StudioMainWindow(QMainWindow):
                 self.start_build(
                     capture_id,
                     digest,
-                    navigate=self.navigation.current_route
+                    navigate=not self.parts_screen_open
+                    and self.navigation.current_route
                     in (Route.CAPTURE_INBOX, Route.RECONSTRUCTION),
                 )
                 if settings.auto_build.isChecked()
@@ -966,6 +967,7 @@ class StudioMainWindow(QMainWindow):
             result.status == "succeeded"
             and result.model_path is not None
             and self.navigation.current_route is Route.RECONSTRUCTION
+            and not self.parts_screen_open  # the owner stays on the parts screen
         ):
             self._open_in_viewer(result.model_path, note=result.message)
 
