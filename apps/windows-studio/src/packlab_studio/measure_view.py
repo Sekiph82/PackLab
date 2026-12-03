@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from packlab_core.calibration.mat_photo_check import mat_svg_path
+
 from . import measure_design as md
 from . import package_families as pf
 from .i18n import tr
@@ -188,6 +190,9 @@ class MeasureDesignView(QWidget):
         self.marker_button = button(
             "2. Scale from mat markers", "marker-scale", self.scale_from_markers
         )
+        self.save_mat_button = button(
+            "Save printable mat (A4 SVG)…", "save-mat", self.save_printable_mat
+        )
         self.point_a = QLineEdit()
         self.point_b = QLineEdit()
         self.known_mm = QDoubleSpinBox()
@@ -231,6 +236,7 @@ class MeasureDesignView(QWidget):
 
         scale_box = QGroupBox("Scale and upright")
         scale_form = QFormLayout(scale_box)
+        scale_form.addRow(self.save_mat_button)
         scale_form.addRow("Mat print check: 100 mm bar measures", self.bar_mm)
         scale_form.addRow(self.marker_button)
         scale_form.addRow("Manual point A (model units x, y, z)", self.point_a)
@@ -835,6 +841,22 @@ class MeasureDesignView(QWidget):
             return "measured"
 
         self._run("Measure", action)
+
+    def save_printable_mat(self) -> None:
+        """PL-0501: the versioned printable target; nominal geometry, never a physical check."""
+
+        target = self._choose_save(self, "packlab-a4-calibration-mat.svg")
+        if not target:
+            return
+
+        def action() -> str:
+            Path(target).write_bytes(mat_svg_path("a4").read_bytes())
+            return (
+                f"wrote {Path(target).name}: print at 100 % (actual size, no fit to page), "
+                "then measure the 100 mm bar with a ruler and enter it below"
+            )
+
+        self._run("Printable mat", action)
 
     def export_report(self) -> None:
         if self.measurements is None or self.frame is None:

@@ -33,3 +33,10 @@ verified by this builder pass.
 - Source version `1.0.1` restores that required black border cell.
 - Static regression now checks all four full 8 x 8 `DICT_APRILTAG_36h11` bitmaps, not only page/marker dimensions.
 - Any physical print made from v1.0.0 is dimensionally measurable but is not accepted for the four-marker PackLab capture contract; reprint from v1.0.1.
+
+## Getting the mat and checking a photo (PL-0501)
+
+- Studio: Measure & Design, "Save printable mat (A4 SVG)…" writes this versioned A4 source (the frozen build bundles `assets/calibration`).
+- CLI: `python -m packlab_core.calibration.mat_photo_check --export-mat mat.svg [--mat a3]` writes the source; `python -m packlab_core.calibration.mat_photo_check PHOTO --spacing-x-mm X --spacing-y-mm Y --marker-side-mm S` detects the four markers in one photo, fits the mat-mm to pixel homography and reports corner residual (mm), mm per pixel at the mat centre and the ruler print gate (`check_printed_mat_spacing`).
+- The report is always `METRIC_UNVERIFIED` / `PHYSICAL_EVIDENCE_PENDING`. A photo cannot see uniform or anisotropic print scaling, and the homography absorbs most of a single misplaced marker (only above about 4 mm on A4). The owner ruler record, the pre-use verification and the PL-0068/PL-0220 caliper benchmark stay the only physical evidence.
+- Tests (`tests/calibration/test_mat_photo_check.py`) use seeded synthetic renders of the real SVG with known homographies; they check the software math only.
