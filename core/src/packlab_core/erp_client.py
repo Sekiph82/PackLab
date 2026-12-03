@@ -37,6 +37,10 @@ from .load_plan import LOAD_PLAN_PATH, LoadPlan, parse_load_plan
 
 ERP_AUDIENCE = "povu-erp-api"
 CLIENT_VERSION = f"packlab/{__version__}"  # X-Client-Version for ERP sync health
+DEVICES_PATH = "/api/v1/identity/devices"
+PERSON_LOAD_PLAN_PATH = "/api/v1/logistics/load-plans/solve"  # a person (logistics.view)
+MFA_ACR = "urn:povu:acr:mfa"  # step-up asked for the first device registration
+STEP_UP_MAX_AGE_S = 300
 RELEASES_PATH = "/api/v1/ecosystem/packaging-releases"
 UPLOAD_REQUESTS_PATH = "/api/v1/ecosystem/artifacts/upload-requests"
 FEED_PATH = "/api/v1/sync/feed"
@@ -250,11 +254,33 @@ class ErpClient:
         return events
 
     def solve_load_plan(self, request: Mapping[str, Any]) -> LoadPlan:
-        """Ask ERP's shared load optimizer (scope ``load_plan.solve``) for a proposal; build
-        ``request`` with ``load_plan.load_plan_request``. 503 ``load_optimizer_not_configured``
-        and 422 ``invalid_load_request`` arrive as ErpRequestError."""
-        _status, answer = self._call("POST", self.base_url + LOAD_PLAN_PATH, _json(dict(request)))
+        """Ask ERP's shared load optimizer for a proposal; build ``request`` with
+        ``load_plan.load_plan_request``. A service account uses the sync route (scope
+        ``load_plan.solve``); a person's desktop (device_id set) the staff route (logistics.view).
+        503 ``load_optimizer_not_configured`` and 422 ``invalid_load_request`` arrive as
+        ErpRequestError."""
+        path = PERSON_LOAD_PLAN_PATH if self.device_id is not None else LOAD_PLAN_PATH
+        _status, answer = self._call("POST", self.base_url + path, _json(dict(request)))
         return parse_load_plan(answer, dict(request))
+
+    def register_device(self, name: str) -> str:
+        """Register this installation for the signed-in person (contract 7a, ERP f7f40214) and
+        return its device id, to be sent as X-Device-Id from then on. Called by a client
+        without a device id, right after a sign-in with a fresh second factor (acr
+        ``urn:povu:acr:mfa``, max_age 300 s); otherwise ERP answers 401 ``step_up_required``:
+        sign in again with step-up and retry."""
+        if self.device_id is not None:
+            raise ErpContractError("erp_device_already_registered")
+        label = name.strip()[:120]
+        if not label:
+            raise ErpContractError("erp_device_name_required")
+        _status, answer = self._call(
+            "POST", self.base_url + DEVICES_PATH, _json({"app": "packlab", "name": label})
+        )
+        device = answer.get("id") if isinstance(answer, dict) else None
+        if not isinstance(device, str) or not _is_uuid(device):
+            raise ErpRequestError(201, "device_answer_invalid", "no device id", False)
+        return device.lower()
 
     def _grant(self, artifact: Mapping[str, Any]) -> dict[str, Any]:
         status, grant = self._call(

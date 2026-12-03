@@ -33,6 +33,7 @@ class MockIdp(ThreadingHTTPServer):
         self.tamper_state = False
         self.deny = False
         self.trailing_slash = False
+        self.seen_queries: list[dict[str, str]] = []
 
     @property
     def issuer(self) -> str:
@@ -73,6 +74,7 @@ class _Idp(BaseHTTPRequestHandler):
         assert query["code_challenge_method"] == "S256" and query["response_type"] == "code"
         code = "code-" + query["state"][:8]
         self.server.codes[code] = query
+        self.server.seen_queries.append(query)
         answer = {"state": "forged" if self.server.tamper_state else query["state"]}
         answer.update({"error": "access_denied"} if self.server.deny else {"code": code})
         self.send_response(302)
@@ -199,3 +201,20 @@ def test_an_issuer_with_a_trailing_slash_is_matched_exactly(idp: MockIdp) -> Non
         sign_in(endpoints, "packlab-desktop", open_browser=_browser, timeout_s=10).access_token
         == "at-1"
     )
+
+
+def test_step_up_parameters_reach_the_idp(idp: MockIdp) -> None:
+    """ERP device registration asks for a fresh second factor (acr + max_age)."""
+    endpoints = discover(idp.issuer, allow_loopback_http=True)
+    sign_in(
+        endpoints,
+        "packlab-desktop",
+        audience="povu-erp-api",
+        acr_values="urn:povu:acr:mfa",
+        max_age_s=300,
+        open_browser=_browser,
+        timeout_s=10,
+    )
+    sent = idp.seen_queries[-1]
+    assert sent["acr_values"] == "urn:povu:acr:mfa" and sent["max_age"] == "300"
+    assert sent["audience"] == "povu-erp-api"

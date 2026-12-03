@@ -116,6 +116,8 @@ def sign_in(
     scope: str = "openid offline_access",
     *,
     audience: str | None = None,
+    acr_values: str | None = None,
+    max_age_s: int | None = None,
     open_browser: Callable[[str], object] = webbrowser.open,
     timeout_s: float = 300.0,
     clock: Callable[[], float] = time.time,
@@ -137,6 +139,10 @@ def sign_in(
     }
     if audience:
         params["audience"] = audience
+    if acr_values:  # step-up, e.g. "urn:povu:acr:mfa" for ERP device registration
+        params["acr_values"] = acr_values
+    if max_age_s is not None:  # a fresh authentication (auth_time) for step-up
+        params["max_age"] = str(int(max_age_s))
     joiner = "&" if "?" in endpoints.authorization_endpoint else "?"  # e.g. Azure B2C ?p=
     url = endpoints.authorization_endpoint + joiner + urllib.parse.urlencode(params)
     thread = threading.Thread(target=_serve_until_answer, args=(receiver, timeout_s), daemon=True)
