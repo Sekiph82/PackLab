@@ -182,7 +182,7 @@ def _declared_units(reader: Any, occ: dict[str, Any]) -> tuple[str, ...]:
     reader.FileUnits(lengths, angles, solid_angles)
     names = (lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1))
     # e.g. CONVERSION_BASED_UNIT('inch') in some AP242 files: scaled right, but no name
-    return tuple(name or "unnamed_conversion_based_unit" for name in names)
+    return tuple(name or "unnamed_length_unit" for name in names)
 
 
 def _count(shape: Any, occ: dict[str, Any], kind: str) -> int:

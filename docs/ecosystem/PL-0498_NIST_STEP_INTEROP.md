@@ -17,14 +17,15 @@ FTC-11 file is in the repository (`tests/fixtures/nist_step/`, see its PROVENANC
 files declare INCH and were scaled to millimetres (for example CTC-03, 16.5 in = 419.10 mm).
 `nist_ctc_05_asme1_ap242-e1.stp` declares `CONVERSION_BASED_UNIT('inch')`; its scaling is right
 (527.05 mm = 20.75 in), but the CAD reader returns no unit name for it, so PackLab now records
-`unnamed_conversion_based_unit` there instead of an empty name. One file, `nist_ftc_08_asme1_ap242-e1-tg.stp`
+`unnamed_length_unit` there instead of an empty name. One file, `nist_ftc_08_asme1_ap242-e1-tg.stp`
 (faceted/tessellated surfaces only, no exact B-rep), first crashed inside the CAD kernel
 (`Standard_ConstructionError: Bnd_Box is void`); PackLab now refuses it as
 `step_import_no_exact_surfaces`, and any other kernel failure on a foreign file is a
 `step_import_kernel_error` refusal instead of a crash.
 
 **Same part, different files:** volumes of one part across its AP203/AP242 files agree within 0.1 %
-for CTC-01, CTC-03, CTC-04, FTC-06, FTC-07, FTC-10 and FTC-11. FTC-09 differs by 0.45 % (and in size),
+for CTC-01, CTC-03, CTC-04, FTC-06, FTC-07 and FTC-10. FTC-11 differs by 0.12 % (6 vs 42 faces:
+different models), FTC-09 by 0.45 % (and in size),
 CTC-02 by 5.2 %, CTC-05 by 1.1 % and FTC/STC-08 by 29.8 % (STC-08 is a separate model
 set "based on the FTC") differ: these files come from different model revisions and sets (`rb`/`rc`/
 `rd`, FTC vs STC), so the difference is in the files, not a PackLab reading error. This record does
@@ -35,7 +36,8 @@ manufacturing authority). PMI (tolerances, annotations) is not read by PackLab.
 **Size column caveat:** "Size mm" is the bounding box of everything the file transfers, not of the
 part's solid. Some files carry extra non-solid geometry: AP203 CTC-01 is 1170 x 650 mm overall
 while its single solid is 800 x 450 mm (the AP242 file's size), and AP203-PMI CTC-05 is 722.63 mm
-overall against a 527.05 mm solid. Volumes are of the solids only. PackLab's `bounds_mm` can
+overall against a 527.05 mm solid. The extra geometry has no faces, so the volumes in those files equal
+the solid's volume (checked for CTC-01 and CTC-05). PackLab's `bounds_mm` can
 therefore overstate a part's size for such files (follow-up: bound the solids only).
 
 Volumes and sizes as computed by OCCT through PackLab:
@@ -62,7 +64,7 @@ Volumes and sizes as computed by OCCT through PackLab:
 | nist_ctc_02_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/637 | True | 680.00, 860.00, 400.00 | 45468680 |
 | nist_ctc_03_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/120 | True | 319.51, 533.56, 162.69 | 332123 |
 | nist_ctc_04_asme1_ap242-e1.stp | imported | millimetre | 1/484 | True | 500.00, 780.00, 161.96 | 17518472 |
-| nist_ctc_05_asme1_ap242-e1.stp | imported | unnamed_conversion_based_unit | 1/156 | True | 527.05, 558.80, 482.60 | 12694918 |
+| nist_ctc_05_asme1_ap242-e1.stp | imported | unnamed_length_unit | 1/156 | True | 527.05, 558.80, 482.60 | 12694918 |
 | nist_ftc_06_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/187 | True | 304.80, 97.79, 250.19 | 3323557 |
 | nist_ftc_07_asme1_ap242-e2.stp | imported | INCH | 1/306 | True | 352.02, 135.89, 263.12 | 1726618 |
 | nist_ftc_08_asme1_ap242-e1-tg.stp | refused: `step_import_no_exact_surfaces` | | | | | |
