@@ -181,7 +181,8 @@ def parse_load_plan(answer: object, request: dict[str, Any]) -> LoadPlan:
     try:
         bin_ids = {entry["id"] for entry in request["bins"]}
         item_ids = {entry["id"] for entry in request["items"]}
-    except (KeyError, TypeError) as error:
+        requested = {entry["id"]: _count(entry["copies"]) for entry in request["items"]}
+    except (KeyError, TypeError, LoadPlanError) as error:
         raise LoadPlanError("request_not_built_by_load_plan_request") from error
     try:
         bins = []
@@ -213,7 +214,6 @@ def parse_load_plan(answer: object, request: dict[str, Any]) -> LoadPlan:
         if isinstance(error, LoadPlanError):
             raise
         raise LoadPlanError("load_plan_malformed") from error
-    requested = {entry["id"]: entry["copies"] for entry in request["items"]}
     if any(not 1 <= v <= requested.get(k, 0) for k, v in plan.unplaced.items()):
         raise LoadPlanError("load_plan_bad_counts")
     return plan

@@ -130,6 +130,9 @@ def test_odd_answers_are_refused_not_crashed_on() -> None:
             parse_load_plan(bad, request)
     with pytest.raises(LoadPlanError, match="request_not_built"):
         parse_load_plan(_answer(), {"objective": "bin_packing"})
+    no_copies = {**request, "items": [{"id": "a"}]}
+    with pytest.raises(LoadPlanError, match="request_not_built"):
+        parse_load_plan(_answer(), no_copies)
 
 
 @pytest.mark.parametrize("limit", ["abc", True, -1.0, float("nan"), 60001.0])
