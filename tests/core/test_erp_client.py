@@ -315,6 +315,7 @@ def test_upload_then_release_round_trip_on_the_mock(erp: MockErp, tmp_path: Path
     )
     assert client.import_packaging_release(release)[0] is False  # idempotent on release_id
     assert erp.tokens_issued == 1  # cached
+    assert erp.put_authorizations == [None]  # the PUT to ERP's own address: link only
     assert "s3cret" not in repr(token)
     # ERP's sync health screen reads the client version from every call (M57.S03.T009)
     assert erp.client_versions and set(erp.client_versions) == {ec_client.CLIENT_VERSION}
