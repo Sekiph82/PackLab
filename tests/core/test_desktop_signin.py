@@ -272,20 +272,24 @@ def test_revoke_signs_out_at_the_idp_and_never_fails_the_sign_out(idp: MockIdp) 
 
 
 @pytest.mark.parametrize(
-    ("supported", "sent", "accepted"),
+    ("supported", "sent", "accepted", "deny"),
     [
-        (False, None, True),  # an IdP without RFC 9207: no iss, nothing to check
-        (False, "same", True),
-        (False, "http://evil.example", False),  # mix-up: another IdP's answer
-        (False, "", False),
-        (True, "same", True),
-        (True, None, False),  # the IdP promised iss and the answer has none
+        (False, None, True, False),  # an IdP without RFC 9207: no iss, nothing to check
+        (False, "same", True, False),
+        (False, "http://evil.example", False, False),  # mix-up: another IdP's answer
+        (False, "", False, False),
+        (True, "same", True, False),
+        (True, None, False, False),  # the IdP promised iss and the answer has none
+        # review V01 F1: iss is checked before an error answer is trusted
+        (False, "http://evil.example", False, True),
+        (True, None, False, True),
     ],
 )
 def test_rfc9207_the_authorization_answer_must_come_from_this_issuer(
-    idp: MockIdp, supported: bool, sent: str | None, accepted: bool
+    idp: MockIdp, supported: bool, sent: str | None, accepted: bool, deny: bool
 ) -> None:
     idp.iss_supported = supported
+    idp.deny = deny
     idp.send_iss = idp.issuer if sent == "same" else sent
     endpoints = discover(idp.issuer, allow_loopback_http=True)
     assert endpoints.authorization_response_iss_parameter_supported is supported

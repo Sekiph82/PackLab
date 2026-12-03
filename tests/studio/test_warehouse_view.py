@@ -390,3 +390,51 @@ def test_a_refused_refresh_forgets_the_saved_sign_in_and_asks_again(
         qt_app.processEvents()
         idp.shutdown()
         idp.server_close()
+
+
+def test_an_old_sign_ins_refusal_never_deletes_a_newer_saved_sign_in(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch,  # noqa: ANN001
+) -> None:
+    """Review V01 F2/F3: invalid_grant of an older session (a late token source, or a resume
+    that loses the race to a new sign-in) leaves the newer saved sign-in alone."""
+    import threading
+
+    from packlab_core import secure_store
+    from packlab_core.desktop_signin import INVALID_GRANT, IdpEndpoints, SignInError, TokenSet
+    from packlab_studio import warehouse_view
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    path = tmp_path / "signin.dpapi"
+    endpoints = IdpEndpoints(
+        "https://idp.example", "https://idp.example/a", "https://idp.example/t"
+    )
+    view = WarehouseView(tmp_path)
+    old = view._token_source(
+        "https://srv.example", endpoints, "app", "idp|a", TokenSet("a", 9e9, "rt-a")
+    )
+    view._end_session()
+    view._token_source("https://srv.example", endpoints, "app", "idp|b", TokenSet("b", 9e9, "rt-b"))
+    old.on_refresh(TokenSet("a", 9e9, None))  # F2: the old session's invalid_grant
+    assert secure_store.load(path)["refresh_token"] == "rt-b"
+
+    # F3: a resume whose refresh is refused after a new sign-in was saved meanwhile
+    refreshing, release = threading.Event(), threading.Event()
+
+    def refused_refresh(*_args: object, **_kwargs: object) -> None:
+        refreshing.set()
+        release.wait(5)
+        raise SignInError(INVALID_GRANT)
+
+    monkeypatch.setattr(warehouse_view, "discover", lambda *_a, **_k: endpoints)
+    monkeypatch.setattr(warehouse_view, "refresh", refused_refresh)
+    resumed = WarehouseView(tmp_path)  # the saved rt-b: resumes on the next event loop turn
+    _wait(qt_app, refreshing.is_set)
+    resumed._token_source(
+        "https://srv.example", endpoints, "app", "idp|c", TokenSet("c", 9e9, "rt-c")
+    )
+    release.set()
+    _wait(qt_app, lambda: "sign in again" in resumed.status_label.text())
+    assert secure_store.load(path)["refresh_token"] == "rt-c"

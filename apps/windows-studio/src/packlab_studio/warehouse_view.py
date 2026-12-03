@@ -212,7 +212,9 @@ class WarehouseView(QWidget):
         self.status_label.setText(tr("Resuming your sign-in..."))
 
         me, bridge, loopback = self._me, self.bridge, self.allow_loopback_http
-        signin_path = self._signin_path()
+        signin_path, lock = self._signin_path(), self._session_lock
+        with lock:
+            session = self._session  # a sign-in started meanwhile is never deleted
 
         def work() -> None:
             try:
@@ -224,8 +226,14 @@ class WarehouseView(QWidget):
                 source = me._token_source(server, endpoints, app, identity, tokens)
                 _emit(bridge.signed_in, (server, source, identity))
             except Exception as error:  # noqa: BLE001 - any failure: sign in again
-                if str(error) == INVALID_GRANT:
-                    secure_store.delete(signin_path)  # refused for good: never retried
+                if str(error) == INVALID_GRANT:  # refused for good: never retried
+                    with lock:
+                        try:
+                            current = me._session
+                        except ReferenceError:  # the page is gone
+                            current = None
+                        if current == session:
+                            secure_store.delete(signin_path)
                 # unreachable or failing IdP (offline start): the saved sign-in stays
                 _emit(
                     bridge.failed,
