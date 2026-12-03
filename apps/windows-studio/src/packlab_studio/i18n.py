@@ -711,6 +711,8 @@ TURKISH: dict[str, str] = {
     "Server address": "Sunucu adresi",
     "Company sign-in (issuer)": "Şirket girişi (issuer)",
     "Desktop app id": "Masaüstü uygulama kimliği",
+    "Server audience": "Sunucu hedef kitlesi (audience)",
+    "only if your company sign-in needs one": "yalnızca şirket girişiniz istiyorsa",
     "Released revision": "Yayınlanan revizyon",
     "Observations": "Gözlemler",
     "Inspection": "Muayene",

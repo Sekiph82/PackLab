@@ -29,6 +29,9 @@ from .erp_client import _NO_REDIRECT_OPENER, _check_url, _exchange
 from .erp_contract import ErpContractError
 
 REFRESH_MARGIN_S = 60.0
+# the IdP refused the refresh token for good (expired, revoked, reused): sign in again.
+# Anything else (IdP unreachable, 5xx) is temporary and the refresh token is kept.
+INVALID_GRANT = "token_refused: invalid_grant"
 
 
 class SignInError(Exception):
@@ -48,6 +51,8 @@ class IdpEndpoints:
     authorization_endpoint: str
     token_endpoint: str
     revocation_endpoint: str | None = None  # RFC 7009, when the IdP announces one
+    # RFC 9207: the IdP promises ``iss`` in every authorization response
+    authorization_response_iss_parameter_supported: bool = False
 
 
 def discover(
@@ -66,6 +71,9 @@ def discover(
         ),
         token_endpoint=_safe_url(str(document.get("token_endpoint", "")), allow_loopback_http),
         revocation_endpoint=_optional_url(document.get("revocation_endpoint"), allow_loopback_http),
+        authorization_response_iss_parameter_supported=(
+            document.get("authorization_response_iss_parameter_supported") is True
+        ),
     )
 
 
@@ -97,7 +105,9 @@ class _Callback(http.server.BaseHTTPRequestHandler):
         if url.path != "/callback" or self.server.answer is not None:
             self.send_error(404)
             return
-        query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items() if v}
+        query = {
+            k: v[0] for k, v in urllib.parse.parse_qs(url.query, keep_blank_values=True).items()
+        }
         state = query.get("state", "").encode("utf-8", "replace")
         if not secrets.compare_digest(state, self.server.expected_state):
             # not this sign-in's answer (another local process, a stale tab): keep waiting
@@ -159,6 +169,11 @@ def sign_in(
     answer = receiver.answer
     if answer is None:
         raise SignInError("signin_timed_out")
+    # RFC 9207 (mix-up defence): an ``iss`` must be exactly this IdP's; an IdP that
+    # promises ``iss`` must send it. Checked before anything else in the answer is used.
+    if "iss" in answer or endpoints.authorization_response_iss_parameter_supported:
+        if answer.get("iss") != endpoints.issuer:
+            raise SignInError("idp_issuer_mismatch")
     if "error" in answer:
         raise SignInError("idp_refused: " + answer["error"][:60])
     code = answer.get("code", "")
@@ -239,7 +254,8 @@ class TokenSource:
             tokens,
             clock,
         )
-        self.on_refresh = on_refresh  # e.g. keep a rotated refresh token in the secure store
+        # e.g. keep a rotated refresh token in the secure store; refresh_token None: forget it
+        self.on_refresh = on_refresh
         self._lock = threading.Lock()
 
     def revoke(self) -> bool:
@@ -252,7 +268,17 @@ class TokenSource:
     def __call__(self) -> str:
         with self._lock:
             if self.clock() > self.tokens.expires_at - REFRESH_MARGIN_S:
-                self.tokens = refresh(self.endpoints, self.app_client_id, self.tokens, self.clock)
+                try:
+                    fresh = refresh(self.endpoints, self.app_client_id, self.tokens, self.clock)
+                except SignInError as error:
+                    if str(error) == INVALID_GRANT:
+                        # refused for good: never asked again (next call: signin_required),
+                        # and ``on_refresh`` sees no refresh token, so the saved one goes too
+                        self.tokens = TokenSet(self.tokens.access_token, self.tokens.expires_at)
+                        if self.on_refresh is not None:
+                            self.on_refresh(self.tokens)
+                    raise  # any other error keeps the refresh token for the next try
+                self.tokens = fresh
                 if self.on_refresh is not None:
                     self.on_refresh(self.tokens)
             return self.tokens.access_token
@@ -315,6 +341,7 @@ def _safe_url(url: str, allow_loopback_http: bool) -> str:
 
 
 __all__ = [
+    "INVALID_GRANT",
     "IdpEndpoints",
     "SignInError",
     "TokenSet",

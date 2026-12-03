@@ -34,7 +34,14 @@ from PySide6.QtWidgets import (
 )
 
 from packlab_core import secure_store
-from packlab_core.desktop_signin import TokenSet, TokenSource, discover, refresh, sign_in
+from packlab_core.desktop_signin import (
+    INVALID_GRANT,
+    TokenSet,
+    TokenSource,
+    discover,
+    refresh,
+    sign_in,
+)
 from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
@@ -80,6 +87,10 @@ class WarehouseView(QWidget):
         self.issuer = QLineEdit(settings.get("issuer", ""), self)
         self.issuer.setPlaceholderText("https://login.example.com/realms/povu")
         self.app_client = QLineEdit(settings.get("app_client", "packlab-desktop"), self)
+        # the server's configured OIDC audience, for IdPs that take it from the request
+        # (Auth0); empty: none is sent (Keycloak puts it in the token by client scope)
+        self.audience = QLineEdit(settings.get("server_audience", ""), self)
+        self.audience.setPlaceholderText(tr("only if your company sign-in needs one"))
         self.sign_in_button = QPushButton(tr("Sign in"), self)
         self.sign_in_button.setObjectName("packlab.warehouse.signin")
         self.sign_in_button.clicked.connect(self.start_sign_in)
@@ -97,6 +108,7 @@ class WarehouseView(QWidget):
         form.addRow(tr("Server address"), self.server_url)
         form.addRow(tr("Company sign-in (issuer)"), self.issuer)
         form.addRow(tr("Desktop app id"), self.app_client)
+        form.addRow(tr("Server audience"), self.audience)
         buttons = QHBoxLayout()
         buttons.addWidget(self.sign_in_button)
         buttons.addWidget(self.sync_button)
@@ -163,7 +175,10 @@ class WarehouseView(QWidget):
         if not (server and issuer and app):
             self._show_failure(tr("Enter the server address, the company sign-in and the app id."))
             return
-        self._save_settings({"server_url": server, "issuer": issuer, "app_client": app})
+        audience = self.audience.text().strip()
+        self._save_settings(
+            {"server_url": server, "issuer": issuer, "app_client": app, "server_audience": audience}
+        )
         # maybe another person: the previous sign-ins are revoked first, in order, so a
         # grant-wide revocation can never cancel the new sign-in
         previous = [self.erp.forget(revoke=False), self._signed_token]
@@ -179,7 +194,7 @@ class WarehouseView(QWidget):
                 revoke_token(old)
             try:
                 endpoints = discover(issuer, allow_loopback_http=loopback)
-                tokens = sign_in(endpoints, app)
+                tokens = sign_in(endpoints, app, audience=audience or None)
                 identity = f"{endpoints.issuer}|{_subject(tokens.access_token)}"
                 source = me._token_source(server, endpoints, app, identity, tokens)
                 _emit(bridge.signed_in, (server, source, identity))
@@ -209,9 +224,9 @@ class WarehouseView(QWidget):
                 source = me._token_source(server, endpoints, app, identity, tokens)
                 _emit(bridge.signed_in, (server, source, identity))
             except Exception as error:  # noqa: BLE001 - any failure: sign in again
-                if str(error).startswith(("token_refused", "idp_discovery_failed")):
-                    secure_store.delete(signin_path)  # refused: never retried
-                # unreachable IdP (offline start): the saved sign-in stays for next time
+                if str(error) == INVALID_GRANT:
+                    secure_store.delete(signin_path)  # refused for good: never retried
+                # unreachable or failing IdP (offline start): the saved sign-in stays
                 _emit(
                     bridge.failed,
                     tr("saved sign-in expired: sign in again ({e})").format(
@@ -257,14 +272,15 @@ class WarehouseView(QWidget):
         def keep(fresh: TokenSet) -> None:
             # a late refresh of an older sign-in (after Sign out, or another person signed in)
             # must never write the saved sign-in again
-            if not fresh.refresh_token:
-                return
             with lock:
                 try:
                     current = me._session
                 except ReferenceError:  # the page is gone
                     return
                 if session != current:
+                    return
+                if not fresh.refresh_token:  # none, or the IdP refused it (invalid_grant)
+                    secure_store.delete(signin_path)
                     return
                 secure_store.save(
                     signin_path,

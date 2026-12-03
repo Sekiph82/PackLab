@@ -293,3 +293,100 @@ def test_a_new_sign_in_first_revokes_the_previous_ones_in_order(
     finally:
         idp.shutdown()
         idp.server_close()
+
+
+def test_the_server_audience_setting_reaches_the_idp_only_when_set(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch,  # noqa: ANN001
+) -> None:
+    """Auth0-style IdPs need the server's audience in the request; Keycloak (scopes) none."""
+    from packlab_core.desktop_signin import IdpEndpoints, SignInError
+    from packlab_studio import warehouse_view
+    from packlab_studio.server_settings import load_settings
+
+    sent: list[object] = []
+
+    def fake_sign_in(_endpoints: object, _app: str, **kwargs: object) -> None:
+        sent.append(kwargs.get("audience"))
+        raise SignInError("test_stops_here")
+
+    endpoints = IdpEndpoints(
+        "https://idp.example", "https://idp.example/a", "https://idp.example/t"
+    )
+    monkeypatch.setattr(warehouse_view, "discover", lambda *_a, **_k: endpoints)
+    monkeypatch.setattr(warehouse_view, "sign_in", fake_sign_in)
+    view = WarehouseView(tmp_path)
+    view.server_url.setText("https://pl.example")
+    view.issuer.setText("https://idp.example")
+    view.audience.setText(" packlab-server-api ")
+    view.start_sign_in()
+    _wait(qt_app, lambda: "test_stops_here" in view.status_label.text())
+    assert load_settings(tmp_path)["server_audience"] == "packlab-server-api"
+    assert WarehouseView(tmp_path).audience.text() == "packlab-server-api"  # kept
+    view.audience.setText("")
+    view.status_label.setText("")
+    view.start_sign_in()
+    _wait(qt_app, lambda: "test_stops_here" in view.status_label.text())
+    assert sent == ["packlab-server-api", None]
+
+
+def test_a_refused_refresh_forgets_the_saved_sign_in_and_asks_again(
+    qt_app,
+    base: str,
+    tmp_path: Path,  # noqa: ANN001
+) -> None:
+    """invalid_grant while syncing: the DPAPI refresh token is dropped, the page asks to sign
+    in again and the IdP is not asked in a loop; an IdP that is down keeps it."""
+    import threading
+
+    from tests.core.test_desktop_signin import MockIdp
+
+    from packlab_core import secure_store
+    from packlab_core.desktop_signin import SignInError, TokenSet, discover
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    idp = MockIdp()
+    threading.Thread(target=idp.serve_forever, daemon=True).start()
+    views: list[WarehouseView] = []
+    path = tmp_path / "signin.dpapi"
+    try:
+        endpoints = discover(idp.issuer, allow_loopback_http=True)
+        view = WarehouseView(tmp_path)
+        views.append(view)
+        source = view._token_source(
+            base, endpoints, "packlab-desktop", "idp|wally", TokenSet("old", 0.0, "revoked")
+        )
+        assert secure_store.load(path)["refresh_token"] == "revoked"
+        view.connect_with(base, source, "idp|wally", allow_loopback_http=True)
+        _wait(qt_app, lambda: "sign in again" in view.status_label.text())
+        assert secure_store.load(path) is None and view.loop is None
+        assert view.sign_in_button.isEnabled()
+        posts = idp.token_posts
+        with pytest.raises(SignInError, match="signin_required"):
+            source()
+        assert idp.token_posts == posts  # no silent refresh loop
+
+        # an IdP that is down at start (503): the saved sign-in is kept for next time
+        saved = {
+            "server_url": base,
+            "issuer": idp.issuer,
+            "app_client": "packlab-desktop",
+            "identity": "idp|wally",
+            "refresh_token": "rt-1",
+        }
+        secure_store.save(path, saved)
+        idp.refresh_status = 503
+        down = WarehouseView(tmp_path)
+        views.append(down)
+        down.allow_loopback_http = True
+        _wait(qt_app, lambda: "sign in again" in down.status_label.text())
+        assert secure_store.load(path) == saved
+    finally:
+        for page in views:
+            page.mark_closed()
+            page.disconnect_sync()
+        qt_app.processEvents()
+        idp.shutdown()
+        idp.server_close()
