@@ -61,13 +61,22 @@ class DesignLibrary:
     def checkin(self, item_id: str) -> None:
         self._call("POST", f"{_path(item_id)}/checkin", {})
 
-    def save(self, item_id: str, expected_version: int, payload: dict[str, Any]) -> dict[str, Any]:
-        body = {"expected_version": expected_version, "payload": payload, "assets": []}
+    def save(
+        self,
+        item_id: str,
+        expected_version: int,
+        payload: dict[str, Any],
+        assets: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """``assets`` replaces the draft's list: pass the loaded ones to keep them."""
+        body = {"expected_version": expected_version, "payload": payload, "assets": assets or []}
         return self._write("PUT", f"{_path(item_id)}/draft", body)
 
     def release(
         self, item_id: str, expected_version: int, metric_status: str = "DESIGN_NOMINAL"
     ) -> dict[str, Any]:
+        if metric_status not in RELEASE_METRIC_STATUSES:
+            raise ValueError(f"metric_status must be one of {RELEASE_METRIC_STATUSES}")
         body = {"expected_version": expected_version, "metric_status": metric_status}
         return self._write("POST", f"{_path(item_id)}/release", body)
 
@@ -79,9 +88,9 @@ class DesignLibrary:
         except ServerError as error:
             if error.status == 0 or error.status >= 500:
                 raise  # no definite answer: the retry of this same edit reuses the key
-            del self._keys[request]
+            self._keys.pop(request, None)  # a concurrent identical write may have answered
             raise
-        del self._keys[request]
+        self._keys.pop(request, None)
         return answer
 
     def _call(

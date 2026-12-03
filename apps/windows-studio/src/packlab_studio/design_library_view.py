@@ -9,6 +9,7 @@ latest" loads the newer version. The server enforces all of it; the page only sh
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from collections.abc import Callable
@@ -29,10 +30,11 @@ from PySide6.QtWidgets import (
 )
 
 from packlab_core.design_library import RELEASE_METRIC_STATUSES, DesignConflict, DesignLibrary
-from packlab_core.desktop_signin import TokenSource, discover, sign_in
+from packlab_core.desktop_signin import TokenSet, TokenSource, discover, sign_in
 from packlab_core.server_sync import PackLabServerClient, ServerError
 
 from .i18n import tr
+from .server_settings import load_settings, save_settings
 from .warehouse_erp import _emit
 
 METRIC_LABELS = {"DESIGN_NOMINAL": "Design nominal", "METRIC_UNVERIFIED": "Metric unverified"}
@@ -58,9 +60,10 @@ class DesignLibraryView(QWidget):
         self.bridge.done.connect(self._finished)
         self.allow_loopback_http = False  # tests only: a local http IdP and server
         self._items: list[dict[str, Any]] = []
+        self._running = 0  # requests in flight
         self._editing: dict[str, Any] | None = None  # the item as loaded into the editor
 
-        settings = self._load_settings()
+        settings = load_settings(self.data_root)  # shared with the Warehouse page
         self.server_url = QLineEdit(settings.get("server_url", ""), self)
         self.server_url.setPlaceholderText("https://packlab.example.com")
         self.issuer = QLineEdit(settings.get("issuer", ""), self)
@@ -153,7 +156,7 @@ class DesignLibraryView(QWidget):
         if not (server and issuer):
             self.status_label.setText(tr("Enter the server address and the company sign-in."))
             return
-        self._save_settings({"server_url": server, "issuer": issuer})
+        save_settings(self.data_root, {"server_url": server, "issuer": issuer})
         self.sign_in_button.setEnabled(False)
         self.status_label.setText(tr("Signing in: finish in your browser."))
         bridge, loopback, app = self.bridge, self.allow_loopback_http, self.app_client
@@ -163,8 +166,9 @@ class DesignLibraryView(QWidget):
             # page keeps the saved one, so two pages never rotate the same refresh token
             try:
                 endpoints = discover(issuer, allow_loopback_http=loopback)
-                source = TokenSource(endpoints, app, sign_in(endpoints, app))
-                _emit(bridge.done, ("signed_in", None, (server, source, endpoints.issuer)))
+                tokens = sign_in(endpoints, app)
+                source = TokenSource(endpoints, app, tokens)
+                _emit(bridge.done, ("signed_in", None, (server, source, _shown_name(tokens))))
             except Exception as error:  # noqa: BLE001 - any failure re-enables Sign in
                 _emit(bridge.done, ("signed_in", None, error))
 
@@ -188,11 +192,17 @@ class DesignLibraryView(QWidget):
             return
         self.library, self.identity, self._editing = DesignLibrary(client), identity, None
         self._set_connected(True)
-        self.status_label.setText(tr("Connected ({who}).").format(who=identity))
+        self.status_label.setText(
+            tr("Connected as {who}.").format(who=identity) if identity else tr("Connected.")
+        )
         self.refresh()
 
     def _set_connected(self, connected: bool) -> None:
         self.sign_in_button.setEnabled(True)
+        self._running = 0
+        self._enable_actions(connected)
+
+    def _enable_actions(self, enabled: bool) -> None:
         for button in (
             self.refresh_button,
             self.create_button,
@@ -202,7 +212,7 @@ class DesignLibraryView(QWidget):
             self.reload_button,
             self.release_button,
         ):
-            button.setEnabled(connected)
+            button.setEnabled(enabled)
 
     # --- actions -----------------------------------------------------------------------------
     def refresh(self) -> None:
@@ -227,8 +237,9 @@ class DesignLibraryView(QWidget):
         if (item := self._needs_item()) is None:
             return
         payload = {**_head(item).get("payload", {}), "note": self.note.text()}
+        assets = list(_head(item).get("assets", []))  # a note edit keeps the draft's files
         version = int(item["version"])  # the version this person loaded: never a newer one
-        self._run("saved", lambda lib: lib.save(item["id"], version, payload))
+        self._run("saved", lambda lib: lib.save(item["id"], version, payload, assets))
 
     def release(self) -> None:
         if (item := self._needs_item()) is None:
@@ -253,6 +264,8 @@ class DesignLibraryView(QWidget):
         library, bridge = self.library, self.bridge  # never the page: workers hold no widget
         if library is None:
             return
+        self._running += 1
+        self._enable_actions(False)  # one request at a time: no double click, no double write
 
         def work() -> None:
             try:
@@ -280,8 +293,19 @@ class DesignLibraryView(QWidget):
             return
         if library is not self.library:  # an answer for an earlier connection
             return
+        self._running = max(0, self._running - 1)
+        if self._running == 0:
+            self._enable_actions(True)
         if isinstance(result, DesignConflict):
-            self._show_conflict(result)
+            self._show_conflict(action, result)
+            return
+        if isinstance(result, ServerError) and (result.status == 0 or result.status >= 500):
+            self.message.setText(
+                tr(
+                    "The server did not answer ({reason}). Press the same button again: "
+                    "a retry is applied only once."
+                ).format(reason=result.code)
+            )
             return
         if isinstance(result, Exception):
             self.message.setText(tr("The server refused: {reason}").format(reason=str(result)))
@@ -315,8 +339,10 @@ class DesignLibraryView(QWidget):
             self.message.setText(tr("Checked in."))
         self.refresh()
 
-    def _show_conflict(self, conflict: DesignConflict) -> None:
-        if conflict.holder:
+    def _show_conflict(self, action: str, conflict: DesignConflict) -> None:
+        if conflict.holder and action in ("checked_out", "checked_in"):
+            text = tr("Not changed: {who} has this item checked out.").format(who=conflict.holder)
+        elif conflict.holder:
             text = tr("Not saved: {who} has this item checked out.").format(who=conflict.holder)
         else:
             text = tr(
@@ -363,21 +389,16 @@ class DesignLibraryView(QWidget):
         self._editing = item
         self.note.setText(str(_head(item).get("payload", {}).get("note", "")))
 
-    # --- settings (shared with the Warehouse page) -------------------------------------------
-    def _settings_path(self) -> Path:
-        return self.data_root / "server.json"
 
-    def _load_settings(self) -> dict[str, str]:
-        try:
-            value = json.loads(self._settings_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return {k: str(v) for k, v in value.items()} if isinstance(value, dict) else {}
-
-    def _save_settings(self, values: dict[str, str]) -> None:
-        merged = {**self._load_settings(), **values}
-        self.data_root.mkdir(parents=True, exist_ok=True)
-        self._settings_path().write_text(json.dumps(merged), encoding="utf-8")
+def _shown_name(tokens: TokenSet) -> str:
+    """The person's name from the ID token, for the status line only: read WITHOUT
+    verification and never used for access (the server checks the access token)."""
+    try:
+        body = (tokens.id_token or "").split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        return str(claims.get("preferred_username") or claims.get("name") or "")
+    except (IndexError, ValueError, TypeError, AttributeError):
+        return ""
 
 
 def _head(item: dict[str, Any]) -> dict[str, Any]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -130,3 +131,42 @@ def test_observer_role_sees_no_drafts_and_cannot_edit(server: str) -> None:
         wally.save(item["id"], 1, {"note": "x"})
     assert forbidden.value.status == 403
     assert {i["name"] for i in dee.items()} == {"Case", "Draft label"}
+
+
+def test_a_note_save_can_keep_the_draft_files(server: str) -> None:
+    dee = library(server, "design-token")
+    sha = dee.client.call("POST", "/v1/objects", raw=b"mesh bytes")[1]["sha256"]
+    body = {"kind": "bottle", "name": "With mesh", "payload": {}, "assets": [sha]}
+    item = dee.client.call("POST", "/v1/items", body, key="create-with-mesh")[1]
+    kept = dee.save(item["id"], item["version"], {"note": "n"}, [sha])
+    assert kept["revisions"][-1]["assets"] == [sha]
+
+
+class _SendTogether(PackLabServerClient):
+    """Every PUT waits until all eight are about to be sent: they truly overlap."""
+
+    gate = threading.Barrier(8)
+
+    def call(self, method: str, path: str, body: object = None, **kw: Any) -> tuple[int, Any]:
+        if method == "PUT":
+            self.gate.wait(timeout=10)
+        return super().call(method, path, body, **kw)
+
+
+def test_concurrent_identical_saves_apply_once_without_errors(server: str) -> None:
+    dee = DesignLibrary(_SendTogether(server, lambda: "design-token", allow_loopback_http=True))
+    item = dee.create("jar", "Jar", {})
+    with ThreadPoolExecutor(8) as pool:
+        answers = list(
+            pool.map(lambda _: dee.save(item["id"], item["version"], {"note": "same"}), range(8))
+        )
+    assert {a["version"] for a in answers} == {item["version"] + 1}
+    assert dee.item(item["id"])["version"] == item["version"] + 1
+
+
+def test_release_refuses_an_unknown_metric_status_before_sending(server: str) -> None:
+    dee = library(server, "design-token")
+    item = dee.create("jar", "Jar", {})
+    with pytest.raises(ValueError, match="metric_status"):
+        dee.release(item["id"], item["version"], "METRIC_VERIFIED")
+    assert dee.item(item["id"])["released_revision"] is None
