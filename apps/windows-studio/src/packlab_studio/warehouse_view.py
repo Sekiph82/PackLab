@@ -9,13 +9,15 @@ stock, lot, location and dispatch authority; load planning (ERP optimizer) is a 
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from PySide6.QtCore import QObject, QStandardPaths, Signal
+from PySide6.QtCore import QObject, QStandardPaths, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -30,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from packlab_core.desktop_signin import SignInError, TokenSource, discover, sign_in
+from packlab_core.desktop_signin import TokenSource, discover, sign_in
 from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
@@ -126,6 +128,7 @@ class WarehouseView(QWidget):
         layout.addLayout(observe)
         layout.addWidget(self.message)
         self._items: list[dict[str, Any]] = []
+        self._closed = False
 
     # --- connection --------------------------------------------------------------------------
     def start_sign_in(self) -> None:
@@ -143,28 +146,38 @@ class WarehouseView(QWidget):
             try:
                 endpoints = discover(issuer)
                 tokens = sign_in(endpoints, app)
-                self.bridge.signed_in.emit((server, TokenSource(endpoints, app, tokens)))
-            except (SignInError, ServerError) as error:
-                self.bridge.failed.emit(str(error))
+                identity = f"{endpoints.issuer}|{_subject(tokens.access_token)}"
+                self.bridge.signed_in.emit((server, TokenSource(endpoints, app, tokens), identity))
+            except Exception as error:  # noqa: BLE001 - any failure re-enables Sign in
+                self.bridge.failed.emit(str(error) or type(error).__name__)
 
         threading.Thread(target=work, name="packlab-signin", daemon=True).start()
 
     def connect_with(
-        self, server: str, token: Callable[[], str], *, allow_loopback_http: bool = False
+        self,
+        server: str,
+        token: Callable[[], str],
+        identity: str,
+        *,
+        allow_loopback_http: bool = False,
     ) -> None:
-        """Start syncing with a token source (after sign-in; tests pass a fixed token)."""
-        self._start_sync((server, token), allow_loopback_http=allow_loopback_http)
+        """Start syncing as ``identity`` (after sign-in; tests pass a fixed token)."""
+        self._start_sync((server, token, identity), allow_loopback_http=allow_loopback_http)
 
     def _start_sync(self, signed: object, *, allow_loopback_http: bool = False) -> None:
-        server, token = cast(tuple[str, Callable[[], str]], signed)
+        if self._closed:  # a sign-in that finished after the window closed
+            return
+        server, token, identity = cast(tuple[str, Callable[[], str], str], signed)
         try:
             client = PackLabServerClient(server, token, allow_loopback_http=allow_loopback_http)
         except ServerError as error:
             self._show_failure(str(error))
             return
-        self.disconnect_sync()
-        host = "".join(c if c.isalnum() else "_" for c in client.base_url)[:80]
-        self.agent = SyncAgent(client, self.data_root / "sync" / host)
+        self.close_sync()
+        # One cache per server AND person: another person's cache, queue or role-visible
+        # items are never shown to, or sent as, the next one.
+        key = hashlib.sha256(f"{client.base_url}\n{identity}".encode()).hexdigest()[:24]
+        self.agent = SyncAgent(client, self.data_root / "sync" / key)
         self.loop = SyncLoop(self.agent, on_status=self.bridge.status.emit)
         self.loop.start()
         self.sync_button.setEnabled(True)
@@ -174,9 +187,20 @@ class WarehouseView(QWidget):
         self.reload()
 
     def disconnect_sync(self) -> bool:
-        """Stop the background sync; True when it has ended (the cache folder is free)."""
+        """Stop the background sync and wait; True when it has ended."""
         loop, self.loop = self.loop, None
         return True if loop is None else loop.stop()
+
+    def close_sync(self) -> None:
+        """Stop the background sync without blocking the window. Its cache is per person,
+        so a pass still finishing only completes that person's own queue."""
+        loop, self.loop = self.loop, None
+        if loop is not None:
+            threading.Thread(target=loop.stop, name="packlab-sync-stop", daemon=True).start()
+
+    def mark_closed(self) -> None:
+        self._closed = True
+        self.close_sync()
 
     def _sync_now(self) -> None:
         if self.loop is not None:
@@ -184,28 +208,41 @@ class WarehouseView(QWidget):
 
     # --- data ------------------------------------------------------------------------------
     def reload(self) -> None:
-        self._items = [] if self.agent is None else self.agent.cached_items()
+        selected = self._selected_id()
+        try:
+            cached = [] if self.agent is None else self.agent.cached_items()
+        except (OSError, ValueError):  # the sync thread replaced a file meanwhile: next time
+            return
+        self._items = [i for i in cached if i.get("released_revision") is not None]
         self.table.setRowCount(len(self._items))
         for row, item in enumerate(self._items):
             values = (
-                item.get("name", ""),
-                item.get("kind", ""),
-                str(item.get("released_revision", "")),
-                str(len(item.get("observations", []))),
+                str(item.get("name", "")),
+                str(item.get("kind", "")),
+                str(item["released_revision"]),
+                str(len(item.get("observations") or [])),
             )
             for column, value in enumerate(values):
-                self.table.setItem(row, column, QTableWidgetItem(value))
+                cell = QTableWidgetItem(value)
+                cell.setData(Qt.ItemDataRole.UserRole, item.get("id"))
+                self.table.setItem(row, column, cell)
+            if item.get("id") == selected:
+                self.table.selectRow(row)  # the selection follows the item, not the row
+
+    def _selected_id(self) -> str | None:
+        cell = self.table.item(self.table.currentRow(), 0) if self.table.currentRow() >= 0 else None
+        return None if cell is None else cell.data(Qt.ItemDataRole.UserRole)
 
     def record_observation(self) -> None:
-        row = self.table.currentRow()
+        chosen = self._selected_id()
         text = self.note.text().strip()
-        if self.agent is None or not 0 <= row < len(self._items):
+        item = next((i for i in self._items if i.get("id") == chosen), None)
+        if self.agent is None or item is None:
             self.message.setText(tr("Choose a released item first."))
             return
         if not text:
             self.message.setText(tr("Write what was seen."))
             return
-        item = self._items[row]
         self.agent.enqueue(
             "POST",
             f"/v1/items/{item['id']}/observations",
@@ -217,6 +254,13 @@ class WarehouseView(QWidget):
 
     # --- status ------------------------------------------------------------------------------
     def _show_status(self, status: SyncStatus) -> None:
+        error = status.last_error
+        if error == "SignInError" or "token" in error or error in ("no_packlab_role",):
+            # the sign-in expired or was refused: syncing cannot go on until a new one
+            self.close_sync()
+            self.sign_in_button.setEnabled(True)
+            self.status_label.setText(tr("Sign-in expired or refused: sign in again."))
+            return
         if status.online:
             text = tr("Online.")
         elif status.last_error == "sync_busy":
@@ -248,6 +292,17 @@ class WarehouseView(QWidget):
     def _save_settings(self, values: dict[str, str]) -> None:
         self.data_root.mkdir(parents=True, exist_ok=True)
         self._settings_path().write_text(json.dumps(values), encoding="utf-8")
+
+
+def _subject(access_token: str) -> str:
+    """The token's ``sub``, read WITHOUT verification: only to pick this person's cache
+    folder (the server verifies the token). A token that is not a JWT names itself by hash."""
+    try:
+        body = access_token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        return str(claims["sub"])
+    except (IndexError, ValueError, KeyError, TypeError):
+        return hashlib.sha256(access_token.encode()).hexdigest()[:16]
 
 
 __all__ = ["OBSERVATION_KINDS", "WarehouseView"]

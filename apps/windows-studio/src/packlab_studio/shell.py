@@ -275,6 +275,8 @@ class StudioMainWindow(QMainWindow):
             design_model_export_source_provider=self._design_export_source,
             export_destination_provider=export_destination_provider,
             job_manager=self.job_manager,
+            # beside the diagnostics folder: tests with a temp diagnostics root stay isolated
+            warehouse_data_root=None if diagnostics_root is None else Path(diagnostics_root).parent,
         )
         self._default_project_root = (
             None if default_project_root is None else Path(default_project_root)
@@ -1244,7 +1246,7 @@ class StudioMainWindow(QMainWindow):
             capture_inbox.shutdown()
         warehouse = self.route_stack.views.get(Route.WAREHOUSE)
         if isinstance(warehouse, WarehouseView):
-            warehouse.disconnect_sync()  # the background sync ends with the window
+            warehouse.mark_closed()  # stops in the background; a late sign-in is ignored
         self.autosave.shutdown_flush()
         self.project_manager.close(allow_active_jobs=self._shutdown_requested)
         if self.preferences is not None:

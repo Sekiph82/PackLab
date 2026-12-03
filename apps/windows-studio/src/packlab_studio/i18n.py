@@ -701,6 +701,7 @@ TURKISH: dict[str, str] = {
     "{count} waiting.": "{count} bekliyor.",
     "{count} refused by the server.": "{count} sunucu tarafından reddedildi.",
     "Not connected: {reason}": "Bağlı değil: {reason}",
+    "Sign-in expired or refused: sign in again.": "Oturum sona erdi veya reddedildi: yeniden giriş yapın.",
     "Design a corrugated shipping case around the product and export its dieline.": "Ürünün etrafına oluklu mukavva koli tasarlayın ve kesim/bigi çizimini (dieline) dışa aktarın.",
     "not declared": "beyan edilmedi",
     "Packed unit (one product)": "Paketlenen birim (tek ürün)",

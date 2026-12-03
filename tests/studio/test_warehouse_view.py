@@ -49,7 +49,7 @@ def test_warehouse_sees_released_packaging_and_records_an_observation(
     )
     view = WarehouseView(tmp_path)
     try:
-        view.connect_with(base, lambda: "wh-token", allow_loopback_http=True)
+        view.connect_with(base, lambda: "wh-token", "wally", allow_loopback_http=True)
         _wait(qt_app, lambda: view.table.rowCount() == 1)  # the draft stays invisible
         assert view.table.item(0, 0).text() == "Case 12x"
         view.table.selectRow(0)
@@ -71,6 +71,14 @@ def test_warehouse_sees_released_packaging_and_records_an_observation(
         assert "Online" in view.status_label.text()
     finally:
         assert view.disconnect_sync()
+    # another person on the same page: a separate cache, never the warehouse's queue or items
+    other = WarehouseView(tmp_path)
+    try:
+        other.connect_with(base, lambda: "design-token", "dee", allow_loopback_http=True)
+        assert other.agent is not None and other.agent.root != view.agent.root  # type: ignore[union-attr]
+        _wait(qt_app, lambda: other.table.rowCount() == 1)  # released only, even for design
+    finally:
+        assert other.disconnect_sync()
 
 
 def test_sign_in_needs_the_three_fields(qt_app, tmp_path: Path) -> None:  # noqa: ANN001
@@ -80,3 +88,17 @@ def test_sign_in_needs_the_three_fields(qt_app, tmp_path: Path) -> None:  # noqa
     assert "Enter the server address" in view.status_label.text()
     view.record_observation()  # not connected: nothing to record
     assert "Choose a released item" in view.message.text()
+
+
+def test_an_expired_sign_in_asks_to_sign_in_again_and_a_late_one_is_ignored(
+    qt_app,
+    base: str,
+    tmp_path: Path,  # noqa: ANN001
+) -> None:
+    view = WarehouseView(tmp_path)
+    view.connect_with(base, lambda: "expired-token", "wally", allow_loopback_http=True)
+    _wait(qt_app, lambda: "sign in again" in view.status_label.text())
+    assert view.loop is None and view.sign_in_button.isEnabled()
+    view.mark_closed()
+    view.connect_with(base, lambda: "wh-token", "wally", allow_loopback_http=True)
+    assert view.loop is None  # the window is gone: no sync starts
