@@ -38,6 +38,7 @@ from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
 from .i18n import tr
+from .warehouse_erp import ErpPanel
 
 OBSERVATION_KINDS = {  # server kind -> label ("Fit" alone is the 3D view's fit button)
     "inspection": "Inspection",
@@ -132,6 +133,10 @@ class WarehouseView(QWidget):
         layout.addWidget(self.table, 1)
         layout.addLayout(observe)
         layout.addWidget(self.message)
+        self.erp = ErpPanel(
+            self._erp_settings, lambda k, v: self._save_settings({k: v}), self._selected_item, self
+        )
+        layout.addWidget(self.erp)
         self._items: list[dict[str, Any]] = []
         self._closed = False
         self.allow_loopback_http = False  # tests only: a local http IdP and server
@@ -393,8 +398,17 @@ class WarehouseView(QWidget):
         return {k: str(v) for k, v in value.items()} if isinstance(value, dict) else {}
 
     def _save_settings(self, values: dict[str, str]) -> None:
+        merged = {**self._load_settings(), **values}  # keeps the ERP settings too
         self.data_root.mkdir(parents=True, exist_ok=True)
-        self._settings_path().write_text(json.dumps(values), encoding="utf-8")
+        self._settings_path().write_text(json.dumps(merged), encoding="utf-8")
+
+    def _erp_settings(self) -> dict[str, str]:
+        typed = {"issuer": self.issuer.text().strip(), "app_client": self.app_client.text().strip()}
+        return {**self._load_settings(), **{k: v for k, v in typed.items() if v}}
+
+    def _selected_item(self) -> dict[str, Any] | None:
+        chosen = self._selected_id()
+        return next((i for i in self._items if i.get("id") == chosen), None)
 
 
 def _subject(access_token: str) -> str:
