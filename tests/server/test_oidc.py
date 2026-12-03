@@ -251,3 +251,11 @@ def test_one_kid_for_two_keys_is_trusted_for_neither() -> None:
     keys["keys"][1]["kid"] = "r1"
     with pytest.raises(AuthError, match="unknown_signing_key"):
         _auth(jwks=JwksCache.static(keys)).authenticate("Bearer " + _token(_claims()))
+
+
+def test_review_v02_leftovers() -> None:
+    """R1: list-valued azp is a refusal, not a 500; R3: static users cannot take OIDC names."""
+    with pytest.raises(AuthError, match="no_packlab_role|invalid"):
+        _auth().authenticate("Bearer " + _token(_claims(azp=["formulab-server"], realm_access={})))
+    with pytest.raises(AuthError, match="invalid token entry"):
+        TokenRegistry({TokenRegistry.hash_token("t"): {"user": "idp:someone", "role": "qc"}})

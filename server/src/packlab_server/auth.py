@@ -53,7 +53,8 @@ class TokenRegistry:
         for token_hash, entry in entries.items():
             role = entry.get("role", "")
             user = entry.get("user", "")
-            if role not in ROLE_PERMISSIONS or not user or len(token_hash) != 64:
+            reserved = user.startswith(("idp:", "service:"))  # OIDC principal names
+            if role not in ROLE_PERMISSIONS or not user or reserved or len(token_hash) != 64:
                 raise AuthError(f"invalid token entry for user {user!r}")
             self._entries[token_hash.lower()] = Principal(user=user, role=role)
 

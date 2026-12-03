@@ -40,7 +40,7 @@ _B64URL = re.compile(r"^[A-Za-z0-9_-]*$")  # JWT parts: unpadded base64url only
 
 
 def _b64(part: str) -> bytes:
-    if not _B64URL.match(part):
+    if not _B64URL.fullmatch(part):
         raise ValueError("not_base64url")
     return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
 
@@ -208,7 +208,8 @@ class OidcAuthenticator:
         subject = claims.get("sub")
         if not isinstance(subject, str) or not subject:
             raise AuthError("token_subject_missing")
-        clients = {claims.get("azp"), claims.get("client_id")} & set(self.service_accounts)
+        named = (claims.get("azp"), claims.get("client_id"))
+        clients = {c for c in named if isinstance(c, str)} & set(self.service_accounts)
         if clients:
             (client,) = clients if len(clients) == 1 else (None,)
             account = self.service_accounts.get(str(client), {})
