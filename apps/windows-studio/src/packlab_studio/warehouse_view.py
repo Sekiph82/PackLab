@@ -166,7 +166,8 @@ class WarehouseView(QWidget):
         # maybe another person: the previous sign-ins are revoked first, in order, so a
         # grant-wide revocation can never cancel the new sign-in
         previous = [self.erp.forget(revoke=False), self._signed_token]
-        self._signed_token = None
+        if self._signed_token is not None or self.loop is not None:
+            self._end_session()  # the current sign-in ends here, also if the new one fails
         self.sign_in_button.setEnabled(False)
         self.status_label.setText(tr("Signing in: finish in your browser."))
 
@@ -220,21 +221,26 @@ class WarehouseView(QWidget):
         threading.Thread(target=work, name="packlab-resume", daemon=True).start()
 
     def sign_out(self) -> None:
-        """Stop syncing and forget the saved sign-in on this computer."""
+        """Stop syncing and forget the saved sign-in on this computer and at the IdP."""
+        signed = self._signed_token
+        self._end_session()
+        revoke_later(signed)  # sign out at the IdP too (RFC 7009)
+        self.erp.forget()  # the ERP token was this person's too
+        self.sign_in_button.setEnabled(True)
+        self.status_label.setText(tr("Signed out."))
+
+    def _end_session(self) -> None:
+        """End the current sign-in on this computer (the IdP is the caller's part)."""
         with self._session_lock:  # a save in progress finishes first, then is deleted
             self._session += 1  # a sync pass still finishing can no longer save
             secure_store.delete(self._signin_path())
         self.close_sync()
         self.agent = None
-        revoke_later(self._signed_token)  # sign out at the IdP too (RFC 7009)
         self._signed_token = None
-        self.erp.forget()  # the ERP token was this person's too
         self.reload()
         self.sign_out_button.setEnabled(False)
         self.sync_button.setEnabled(False)
         self.record_button.setEnabled(False)
-        self.sign_in_button.setEnabled(True)
-        self.status_label.setText(tr("Signed out."))
 
     def _new_session(self) -> int:
         with self._session_lock:

@@ -288,6 +288,8 @@ def test_a_new_sign_in_first_revokes_the_previous_ones_in_order(
         assert [r["token"] for r in idp.revocations] == ["rt-erp", "rt-old"]
         assert revoked_before_sign_in == [2]
         assert view.erp._token is None and view._signed_token is None
+        # the failed new sign-in leaves no half-alive old session behind
+        assert not view.sign_out_button.isEnabled() and view.loop is None
     finally:
         idp.shutdown()
         idp.server_close()

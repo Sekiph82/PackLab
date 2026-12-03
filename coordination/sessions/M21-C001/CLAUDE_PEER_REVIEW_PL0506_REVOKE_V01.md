@@ -21,3 +21,11 @@ revoke threads hold no widget; public-client form per RFC 7009; best effort.
 
 Evidence: 20 passed (sign-in core + Warehouse/ERP Studio tests, twice); mypy clean.
 Real IdP behaviour (grant-wide revocation, rotation) goes on the E3 acceptance checklist.
+
+## Round 2 — c9d4b7e3 — PASS
+All four round-1 findings fixed (ordering verified by the test against the mock IdP, revoke under
+the refresh lock, no widget held by revoke threads). New Low (fails closed): a failed or
+cancelled new sign-in left the old session half-alive (sync loop, Sign out enabled, revoked
+token still saved). Fixed after review: a new sign-in ends the current session locally first
+(`_end_session`, shared with Sign out); the ordering test also checks nothing is left behind.
+Info: with an unreachable IdP the browser may open up to ~20 s later (two revoke timeouts).
