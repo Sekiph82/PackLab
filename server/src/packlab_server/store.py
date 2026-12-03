@@ -520,7 +520,13 @@ class LibraryStore:
             for r in rows
         ]
         cursor = events[-1]["seq"] if events else max(after, 0)
-        return {"events": events, "cursor": cursor, "has_more": cursor < last}
+        # high_watermark lets a client see a cursor beyond the end (server data restored)
+        return {
+            "events": events,
+            "cursor": cursor,
+            "has_more": cursor < last,
+            "high_watermark": last,
+        }
 
     def object_visible(self, sha: str, include_drafts: bool) -> bool:
         """An object is readable only through a revision the caller may see."""

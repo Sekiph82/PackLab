@@ -89,8 +89,56 @@ def test_a_large_file_upload_resumes(base: str, tmp_path: Path, monkeypatch) -> 
     assert len(sha) == 64 and client.upload(source) == sha  # already stored the second time
 
 
-def test_one_sync_process_per_cache(tmp_path: Path) -> None:
+def test_one_sync_run_per_cache_and_a_crash_leaves_no_lock(tmp_path: Path) -> None:
     agent = SyncAgent(_client("http://127.0.0.1:9", "t"), tmp_path)
-    (tmp_path / "sync.lock").write_text("1")
-    with pytest.raises(ServerError, match="sync_already_running"):
-        agent.flush()
+    (tmp_path / "sync.lock").write_text("left by a crashed process")
+    assert agent.flush().waiting == 0  # an old lock file alone blocks nothing
+    with server_sync._SingleWriter(tmp_path / "sync.lock"):  # another run holds the lock
+        with pytest.raises(ServerError, match="sync_already_running"):
+            agent.flush()
+    agent.flush()
+
+
+def test_commands_keep_their_order_within_one_clock_tick(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Review H1: the order is a persisted number, never the clock."""
+    agent = SyncAgent(_client("http://127.0.0.1:9", "t"), tmp_path)
+    for n in range(30):
+        agent.enqueue("PUT", f"/v1/items/x/{n}", {"n": n})
+    assert [c["body"]["n"] for c in agent.pending()] == list(range(30))
+    for path in list(agent.queue.glob("*.json"))[:29]:
+        path.unlink()  # sent; numbering goes on and never reuses a name
+    agent.enqueue("PUT", "/v1/items/x/30", {"n": 30})
+    assert [c["body"]["n"] for c in agent.pending()] == [29, 30]
+
+
+def test_lost_final_answer_and_json_objects_and_foreign_paths(base: str, tmp_path: Path) -> None:
+    """Review H2, H3, M1."""
+    client = _client(base, "design-token")
+    source = tmp_path / "asset.json"
+    source.write_bytes(b'{"a":1}')  # an object that is itself valid JSON
+    real_call = client.call
+
+    def lose_final_answer(method: str, path: str, body: object = None, **kw: object):  # noqa: ANN202
+        answer = real_call(method, path, body, **kw)  # type: ignore[arg-type]
+        if method == "PUT" and answer[1].get("complete"):
+            return real_call(method, path, body, **kw)  # type: ignore[arg-type]  # resend: 404
+        return answer
+
+    client.call = lose_final_answer  # type: ignore[method-assign]
+    sha = client.upload(source)
+    client.call = real_call  # type: ignore[method-assign]
+    item = client.call("POST", "/v1/items", {**CASE, "assets": [sha]}, key="with-asset")[1]
+    assert item["id"] and client.object_bytes(sha) == b'{"a":1}'
+    for path in ("@evil.example/v1/items", "//evil.example/v1", "v1/items"):
+        with pytest.raises(ServerError, match="path_invalid"):
+            client.call("GET", path)
+
+
+def test_a_restored_server_feed_rebuilds_the_cache(base: str, tmp_path: Path) -> None:
+    """Review M3: a cursor beyond the server's end starts again from 0."""
+    design = _client(base, "design-token")
+    item = design.call("POST", "/v1/items", CASE, key="m3")[1]
+    agent = SyncAgent(design, tmp_path / "d")
+    (tmp_path / "d" / "cursor.json").write_text('{"after": 999}')
+    assert agent.catch_up() >= 1 and agent.cached_item(item["id"]) is not None
+    assert agent.cursor < 999

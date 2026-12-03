@@ -1,12 +1,14 @@
 """Desktop side of the PackLab Server (PL-0505): a client, a local cache and a command queue.
 
 The desktop never writes the server's data directly. Changes wait in a durable queue on
-disk (one JSON file per command, each with its own Idempotency-Key, so a resend after a lost
-answer is applied once) and go out in order when the server is reachable. Reading follows the
-server's ordered change feed from a stored cursor, so a desktop that was offline catches up
-on reconnect. One sync process per cache folder at a time (lock file).
+disk (one JSON file per command, numbered in order, each with its own Idempotency-Key, so a
+resend after a lost answer is applied once) and go out in order when the server is
+reachable. Reading follows the server's ordered change feed from a stored cursor, so a
+desktop that was offline catches up on reconnect. One sync run per cache folder at a time
+(an operating-system file lock).
 
 The cache is separate from local project storage: it only mirrors what the server holds.
+Not yet here: the background process and the Studio wiring (PL-0505 stays open).
 """
 
 from __future__ import annotations
@@ -14,8 +16,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,10 +27,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .erp_client import _NO_REDIRECT_OPENER, _check_url
+from .erp_client import _NO_REDIRECT_OPENER, _check_url, _origin
+from .erp_contract import ErpContractError
 
 CHUNK_BYTES = 8 * 1024 * 1024
-STALE_LOCK_S = 3600.0
 _RETRY_STATUSES = frozenset({401, 408, 425, 429})  # wait and resend, never drop
 
 
@@ -47,7 +49,12 @@ class PackLabServerClient:
         timeout_s: float = 60.0,
         allow_loopback_http: bool = False,
     ) -> None:
-        self.base_url = _check_url(base_url.rstrip("/"), allow_loopback_http=allow_loopback_http)
+        try:
+            self.base_url = _check_url(
+                base_url.rstrip("/"), allow_loopback_http=allow_loopback_http
+            )
+        except ErpContractError as error:
+            raise ServerError(0, "server_url_invalid", str(error)) from None
         self._token = token
         self._timeout = timeout_s
 
@@ -60,6 +67,12 @@ class PackLabServerClient:
         key: str | None = None,
         raw: bytes | None = None,
     ) -> tuple[int, Any]:
+        # a path (queued commands come from files) can never move the token to another host
+        if not path.startswith("/") or path.startswith("//") or "@" in path.split("?")[0]:
+            raise ServerError(0, "path_invalid", path[:80])
+        url = self.base_url + path
+        if _origin(url) != _origin(self.base_url):
+            raise ServerError(0, "path_invalid", path[:80])
         headers = {"Authorization": "Bearer " + self._token(), "Accept": "application/json"}
         data = raw
         if body is not None:
@@ -69,20 +82,22 @@ class PackLabServerClient:
             headers["Content-Type"] = "application/octet-stream"
         if key:
             headers["Idempotency-Key"] = key
-        request = urllib.request.Request(
-            self.base_url + path, data=data, method=method, headers=headers
-        )
+        request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with _NO_REDIRECT_OPENER(request, timeout=self._timeout) as answer:
                 status, payload = answer.status, answer.read()
+                kind = answer.headers.get_content_type()
         except urllib.error.HTTPError as error:
             status, payload = error.code, error.read()
+            kind = error.headers.get_content_type() if error.headers else ""
         except (urllib.error.URLError, OSError, TimeoutError) as error:
             raise ServerError(0, "unreachable", str(error)) from error
-        try:
-            parsed: Any = json.loads(payload) if payload else None
-        except ValueError:
-            parsed = payload  # an object download
+        parsed: Any = payload  # an object download stays bytes, even when it looks like JSON
+        if kind == "application/json":
+            try:
+                parsed = json.loads(payload) if payload else None
+            except ValueError:
+                raise ServerError(status, "invalid_json_answer") from None
         if 200 <= status < 300:
             return status, parsed
         envelope = parsed.get("error", {}) if isinstance(parsed, dict) else {}
@@ -97,6 +112,7 @@ class PackLabServerClient:
         return self.call("GET", f"/v1/items/{urllib.parse.quote(item_id, safe='')}")[1]
 
     def object_bytes(self, sha: str) -> bytes:
+        # ponytail: whole object in memory; stream to a file when Studio fetches large meshes
         data = self.call("GET", f"/v1/objects/{sha}")[1]
         if not isinstance(data, bytes) or hashlib.sha256(data).hexdigest() != sha:
             raise ServerError(200, "object_digest_mismatch")
@@ -115,7 +131,7 @@ class PackLabServerClient:
             return sha
         upload = f"/v1/uploads/{session['upload_id']}"
         chunk_size = min(CHUNK_BYTES, int(session.get("max_chunk_bytes", CHUNK_BYTES)))
-        offset = 0
+        offset, stalls = 0, 0
         with source.open("rb") as handle:
             while offset < size:
                 handle.seek(offset)
@@ -123,9 +139,20 @@ class PackLabServerClient:
                 try:
                     answer = self.call("PUT", f"{upload}?offset={offset}", raw=chunk)[1]
                 except ServerError as error:
+                    if error.code == "upload_not_found":
+                        # the last chunk's answer was lost: the server finished and closed the
+                        # session; asking again tells whether the object is stored
+                        again = self.call("POST", "/v1/uploads", {"sha256": sha, "size": size})
+                        if again[1].get("already_stored"):
+                            return sha
+                        raise
                     if error.code != "upload_offset_mismatch":
                         raise
-                    offset = int(self.call("GET", upload)[1]["received"])  # resume
+                    received = int(self.call("GET", upload)[1]["received"])  # resume
+                    stalls = stalls + 1 if received <= offset else 0
+                    if stalls > 3:
+                        raise ServerError(409, "upload_not_advancing") from None
+                    offset = received
                     continue
                 offset = int(answer["received"])
         return sha
@@ -139,7 +166,7 @@ class FlushReport:
 
 
 class SyncAgent:
-    """Cache, queue and cursor in one folder, used by one sync process at a time."""
+    """Cache, queue and cursor in one folder, used by one sync run at a time."""
 
     def __init__(self, client: PackLabServerClient, root: Path) -> None:
         self.client = client
@@ -154,21 +181,41 @@ class SyncAgent:
     def enqueue(self, method: str, path: str, body: Mapping[str, Any]) -> str:
         """Queue a server command; it survives restarts and is sent once by ``flush``."""
         key = str(uuid.uuid4())
-        name = f"{time.time_ns():020d}-{key}.json"
-        _write_json(
-            self.queue / name, {"method": method, "path": path, "body": dict(body), "key": key}
-        )
+        command = {"method": method, "path": path, "body": dict(body), "key": key}
+        # order = a persisted sequence number claimed with O_EXCL (the clock repeats values)
+        number = self._next_number()
+        while True:
+            name = self.queue / f"{number:012d}.json"
+            try:
+                fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                number += 1
+                continue
+            os.close(fd)
+            break
+        _write_json(self.root / "queue.seq", {"next": number + 1})
+        _write_json(name, command)
         return key
+
+    def _next_number(self) -> int:
+        path = self.root / "queue.seq"
+        stored = int(json.loads(path.read_text(encoding="utf-8"))["next"]) if path.exists() else 1
+        present = [int(p.stem) + 1 for p in self.queue.glob("*.json") if p.stem.isdigit()]
+        return max([stored, *present])
 
     def pending(self) -> list[dict[str, Any]]:
         return [
-            json.loads(p.read_text(encoding="utf-8")) for p in sorted(self.queue.glob("*.json"))
+            json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(self.queue.glob("*.json"))
+            if p.stat().st_size
         ]
 
     def flush(self) -> FlushReport:
         sent = failed = 0
         with _SingleWriter(self.root / "sync.lock"):
             for path in sorted(self.queue.glob("*.json")):
+                if path.stat().st_size == 0:
+                    break  # claimed by enqueue, not written yet: it and later ones wait
                 command = json.loads(path.read_text(encoding="utf-8"))
                 try:
                     self.client.call(
@@ -203,6 +250,12 @@ class SyncAgent:
             after = self.cursor
             for _ in range(max_pages):
                 page = self.client.feed(after)
+                if after > int(page.get("high_watermark", after)):
+                    # the server's feed is behind our cursor (restored data): rebuild the cache
+                    for cached in self.items.glob("*.json"):
+                        cached.unlink()
+                    after = 0
+                    continue
                 for item_id in dict.fromkeys(
                     e["item_id"] for e in page["events"] if e.get("item_id")
                 ):
@@ -234,8 +287,7 @@ class SyncAgent:
 
 
 def _safe(item_id: str) -> str:
-    value = str(uuid.UUID(item_id))  # server item ids are UUIDs: nothing else names a file
-    return value
+    return str(uuid.UUID(item_id))  # server item ids are UUIDs: nothing else names a file
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -252,26 +304,42 @@ def _write_json(path: Path, value: object) -> None:
 
 
 class _SingleWriter:
+    """An operating-system lock on one byte, held for the whole run: the OS releases it when
+    a process dies, so a crash never blocks the next sync and two runs never overlap."""
+
     def __init__(self, lock: Path) -> None:
         self.lock = lock
+        self._handle: Any = None
 
     def __enter__(self) -> None:
+        handle = open(self.lock, "a+b")  # noqa: SIM115 - held until __exit__
         try:
-            fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                fresh = time.time() - self.lock.stat().st_mtime < STALE_LOCK_S
-            except FileNotFoundError:
-                fresh = False
-            if fresh:
-                raise ServerError(0, "sync_already_running") from None
-            self.lock.unlink(missing_ok=True)  # left by a crashed process
-            fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
+            handle.seek(0)
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            raise ServerError(0, "sync_already_running") from None
+        self._handle = handle
 
     def __exit__(self, *_exc: object) -> None:
-        self.lock.unlink(missing_ok=True)
+        handle, self._handle = self._handle, None
+        if handle is None:
+            return
+        try:
+            handle.seek(0)
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            handle.close()
 
 
 __all__ = ["FlushReport", "PackLabServerClient", "ServerError", "SyncAgent"]
