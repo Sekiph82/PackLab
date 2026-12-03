@@ -32,7 +32,7 @@ def test_offline_then_back_online_catches_up(base: str, tmp_path: Path) -> None:
 
 
 def test_the_loop_runs_in_the_background_and_stops(base: str, tmp_path: Path) -> None:
-    loop = SyncLoop(_agent(base, tmp_path), interval_s=0.05)
+    loop = SyncLoop(_agent(base, tmp_path), interval_s=60)  # only sync_now() can wake it soon
     loop.start()
     try:
         loop.agent.enqueue("POST", "/v1/items", CASE)
@@ -42,8 +42,9 @@ def test_the_loop_runs_in_the_background_and_stops(base: str, tmp_path: Path) ->
             time.sleep(0.05)
         assert loop.agent.cached_items() and loop.status.online
     finally:
-        loop.stop()
-    assert loop._thread is not None and not loop._thread.is_alive()
+        assert loop.stop()
+    loop.start()  # a clean stop can be restarted
+    assert loop.stop()
 
 
 def test_backoff_doubles_while_offline_and_a_failing_callback_never_stops_it(
@@ -66,3 +67,26 @@ def test_backoff_doubles_while_offline_and_a_failing_callback_never_stops_it(
     loop._wake.wait = wait  # type: ignore[method-assign]
     loop._run()
     assert delays == [2, 4, 5, 5, 5]
+
+
+def test_busy_lock_and_local_bugs_are_not_outages(base: str, tmp_path: Path) -> None:
+    """Review V01 1 and lows: online and last_ok_at survive; no backoff for a busy lock."""
+    from packlab_core import server_sync
+
+    loop = SyncLoop(_agent(base, tmp_path))
+    first = loop.run_once()
+    assert first.online and first.last_ok_at is not None
+    with server_sync._SingleWriter(tmp_path / "sync.lock"):  # another sync of this cache
+        busy = loop.run_once()
+    assert busy.online and busy.last_error == "sync_busy" and busy.last_ok_at == first.last_ok_at
+
+    def broken_feed(*_args: object, **_kw: object) -> int:
+        raise KeyError("cursor")
+
+    loop.agent.catch_up = broken_feed  # type: ignore[method-assign]
+    bug = loop.run_once()
+    assert bug.online and bug.last_error == "KeyError"
+    offline = SyncLoop(_agent("http://127.0.0.1:9", tmp_path))
+    offline.status = first
+    down = offline.run_once()
+    assert not down.online and down.last_ok_at == first.last_ok_at  # kept across the outage
