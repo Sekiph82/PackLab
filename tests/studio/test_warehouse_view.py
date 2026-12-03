@@ -148,6 +148,7 @@ def test_a_saved_sign_in_resumes_and_sign_out_forgets_it(qt_app, base: str, tmp_
         pytest.skip("Windows DPAPI only")
     idp = MockIdp()
     threading.Thread(target=idp.serve_forever, daemon=True).start()
+    views: list[WarehouseView] = []
     try:
         path = tmp_path / "signin.dpapi"
         secure_store.save(
@@ -161,6 +162,7 @@ def test_a_saved_sign_in_resumes_and_sign_out_forgets_it(qt_app, base: str, tmp_
             },
         )
         view = WarehouseView(tmp_path)
+        views.append(view)
         view.allow_loopback_http = True
         _wait(qt_app, lambda: idp.refreshes == 1 and view.agent is not None)
         assert secure_store.load(path)["refresh_token"] == "rt-1"  # kept (the IdP did not rotate)
@@ -178,10 +180,15 @@ def test_a_saved_sign_in_resumes_and_sign_out_forgets_it(qt_app, base: str, tmp_
             },
         )
         stale = WarehouseView(tmp_path)
+        views.append(stale)
         stale.allow_loopback_http = True
         _wait(qt_app, lambda: secure_store.load(path) is None)
         _wait(qt_app, lambda: "sign in again" in stale.status_label.text())
     finally:
+        for page in views:  # no background sync may outlive the test (Qt aborts otherwise)
+            page.mark_closed()
+            page.disconnect_sync()
+        qt_app.processEvents()
         idp.shutdown()
         idp.server_close()
 
