@@ -227,12 +227,15 @@ function Get-DiskSnapshot {
 
 function Stop-PytestTree {
     if (-not $proc -or $proc.HasExited) { return }
-    & taskkill.exe /PID $proc.Id /T 2>&1 | ForEach-Object { Write-Output $_ }
+    # taskkill reports a child it cannot close gracefully on stderr; under Windows PowerShell 5.1
+    # with "Stop", `2>&1` turns that into a terminating NativeCommandError before the forced kill.
+    $ErrorActionPreference = "Continue"
+    & taskkill.exe /PID $proc.Id /T 2>&1 | ForEach-Object { Write-Output "$_" }
     $deadline = [DateTime]::UtcNow.AddSeconds($gracefulStopSeconds)
     while (-not $proc.HasExited -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
     if (-not $proc.HasExited) {
         Write-Output "pytest_tree_graceful_stop_timeout=true"
-        & taskkill.exe /PID $proc.Id /T /F 2>&1 | ForEach-Object { Write-Output $_ }
+        & taskkill.exe /PID $proc.Id /T /F 2>&1 | ForEach-Object { Write-Output "$_" }
         try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
     }
     try { $proc.WaitForExit($finalStopWaitMilliseconds) | Out-Null } catch { }
