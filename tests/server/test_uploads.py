@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from packlab_server import store as store_module
 from packlab_server.store import UPLOAD_TTL_S, LibraryStore, StoreError
 from tests.server.test_server_api import Client, base  # noqa: F401 - fixture
 
@@ -69,5 +70,48 @@ def test_sessions_belong_to_their_user_and_expire(tmp_path: Path) -> None:
             store.upload_status("dee", upload_id)
         store.begin_upload("dee", SHA, 1)  # opening a new one sweeps expired folders
         assert len(list(store.uploads.iterdir())) == 1
+    finally:
+        store.close()
+
+
+def test_negative_paths_over_http(base: str) -> None:  # noqa: F811
+    design, wh = Client(base, "design-token"), Client(base, "wh-token")
+    session = design.call("POST", "/v1/uploads", {"sha256": SHA, "size": len(DATA)}, key=None)[1]
+    path = f"/v1/uploads/{session['upload_id']}"
+    assert wh.call("PUT", f"{path}?offset=0", raw=b"x", key=None)[0] == 403
+    assert wh.call("POST", "/v1/uploads", {"sha256": SHA, "size": 1}, key=None)[0] == 403
+    assert design.call("PUT", f"{path}?offset=0", raw=b"", key=None)[0] == 400
+    assert design.call("PUT", f"{path}?offset=5", raw=b"x", key=None)[0] == 409
+    assert design.call("POST", "/v1/uploads", {"sha256": "xyz", "size": 1}, key=None)[0] == 400
+
+
+def test_caps_activity_expiry_bytes_and_a_busy_target(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    now = [1000.0]
+    store = LibraryStore(tmp_path, clock=lambda: now[0])
+    try:
+        for n in range(store_module.MAX_OPEN_UPLOADS_PER_USER):
+            store.begin_upload("dee", f"{n:064x}", 10)
+        with pytest.raises(StoreError, match="too_many_open_uploads"):
+            store.begin_upload("dee", "f" * 64, 10)
+        store.begin_upload("other", "f" * 64, 10)  # the cap is per user
+        # a slow upload stays alive while chunks keep coming
+        upload_id = store.begin_upload("ann", SHA, len(DATA))["upload_id"]
+        for offset in range(0, 60_000, 30_000):
+            now[0] += UPLOAD_TTL_S - 10
+            store.append_upload("ann", upload_id, offset, DATA[offset : offset + 30_000])
+        # the object appears meanwhile and Windows refuses the replace: still a success
+        real_replace = store_module.os.replace
+
+        def busy(src: str, dst: object) -> None:
+            store_module.Path(dst).parent.mkdir(parents=True, exist_ok=True)  # type: ignore[arg-type]
+            store_module.Path(dst).write_bytes(DATA)  # type: ignore[arg-type]
+            raise PermissionError("in use")
+
+        monkeypatch.setattr(store_module.os, "replace", busy)
+        done = store.append_upload("ann", upload_id, 60_000, DATA[60_000:])
+        monkeypatch.setattr(store_module.os, "replace", real_replace)
+        assert done["complete"] and store.object_path(SHA).read_bytes() == DATA
+        with pytest.raises(StoreError, match="upload_not_found"):
+            store.upload_status("ann", "{" + upload_id + "}")
     finally:
         store.close()
