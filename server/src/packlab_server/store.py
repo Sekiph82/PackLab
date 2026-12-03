@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -27,6 +28,13 @@ METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOM
 RELEASABLE_METRIC_STATUSES = frozenset({"METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 OBSERVATION_KINDS = frozenset({"inspection", "damage", "fit", "handling", "note"})
 _SHA256_HEX = frozenset("0123456789abcdef")
+# PL-0503 resumable uploads: large scans/meshes arrive in chunks that survive a lost connection
+MAX_UPLOAD_BYTES = 8 * 1024**3
+MAX_CHUNK_BYTES = 16 * 1024**2
+UPLOAD_TTL_S = 24 * 3600.0  # since the last chunk
+MAX_OPEN_UPLOADS = 256
+MAX_OPEN_UPLOADS_PER_USER = 8
+MAX_OPEN_BYTES_PER_USER = 16 * 1024**3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -98,6 +106,11 @@ class LibraryStore:
         self.root = Path(root)
         self.objects = self.root / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
+        self.uploads = self.root / "uploads"
+        self.uploads.mkdir(parents=True, exist_ok=True)
+        self._uploads_lock = threading.Lock()
+        # a fixed set of locks, picked by upload id: never grows, whatever ids clients send
+        self._session_locks = [threading.Lock() for _ in range(64)]
         self._clock = clock
         # ponytail: one connection behind one lock = single writer; PostgreSQL if load demands.
         self._lock = threading.RLock()
@@ -160,6 +173,139 @@ class LibraryStore:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
         return sha
+
+    # --- resumable uploads (PL-0503) --------------------------------------------------------
+    def begin_upload(self, user: str, sha: str, size: int) -> dict[str, Any]:
+        """Open an upload of ``size`` bytes promised to hash to ``sha``; content the server
+        already holds needs no upload. Open uploads are capped per user and in total."""
+        if self._object_path(sha).is_file():
+            return {"upload_id": None, "already_stored": True, "sha256": sha}
+        if type(size) is not int or not 0 < size <= MAX_UPLOAD_BYTES:
+            raise StoreError(400, "upload_size_invalid")
+        with self._uploads_lock:  # sessions only: the library database is never held here
+            open_sessions = self._sweep_uploads()
+            mine = [meta for meta in open_sessions if meta.get("user") == user]
+            if (
+                len(open_sessions) >= MAX_OPEN_UPLOADS
+                or len(mine) >= MAX_OPEN_UPLOADS_PER_USER
+                or sum(int(meta["size"]) for meta in mine) + size > MAX_OPEN_BYTES_PER_USER
+            ):
+                raise StoreError(429, "too_many_open_uploads")
+            upload_id = str(uuid.uuid4())
+            folder = self.uploads / upload_id
+            folder.mkdir()
+            (folder / "data").write_bytes(b"")
+            now = self._clock()
+            meta = {"user": user, "sha256": sha, "size": size, "created": now, "touched": now}
+            (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return {
+            "upload_id": upload_id,
+            "already_stored": False,
+            "received": 0,
+            "max_chunk_bytes": MAX_CHUNK_BYTES,
+        }
+
+    def upload_status(self, user: str, upload_id: str) -> dict[str, Any]:
+        with self._session_lock(upload_id):
+            folder, meta = self._upload(user, upload_id)
+            received = (folder / "data").stat().st_size
+        return {"upload_id": upload_id, "received": received, "size": meta["size"]}
+
+    def append_upload(self, user: str, upload_id: str, offset: int, chunk: bytes) -> dict[str, Any]:
+        """Add ``chunk`` at ``offset``, which must be what the server has received so far (a
+        retried chunk after a lost answer gets 409 with the true count, so the client resumes).
+        The last chunk is checked against the promised SHA-256 before it becomes an object.
+        Only this session is locked meanwhile; other uploads and the library keep going."""
+        if not chunk or len(chunk) > MAX_CHUNK_BYTES:
+            raise StoreError(400, "chunk_size_invalid")
+        with self._session_lock(upload_id):
+            folder, meta = self._upload(user, upload_id)
+            data = folder / "data"
+            received = data.stat().st_size
+            if offset != received:
+                raise StoreError(409, "upload_offset_mismatch", str(received))
+            if received + len(chunk) > meta["size"]:
+                raise StoreError(400, "upload_exceeds_declared_size")
+            with data.open("ab") as handle:
+                handle.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
+            received += len(chunk)
+            meta["touched"] = self._clock()  # expiry counts from the last chunk
+            _replace_text(folder / "meta.json", json.dumps(meta))
+            if received < meta["size"]:
+                return {"upload_id": upload_id, "received": received, "complete": False}
+            digest = hashlib.sha256()
+            with data.open("rb") as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != meta["sha256"]:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise StoreError(422, "upload_sha256_mismatch")
+            target = self._object_path(meta["sha256"])
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.replace(data, target)
+                except OSError:
+                    if not target.exists():  # same content may have arrived meanwhile
+                        raise
+            shutil.rmtree(folder, ignore_errors=True)
+        return {
+            "upload_id": upload_id,
+            "received": received,
+            "complete": True,
+            "sha256": meta["sha256"],
+        }
+
+    def _session_lock(self, upload_id: str) -> threading.Lock:
+        digest = hashlib.sha256(upload_id.encode("utf-8", "replace")).digest()
+        return self._session_locks[digest[0] % len(self._session_locks)]
+
+    def _upload(self, user: str, upload_id: str) -> tuple[Path, dict[str, Any]]:
+        try:
+            if str(uuid.UUID(upload_id)) != upload_id:  # only the canonical form names a folder
+                raise ValueError(upload_id)
+            folder = self.uploads / upload_id
+            meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+            touched = float(meta.get("touched", meta["created"]))
+        except (ValueError, OSError, KeyError, TypeError):
+            raise StoreError(404, "upload_not_found") from None
+        if meta.get("user") != user:  # another person's upload looks like no upload
+            raise StoreError(404, "upload_not_found")
+        if self._clock() - touched > UPLOAD_TTL_S:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise StoreError(404, "upload_not_found")
+        return folder, meta
+
+    def _sweep_uploads(self) -> list[dict[str, Any]]:
+        """Remove uploads idle past the TTL; return the meta of those still open. A session
+        whose lock is busy (a chunk is being written) is open by definition and skipped."""
+        now = self._clock()
+        alive: list[dict[str, Any]] = []
+        for folder in self.uploads.iterdir():
+            lock = self._session_lock(folder.name)
+            if not lock.acquire(blocking=False):
+                alive.append({"user": None, "size": 0})  # counts toward the total cap
+                continue
+            try:
+                try:
+                    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                    stale = now - float(meta.get("touched", meta["created"])) > UPLOAD_TTL_S
+                except (OSError, ValueError, KeyError, TypeError):
+                    # unreadable: stale only once the folder itself is old (never mid-write)
+                    meta = {"user": None, "size": 0}
+                    try:
+                        stale = time.time() - folder.stat().st_mtime > UPLOAD_TTL_S
+                    except OSError:
+                        stale = True
+                if stale:
+                    shutil.rmtree(folder, ignore_errors=True)
+                else:
+                    alive.append(meta)
+            finally:
+                lock.release()
+        return alive
 
     def object_path(self, sha: str) -> Path:
         path = self._object_path(sha)
@@ -498,3 +644,15 @@ def _digest(value: object) -> str:
 
 
 __all__ = ["METRIC_STATUSES", "OBSERVATION_KINDS", "LibraryStore", "Revision", "StoreError"]
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write a whole file at once: a reader sees the old or the new text, never half."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
