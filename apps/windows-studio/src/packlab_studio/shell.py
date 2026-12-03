@@ -1002,6 +1002,8 @@ class StudioMainWindow(QMainWindow):
         if saved.dock_state:
             self.restoreState(QByteArray.fromBase64(saved.dock_state.encode("ascii")))
             self.workspace.docks[DockId.SCENE].hide()  # an old layout had it visible
+            if not self.job_manager.active_jobs():  # nor an empty idle Jobs band
+                self.workspace.docks[DockId.JOBS].hide()
             self._redock_offscreen_docks()
             QTimer.singleShot(0, self._redock_offscreen_docks)  # geometry settles on show
         try:

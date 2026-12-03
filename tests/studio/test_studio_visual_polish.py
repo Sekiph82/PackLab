@@ -120,6 +120,7 @@ def test_empty_docks_hidden_and_jobs_dock_compact_until_a_job_runs(monkeypatch, 
         assert "1" in jobs.windowTitle()
         window.job_manager.succeed(job.job_id)
         assert jobs.widget().maximumHeight() == idle_max
+        assert not jobs.isVisible()  # the band it showed for the job goes again
     finally:
         window.close()
         app.processEvents()

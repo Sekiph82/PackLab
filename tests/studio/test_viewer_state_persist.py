@@ -300,6 +300,7 @@ def test_parts_screen_back_keeps_a_running_job_and_the_owner_pick(
         scene = window.workspace.docks[DockId.SCENE]
         assert not scene.toggleViewAction().isVisible()
         scene.show()  # an old layout saved with the Scene dock open
+        window.workspace.docks[DockId.JOBS].show()  # and an idle Jobs band
         from packlab_studio.preferences import PreferencesStore, WindowPreferences
 
         store = PreferencesStore(tmp_path / "prefs.json")
@@ -308,6 +309,7 @@ def test_parts_screen_back_keeps_a_running_job_and_the_owner_pick(
         window.preferences = store
         window._restore_preferences()
         assert not scene.isVisible()
+        assert not window.workspace.docks[DockId.JOBS].isVisible()
         viewer.pinned = True
         window.open_parts_screen()
         panel = window.scene_panel

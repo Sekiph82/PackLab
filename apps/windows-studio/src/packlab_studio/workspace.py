@@ -40,6 +40,7 @@ class WorkspaceManager:
         self.window = window
         self.job_manager = job_manager
         self._docks: dict[DockId, QDockWidget] = {}
+        self._jobs_shown_for_a_job = False
         self._create_docks()
         self.reset_to_default(WorkspaceName.LIBRARY)
         if job_manager is not None:
@@ -96,11 +97,16 @@ class WorkspaceManager:
             dock.setWindowTitle(tr("Jobs ({count} running)").format(count=active))
             panel.setMinimumHeight(row * 4)
             panel.setMaximumHeight(QWIDGETSIZE_MAX)
-            dock.show()
+            if not dock.isVisible():
+                dock.show()
+                self._jobs_shown_for_a_job = True
         else:
             dock.setWindowTitle(tr("Jobs (idle)"))
             panel.setMinimumHeight(0)
             panel.setMaximumHeight(row * 2 + 4)
+            if self._jobs_shown_for_a_job:  # no empty band once the job that showed it ends
+                dock.hide()
+                self._jobs_shown_for_a_job = False
 
     def _restore_default_areas(self) -> None:
         self.window.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._docks[DockId.SCENE])
