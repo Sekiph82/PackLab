@@ -97,10 +97,11 @@ class LoadItem:
             "rotate": self.rotate,
         }
         if self.max_weight_above_kg is not None:
-            limit = float(self.max_weight_above_kg)
-            if not (math.isfinite(limit) and 0.0 <= limit <= MAX_WEIGHT_KG):
-                raise LoadPlanError("max_weight_above_must_be_non_negative")
-            item["max_weight_above_kg"] = limit
+            limit = self.max_weight_above_kg
+            number = isinstance(limit, (int, float)) and not isinstance(limit, bool)
+            if not (number and math.isfinite(limit) and 0.0 <= limit <= MAX_WEIGHT_KG):
+                raise LoadPlanError("max_weight_above_must_be_0_to_60000_kg")
+            item["max_weight_above_kg"] = float(limit)
         return item
 
 
@@ -177,8 +178,11 @@ def parse_load_plan(answer: object, request: dict[str, Any]) -> LoadPlan:
 
     if not isinstance(answer, dict):
         raise LoadPlanError("load_plan_not_an_object")
-    bin_ids = {entry["id"] for entry in request["bins"]}
-    item_ids = {entry["id"] for entry in request["items"]}
+    try:
+        bin_ids = {entry["id"] for entry in request["bins"]}
+        item_ids = {entry["id"] for entry in request["items"]}
+    except (KeyError, TypeError) as error:
+        raise LoadPlanError("request_not_built_by_load_plan_request") from error
     try:
         bins = []
         for used in answer["bins"]:
@@ -193,25 +197,39 @@ def parse_load_plan(answer: object, request: dict[str, Any]) -> LoadPlan:
                     raise LoadPlanError("load_plan_bad_position")
                 x, y, z = position
                 placed.append({**item, "x_mm": x, "y_mm": y, "z_mm": z})
-            copies = int(used.get("copies", 1))
+            copies = _count(used.get("copies", 1))
             if copies < 1:
                 raise LoadPlanError("load_plan_bad_copies")
             bins.append({**used, "copies": copies, "items": placed})
         plan = LoadPlan(
             solver=str(answer["solver"]),
-            feasible=bool(answer["feasible"]),
-            optimal=bool(answer["optimal"]),
-            bins_used=int(answer["bins_used"]),
-            unplaced={str(k): int(v) for k, v in dict(answer["unplaced"]).items()},
+            feasible=_flag(answer["feasible"]),
+            optimal=_flag(answer["optimal"]),
+            bins_used=_count(answer["bins_used"]),
+            unplaced={str(k): _count(v) for k, v in dict(answer["unplaced"]).items()},
             bins=tuple(bins),
         )
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         if isinstance(error, LoadPlanError):
             raise
         raise LoadPlanError("load_plan_malformed") from error
-    if plan.bins_used < 0 or any(v < 1 or k not in item_ids for k, v in plan.unplaced.items()):
+    requested = {entry["id"]: entry["copies"] for entry in request["items"]}
+    if any(not 1 <= v <= requested.get(k, 0) for k, v in plan.unplaced.items()):
         raise LoadPlanError("load_plan_bad_counts")
     return plan
+
+
+def _count(value: object) -> int:
+    """A JSON whole number: never a float (2.7, Infinity) or a boolean."""
+    if type(value) is not int or value < 0:
+        raise LoadPlanError("load_plan_bad_counts")
+    return value
+
+
+def _flag(value: object) -> bool:
+    if type(value) is not bool:  # bool("false") would read as True
+        raise LoadPlanError("load_plan_bad_flag")
+    return value
 
 
 def _positive(*values: float) -> None:

@@ -70,7 +70,7 @@ def _answer(**changes: object) -> dict[str, object]:
                 "bin_id": "EUR-1",
                 "copies": 2,
                 "weight_kg": 17.0,
-                "items": [{"item_id": "a", "x_mm": 0, "y_mm": 0, "z_mm": 0, "rotation": 0}],
+                "items": [{"item_id": "a", "x_mm": 0, "y_mm": 0, "z_mm": 0, "rotation": "XYZ"}],
             }
         ],
     }
@@ -109,3 +109,40 @@ def test_millimetres_are_rounded_to_the_safe_side() -> None:
         301,
         251,
     ]
+
+
+def test_odd_answers_are_refused_not_crashed_on() -> None:
+    import json
+
+    request = load_plan_request([PALLET], [LoadItem("a", 400, 300, 250, 8.5, copies=2)])
+    first = _answer()["bins"][0]  # type: ignore[index]
+    infinite = json.loads('{"x": Infinity}')["x"]
+    for bad in (
+        _answer(bins_used=infinite),
+        _answer(bins=[{**first, "copies": infinite}]),
+        _answer(unplaced={"a": infinite}),
+        _answer(bins=[{**first, "copies": 2.7}]),
+        _answer(bins_used=True),
+        _answer(feasible="false"),
+        _answer(unplaced={"a": 3}),  # more than requested
+    ):
+        with pytest.raises(LoadPlanError):
+            parse_load_plan(bad, request)
+    with pytest.raises(LoadPlanError, match="request_not_built"):
+        parse_load_plan(_answer(), {"objective": "bin_packing"})
+
+
+@pytest.mark.parametrize("limit", ["abc", True, -1.0, float("nan"), 60001.0])
+def test_a_stacking_limit_must_be_a_real_weight(limit) -> None:  # noqa: ANN001
+    with pytest.raises(LoadPlanError, match="max_weight_above"):
+        LoadItem("a", 1, 1, 1, 1, max_weight_above_kg=limit).as_request()
+    assert (
+        LoadItem("a", 1, 1, 1, 1, max_weight_above_kg=120).as_request()["max_weight_above_kg"]
+        == 120.0
+    )
+
+
+@pytest.mark.parametrize("size", [float("nan"), float("inf"), 5000.0001])
+def test_sizes_outside_the_optimizer_range_are_refused(size: float) -> None:
+    with pytest.raises(LoadPlanError):
+        load_plan_request([PALLET], [LoadItem("a", 100, size, 100, 1)])

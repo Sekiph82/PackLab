@@ -40,6 +40,7 @@ class MockErp(ThreadingHTTPServer):
         self.client_versions: list[str | None] = []
         self.load_requests: list[dict[str, Any]] = []
         self.load_optimizer_missing = False
+        self.load_request_invalid = False
 
     @property
     def base(self) -> str:
@@ -117,6 +118,9 @@ class _Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/v1/sync/load-plans/solve":
             self.server.load_requests.append(doc)
+            if self.server.load_request_invalid:
+                self._reply(422, {"detail": {"code": "invalid_load_request", "message": "x"}})
+                return
             if self.server.load_optimizer_missing:
                 self._reply(
                     503,
@@ -132,7 +136,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "x_mm": 0,
                     "y_mm": 0,
                     "z_mm": n * item["height_mm"],
-                    "rotation": 0,
+                    "rotation": "XYZ",
                 }
                 for item in doc["items"]
                 for n in range(item["copies"])
@@ -437,3 +441,7 @@ def test_load_plan_goes_to_the_erp_optimizer_and_comes_back_checked(erp: MockErp
     with pytest.raises(ErpRequestError) as error:
         client.solve_load_plan(request)
     assert error.value.status == 503 and error.value.code == "load_optimizer_not_configured"
+    erp.load_request_invalid = True
+    with pytest.raises(ErpRequestError) as error:
+        client.solve_load_plan(request)
+    assert error.value.status == 422 and error.value.code == "invalid_load_request"
