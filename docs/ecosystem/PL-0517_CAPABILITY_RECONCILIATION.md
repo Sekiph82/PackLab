@@ -168,6 +168,15 @@ None of these is in `TASKS.md`. They are listed for the owner and the ERP lead t
 6. **Virtual product scenes, batch SKU renders and DAM hand-off (323).**
 7. **Closure thread profile and seal geometry (080 area).** Not modelled. PL-0262 covers only the cap exterior.
 
+### ERP lead answer (2026-12-04)
+
+Status of every item: proposed; ERP accepts in principle where noted; owner decision pending. No task IDs are opened on either side until the owner confirms.
+
+- **3 (QC results):** ERP accepts in principle a new command type on the existing `sync_commands` path, with idempotency key and company scope. PackLab would send measurements and the spec revision reference; the ERP quality gate decides pass or fail and records the outcome. A PackLab result never closes the gate on its own.
+- **4 (revision and approval events):** ERP accepts in principle, as source evidence only (actor IdP subject, revision, hash). ERP approvals stay ERP decisions by a linked human approver; a PackLab event never counts as an ERP approval.
+- **1 (GS1) and 5 (recyclability class):** no new contract message needed. ERP says the GTIN is already readable from its existing projection (PackLab `erp_sync` does not read it yet), and the recyclability class uses the field already in the contract.
+- **2, 6 and 7:** PackLab-internal.
+
 ## Limits of this reconciliation
 
 - Statuses come from `TASKS.md`, the M21 STATE lines, merged PRs, review records and the source files named in each row. No test suite was re-run for this report.
