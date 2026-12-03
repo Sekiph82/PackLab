@@ -27,3 +27,18 @@ Limits: not_packlab rows reviewed by a 44-row keyword sample, not exhaustively; 
 PL-0517 may be ticked after HIGH-1 and MED-1..3 are fixed and re-checked.
 
 Fixes: bac7406ff20db3531cbd6323bd5e58c65b3d1d24
+
+## Fix verification (V01-R1)
+
+Fix commit bac7406f, head 8b3395c9, diffed against a2bd42c5. Same independent reviewer. Verdict: PASS.
+
+- HIGH-1 fixed: 081 partial (PL-0501 not started, PL-0387/PL-0446 software open; physical gate noted); PackLab-owned split 10 partial / 1 external; 081 removed from the external-only table.
+- MED-1 fixed: 359 cites PL-0510 only; upload via ERP signed link (erp_client.py:205 upload_artifact).
+- MED-2 fixed: 493/497 partial, open PL-0500 re-review named.
+- MED-3 fixed: PL-0504 removed from 010.
+- LOW-1..5 and INFO fixed: 098/532 software gaps named; comma-grouped (checked) plus a grouping rule; unmapped-M21-task section, PL-0494 mapped to 424; gap 5/7 wording; full evidence paths; new tests.
+- Counts recomputed from the CSV: partial 32 (28 + 081 + 493 + 497 + 424), external 5 (010, 065, 086, 359, 534), not_started 6, out_of_scope 1, not_packlab 546 (ERP 506, FormuLab 23, ERP+Brand Vault 17); ids 1..590 once; MD summary and the 44-row table match the CSV.
+- Row 424 accepted as partial: the audit matrix notes PackLab can scan and measure a competitor's pack, PL-0494 is still [ ], and its remainder is PackLab-side. Optional wording: the tools compare stored package records (shelf lineup is POVU SKUs); no competitor database; market research stays ERP.
+- Test (venv, worktree src paths, -p no:cacheprovider, basetemp under .claude/scratch, deleted): 4 passed; ruff check and committed-file format clean. Mutations, each failing: (checked) group split (083), open task claimed checked (PL-0516 in 541), unknown PL-0999, unknown IMG-V3-05 via range, MD partial 31, MD not_packlab 547, 424 set to done while PL-0494 is open.
+- Not done: the full suite was not run (docs plus one test only).
+PL-0517 review: CLAUDE_PEER_AUDITED_PASS on 8b3395c9 for the reconciliation content; ticking follows the coordinator's CI and merge evidence.
