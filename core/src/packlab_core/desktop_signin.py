@@ -242,6 +242,13 @@ class TokenSource:
         self.on_refresh = on_refresh  # e.g. keep a rotated refresh token in the secure store
         self._lock = threading.Lock()
 
+    def revoke(self) -> bool:
+        """Revoke the current refresh token at the IdP (best effort). Under the same lock as
+        refreshing: a refresh in progress finishes first, so its rotated token is revoked."""
+        with self._lock:
+            token = self.tokens.refresh_token
+            return revoke(self.endpoints, self.app_client_id, token) if token else False
+
     def __call__(self) -> str:
         with self._lock:
             if self.clock() > self.tokens.expires_at - REFRESH_MARGIN_S:

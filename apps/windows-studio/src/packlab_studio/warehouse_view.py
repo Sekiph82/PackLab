@@ -39,7 +39,7 @@ from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
 from .i18n import tr
-from .warehouse_erp import ErpPanel, _emit, revoke_later
+from .warehouse_erp import ErpPanel, _emit, revoke_later, revoke_token
 
 OBSERVATION_KINDS = {  # server kind -> label ("Fit" alone is the 3D view's fit button)
     "inspection": "Inspection",
@@ -163,13 +163,18 @@ class WarehouseView(QWidget):
             self._show_failure(tr("Enter the server address, the company sign-in and the app id."))
             return
         self._save_settings({"server_url": server, "issuer": issuer, "app_client": app})
-        self.erp.forget()  # maybe another person: ERP signs in again for them
+        # maybe another person: the previous sign-ins are revoked first, in order, so a
+        # grant-wide revocation can never cancel the new sign-in
+        previous = [self.erp.forget(revoke=False), self._signed_token]
+        self._signed_token = None
         self.sign_in_button.setEnabled(False)
         self.status_label.setText(tr("Signing in: finish in your browser."))
 
         me, bridge, loopback = self._me, self.bridge, self.allow_loopback_http
 
         def work() -> None:
+            for old in previous:
+                revoke_token(old)
             try:
                 endpoints = discover(issuer, allow_loopback_http=loopback)
                 tokens = sign_in(endpoints, app)

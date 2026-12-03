@@ -251,3 +251,43 @@ def test_sign_out_during_a_save_still_ends_signed_out(qt_app, tmp_path: Path, mo
     refresher.join(5)
     signer.join(5)
     assert secure_store.load(tmp_path / "signin.dpapi") is None
+
+
+def test_a_new_sign_in_first_revokes_the_previous_ones_in_order(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch,  # noqa: ANN001
+) -> None:
+    """Review PR #106: the previous PackLab and ERP sign-ins are revoked BEFORE the new
+    sign-in starts, so a grant-wide revocation at the IdP can never cancel the new one."""
+    import threading
+
+    from tests.core.test_desktop_signin import MockIdp
+
+    from packlab_core.desktop_signin import SignInError, TokenSet, TokenSource, discover
+    from packlab_studio import warehouse_view
+
+    idp = MockIdp()
+    threading.Thread(target=idp.serve_forever, daemon=True).start()
+    try:
+        endpoints = discover(idp.issuer, allow_loopback_http=True)
+        view = WarehouseView(tmp_path)
+        view._signed_token = TokenSource(endpoints, "app", TokenSet("a", 9e9, "rt-old"))
+        view.erp.use_token(TokenSource(endpoints, "app", TokenSet("b", 9e9, "rt-erp")))
+        revoked_before_sign_in: list[int] = []
+
+        def no_sign_in(*_args: object, **_kwargs: object) -> None:
+            revoked_before_sign_in.append(len(idp.revocations))
+            raise SignInError("test_stops_here")
+
+        monkeypatch.setattr(warehouse_view, "discover", no_sign_in)
+        view.server_url.setText("https://pl.example")
+        view.issuer.setText(idp.issuer)
+        view.start_sign_in()
+        _wait(qt_app, lambda: "test_stops_here" in view.status_label.text())
+        assert [r["token"] for r in idp.revocations] == ["rt-erp", "rt-old"]
+        assert revoked_before_sign_in == [2]
+        assert view.erp._token is None and view._signed_token is None
+    finally:
+        idp.shutdown()
+        idp.server_close()
