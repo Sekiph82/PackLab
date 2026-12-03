@@ -330,3 +330,26 @@ def test_parts_screen_back_keeps_a_running_job_and_the_owner_pick(
         assert not window.parts_screen_open
     finally:
         window.close()
+
+
+def test_back_keeps_a_jobs_dock_the_owner_had_open(app, tmp_path) -> None:  # noqa: F811
+    """Review V01 of #88: a job started on the parts screen shows Jobs; on Back the owner's
+    open Jobs dock must not be hidden when that job ends."""
+    from packlab_studio.workspace import DockId
+
+    window = _window(tmp_path)
+    try:
+        window.show()
+        dock = window.workspace.docks[DockId.JOBS]
+        dock.toggleViewAction().trigger()  # the owner opens Jobs from View
+        assert dock.isVisible()
+        window.open_parts_screen()
+        job = window.job_manager.create("Build model", "build", job_id="job-1")
+        window.job_manager.start(job.job_id)
+        app.processEvents()
+        window.parts_back_button.click()
+        window.job_manager.succeed(job.job_id)
+        app.processEvents()
+        assert dock.isVisible()
+    finally:
+        window.close()

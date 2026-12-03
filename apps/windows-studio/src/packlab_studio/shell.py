@@ -849,10 +849,13 @@ class StudioMainWindow(QMainWindow):
         shown = self._parts_shown
         if shown is not None:  # the pages follow the part chosen on the parts screen
             self._show_part(*shown)
-        for dock_id, visible in (self._docks_before_parts or {}).items():
+        before = self._docks_before_parts or {}
+        for dock_id, visible in before.items():
             if dock_id is not DockId.SCENE:
                 self.workspace.docks[dock_id].setVisible(visible)
         self._docks_before_parts = None
+        if before.get(DockId.JOBS):  # the owner had Jobs open: a job's end must not hide it
+            self.workspace.keep_jobs_dock()
         self.workspace.update_jobs_dock()  # a job started on the parts screen stays in view
 
     def _show_part(self, part: object, paths: tuple[Path, ...]) -> None:

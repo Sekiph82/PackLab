@@ -43,6 +43,10 @@ class WorkspaceManager:
         self._jobs_shown_for_a_job = False
         self._create_docks()
         self.reset_to_default(WorkspaceName.LIBRARY)
+        # opened (or reopened during a job) from View: the owner's, not the job's
+        self._docks[DockId.JOBS].toggleViewAction().triggered.connect(
+            lambda _checked: self.keep_jobs_dock()
+        )
         if job_manager is not None:
             job_manager.job_added.connect(self.update_jobs_dock)
             job_manager.job_changed.connect(self.update_jobs_dock)
@@ -97,7 +101,7 @@ class WorkspaceManager:
             dock.setWindowTitle(tr("Jobs ({count} running)").format(count=active))
             panel.setMinimumHeight(row * 4)
             panel.setMaximumHeight(QWIDGETSIZE_MAX)
-            if not dock.isVisible():
+            if dock.isHidden():  # isVisible() is False for every dock before the window shows
                 dock.show()
                 self._jobs_shown_for_a_job = True
         else:
@@ -107,6 +111,10 @@ class WorkspaceManager:
             if self._jobs_shown_for_a_job:  # no empty band once the job that showed it ends
                 dock.hide()
                 self._jobs_shown_for_a_job = False
+
+    def keep_jobs_dock(self) -> None:
+        """The owner wants Jobs open: the end of a job no longer hides it."""
+        self._jobs_shown_for_a_job = False
 
     def _restore_default_areas(self) -> None:
         self.window.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._docks[DockId.SCENE])
