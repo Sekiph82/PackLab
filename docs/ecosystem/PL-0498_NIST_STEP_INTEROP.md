@@ -25,7 +25,7 @@ files declare INCH and were scaled to millimetres (for example CTC-03, 16.5 in =
 
 **Same part, different files:** volumes of one part across its AP203/AP242 files agree within 0.1 %
 for CTC-01, CTC-03, CTC-04, FTC-06, FTC-07 and FTC-10. FTC-11 differs by 0.12 % (6 vs 42 faces:
-different models), FTC-09 by 0.45 % (and in size),
+different models), FTC-09 by 0.45 % (same size),
 CTC-02 by 5.2 %, CTC-05 by 1.1 % and FTC/STC-08 by 29.8 % (STC-08 is a separate model
 set "based on the FTC") differ: these files come from different model revisions and sets (`rb`/`rc`/
 `rd`, FTC vs STC), so the difference is in the files, not a PackLab reading error. This record does
