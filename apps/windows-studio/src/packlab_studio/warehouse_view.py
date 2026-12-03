@@ -39,6 +39,7 @@ from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
 from .i18n import tr
+from .server_settings import load_settings, save_settings
 from .warehouse_erp import ErpPanel, _emit, revoke_later, revoke_token
 
 OBSERVATION_KINDS = {  # server kind -> label ("Fit" alone is the 3D view's fit button)
@@ -421,20 +422,11 @@ class WarehouseView(QWidget):
     def _signin_path(self) -> Path:
         return self.data_root / "signin.dpapi"
 
-    def _settings_path(self) -> Path:
-        return self.data_root / "server.json"
-
     def _load_settings(self) -> dict[str, str]:
-        try:
-            value = json.loads(self._settings_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return {k: str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+        return load_settings(self.data_root)
 
     def _save_settings(self, values: dict[str, str]) -> None:
-        merged = {**self._load_settings(), **values}  # keeps the ERP settings too
-        self.data_root.mkdir(parents=True, exist_ok=True)
-        self._settings_path().write_text(json.dumps(merged), encoding="utf-8")
+        save_settings(self.data_root, values)  # merged: keeps the ERP settings too
 
     def _erp_settings(self) -> dict[str, str]:
         typed = {"issuer": self.issuer.text().strip(), "app_client": self.app_client.text().strip()}
