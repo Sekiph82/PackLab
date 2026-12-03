@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -165,9 +166,15 @@ class ErpClient:
         allow_loopback_http: bool = False,
         opener: Opener = _NO_REDIRECT_OPENER,
         client_version: str = CLIENT_VERSION,
+        device_id: str | None = None,
     ) -> None:
         self.base_url = _check_url(base_url.rstrip("/"), allow_loopback_http=allow_loopback_http)
         self.client_version = client_version
+        # contract 7a: a person's desktop calls carry the ERP-registered device of this
+        # installation; service-account calls carry none
+        if device_id is not None and not _is_uuid(device_id):
+            raise ErpContractError("erp_device_id_must_be_a_uuid")
+        self.device_id = None if device_id is None else device_id.lower()
         self._token = token
         self._timeout = timeout_s
         self._loopback = allow_loopback_http
@@ -270,6 +277,8 @@ class ErpClient:
                 headers["Content-Type"] = body[1]
             if _origin(url) == _origin(self.base_url):  # ERP's sync health; not signed URLs
                 headers["X-Client-Version"] = self.client_version
+                if self.device_id is not None:
+                    headers["X-Device-Id"] = self.device_id
             request = urllib.request.Request(
                 url, data=None if body is None else body[0], method=method, headers=headers
             )
@@ -281,6 +290,13 @@ class ErpClient:
                 continue
             raise _error(status, answer)
         raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value.lower()
+    except ValueError:
+        return False
 
 
 def _json(body: object) -> tuple[bytes, str]:

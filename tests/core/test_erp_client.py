@@ -39,6 +39,7 @@ class MockErp(ThreadingHTTPServer):
         self.feed_expired = False
         self.client_versions: list[str | None] = []
         self.put_authorizations: list[str | None] = []
+        self.device_ids: list[str | None] = []
         self.load_requests: list[dict[str, Any]] = []
         self.load_optimizer_missing = False
         self.load_request_invalid = False
@@ -69,6 +70,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _authorised(self) -> bool:
         self.server.client_versions.append(self.headers.get("X-Client-Version"))
+        self.server.device_ids.append(self.headers.get("X-Device-Id"))
         header = self.headers.get("Authorization", "")
         if not header.startswith("Bearer ") or header[7:] not in self.server.valid_tokens:
             self._reply(401, {"detail": "Not authenticated"})
@@ -448,3 +450,19 @@ def test_load_plan_goes_to_the_erp_optimizer_and_comes_back_checked(erp: MockErp
     with pytest.raises(ErpRequestError) as error:
         client.solve_load_plan(request)
     assert error.value.status == 422 and error.value.code == "invalid_load_request"
+
+
+def test_a_person_desktop_sends_its_registered_device_id(erp: MockErp, tmp_path: Path) -> None:
+    """Contract 7a: X-Device-Id on every call of a person's desktop; none for a service account."""
+    device = "0B5C2F4E-7A1D-4E6B-9C3A-2F8E1D4C6A99"
+    token = ClientCredentials(
+        erp.base + "/token", "packlab-server", "s3cret", allow_loopback_http=True
+    )
+    person = ErpClient(erp.base, token, allow_loopback_http=True, device_id=device)
+    person.feed_page(None)
+    assert erp.device_ids[-1] == device.lower()
+    service, _ = _client(erp)
+    service.feed_page(None)
+    assert erp.device_ids[-1] is None
+    with pytest.raises(ec.ErpContractError, match="device_id_must_be_a_uuid"):
+        ErpClient(erp.base, token, allow_loopback_http=True, device_id="not-a-uuid")
