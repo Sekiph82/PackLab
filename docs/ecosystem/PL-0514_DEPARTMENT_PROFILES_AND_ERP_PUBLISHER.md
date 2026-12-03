@@ -41,9 +41,20 @@ server item and revision (`<item_id>:<revision>`) and `supersedes_release_id` to
 last delivered release, uploads the revision's artifacts from the server object store, binds
 the approval to the content digest and posts `packaging_spec_release`.
 
-- ERP or network down: retry with backoff (30 s doubling, max 1 h); the pass stops so later
-  revisions never overtake. 401/403/408/429 also retry (service-account setup is fixable).
-- Other refusals are kept as `failed` with the code; `--retry-failed` queues them again.
+- Order per item: a revision is not sent while an earlier revision of the same item is still
+  pending (also while it backs off). A `failed` earlier revision does not block; once a later
+  revision is delivered, every earlier pending or failed one becomes `superseded` and is never
+  sent, also not by `--retry-failed`.
+- Retried with backoff (30 s doubling, max 1 h), and the pass stops: network down, any failure
+  of the token request (RFC 6749 allows `invalid_client`/`invalid_scope` as 400), ERP's 401
+  after a fresh token, and whatever ERP marks retryable (5xx, 429, 408, its `retryable` flag).
+- Any other ERP refusal (e.g. 403 or 422 with `retryable: false`) belongs to that release and
+  is kept as `failed` with the code; `--retry-failed` queues failed ones again.
+- Each entry is claimed with a 600 s lease in one UPDATE before sending, so the server thread
+  and the command line never send the same entry at once; a publisher that dies mid-send only
+  loses the lease. On shutdown the server waits for the pass in flight before closing the store.
+- Missing PACKLAB_ERP_TOKEN_URL/CLIENT_ID/CLIENT_SECRET (names only in the error) or an interval
+  under 5 s stop the start.
 - ERP is idempotent on `release_id`: a retry after a lost answer creates no second release.
 - The approver is the person who released, by IdP subject (`idp:<uuid>`), with the optional
   `approver_name` of the release request as display name. A static-token user has no IdP

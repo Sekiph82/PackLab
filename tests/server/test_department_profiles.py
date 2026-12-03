@@ -5,6 +5,8 @@ ERP here is the local MOCK from tests/core/test_erp_client.py, not the real ERP.
 
 from __future__ import annotations
 
+import email.message
+import io
 import json
 import logging
 import threading
@@ -181,15 +183,33 @@ def _spec(sha: str, **dims: float) -> dict[str, Any]:
 
 
 class Network:
-    """An opener that can drop the connection, like ERP or the link being down."""
+    """An opener that can drop the connection, like ERP or the link being down, or answer
+    with a given HTTP error for the token request or for one release."""
 
     def __init__(self) -> None:
         self.down = False
+        self.token_error: tuple[int, dict[str, Any]] | None = None
+        self.refuse_release: tuple[str, int, dict[str, Any]] | None = None
+        self.release_ids: list[str] = []
 
     def __call__(self, request: Any, timeout: float) -> Any:
         if self.down:
             raise urllib.error.URLError("connection refused")
+        url = request.full_url
+        if url.endswith("/token") and self.token_error:
+            self._fail(url, *self.token_error)
+        if url.endswith(ec_client.RELEASES_PATH):
+            release_id = json.loads(request.data)["release_id"]
+            self.release_ids.append(release_id)
+            if self.refuse_release and self.refuse_release[0] == release_id:
+                self._fail(url, *self.refuse_release[1:])
         return ec_client._NO_REDIRECT_OPENER(request, timeout=timeout)
+
+    @staticmethod
+    def _fail(url: str, status: int, body: dict[str, Any]) -> None:
+        raise urllib.error.HTTPError(
+            url, status, "refused", email.message.Message(), io.BytesIO(json.dumps(body).encode())
+        )
 
 
 def _publisher(
@@ -335,4 +355,191 @@ def test_from_env_reads_the_secret_from_the_environment_only(tmp_path: Path) -> 
         },
     )
     assert publisher is not None and "env-only-secret" not in repr(publisher.client._token)
+    store.close()
+
+
+# --- review V01 findings ------------------------------------------------------------------------
+IDP = f"idp:{SUBJECT}"
+
+
+def _new_revision(store: LibraryStore, item_id: str, sha: str, user: str = IDP) -> None:
+    version = store.get_item(item_id, include_drafts=True)["version"]
+    spec = _spec(sha, inside_length=250.0 + version)
+    store.update_draft(user, item_id, version, {"erp_spec": spec}, [sha])
+    store.release(user, item_id, version + 1, "DESIGN_NOMINAL")
+
+
+def test_h1_a_later_revision_waits_for_an_earlier_one_backing_off(
+    tmp_path: Path,
+    erp: MockErp,  # noqa: F811
+) -> None:
+    net, clock = Network(), [1_000.0]
+    store = LibraryStore(tmp_path / "data", clock=lambda: clock[0])
+    publisher = _publisher(store, erp, net, clock)
+    sha = store.put_object(b"<svg/>")
+    item_id = _release(store, _spec(sha))
+    net.down = True
+    assert publisher.run_once()["retry"] == 1  # rev 1 backs off until 1030
+    net.down = False
+    _new_revision(store, item_id, sha)  # rev 2 is due at once
+    clock[0] = 1_010.0
+    assert publisher.run_once() == {"delivered": 0, "failed": 0, "retry": 0}  # waits for rev 1
+    clock[0] = 1_031.0
+    publisher.run_once()
+    publisher.run_once()
+    first, second = store.outbox()
+    assert [e["status"] for e in (first, second)] == ["delivered", "delivered"]
+    assert net.release_ids == [first["release_id"], second["release_id"]]  # in order
+    supersedes = erp.releases[second["release_id"]]["source"]["supersedes_release_id"]
+    assert supersedes == first["release_id"]
+    store.close()
+
+
+def test_h1_a_failed_older_revision_is_superseded_never_resent(
+    tmp_path: Path,
+    erp: MockErp,  # noqa: F811
+) -> None:
+    clock = [1_000.0]
+    store = LibraryStore(tmp_path / "data", clock=lambda: clock[0])
+    net = Network()
+    publisher = _publisher(store, erp, net, clock)
+    sha = store.put_object(b"<svg/>")
+    item_id = _release(store, _spec(sha), user="dee")  # no IdP subject: rev 1 fails
+    assert publisher.run_once()["failed"] == 1
+    _new_revision(store, item_id, sha)
+    assert publisher.run_once()["delivered"] == 1  # a failed one does not block
+    first, second = store.outbox()
+    assert (first["status"], second["status"]) == ("superseded", "delivered")
+    assert store.outbox_requeue_failed() == 0  # an older revision can never come back later
+    assert publisher.run_once()["delivered"] == 0
+    assert net.release_ids == [second["release_id"]]
+    assert "supersedes_release_id" not in erp.releases[second["release_id"]]["source"]
+    store.close()
+
+
+def test_m1_a_token_endpoint_400_retries_and_stops_the_pass(
+    tmp_path: Path,
+    erp: MockErp,  # noqa: F811
+) -> None:
+    clock = [1_000.0]
+    store = LibraryStore(tmp_path / "data", clock=lambda: clock[0])
+    net = Network()
+    net.token_error = (400, {"error": "invalid_client"})  # RFC 6749 section 5.2
+    publisher = _publisher(store, erp, net, clock)
+    sha = store.put_object(b"<svg/>")
+    _release(store, _spec(sha))
+    _release(store, _spec(sha))
+    assert publisher.run_once() == {"delivered": 0, "failed": 0, "retry": 1}
+    assert [e["status"] for e in store.outbox()] == ["pending", "pending"]
+    assert "invalid_client" in store.outbox()[0]["last_error"]
+    net.token_error = None
+    clock[0] = 2_000.0
+    assert publisher.run_once()["delivered"] == 2
+    store.close()
+
+
+def test_m1_an_erp_refusal_marked_not_retryable_fails_only_that_release(
+    tmp_path: Path,
+    erp: MockErp,  # noqa: F811
+) -> None:
+    clock = [1_000.0]
+    store = LibraryStore(tmp_path / "data", clock=lambda: clock[0])
+    net = Network()
+    publisher = _publisher(store, erp, net, clock)
+    sha = store.put_object(b"<svg/>")
+    _release(store, _spec(sha))
+    _release(store, _spec(sha))
+    refused = store.outbox()[0]["release_id"]
+    detail = {"code": "packaging_item_locked", "message": "x", "retryable": False}
+    net.refuse_release = (refused, 403, {"detail": detail})
+    assert publisher.run_once() == {"delivered": 1, "failed": 1, "retry": 0}
+    first, second = store.outbox()
+    assert first["status"] == "failed" and "packaging_item_locked" in first["last_error"]
+    assert second["status"] == "delivered"
+    clock[0] = 100_000.0
+    assert publisher.run_once() == {"delivered": 0, "failed": 0, "retry": 0}  # not retried
+    store.close()
+
+
+def test_m2_a_claimed_entry_is_sent_by_one_publisher_only(
+    tmp_path: Path,
+    erp: MockErp,  # noqa: F811
+) -> None:
+    clock = [1_000.0]
+    store = LibraryStore(tmp_path / "data", clock=lambda: clock[0])
+    sha = store.put_object(b"<svg/>")
+    _release(store, _spec(sha))
+    [entry] = store.outbox()
+    server_side = _publisher(store, erp, Network(), clock)
+    command_line = _publisher(store, erp, Network(), clock)
+    assert store.outbox_due(clock[0])
+    assert store.outbox_claim(entry["release_id"], clock[0], 600.0)  # the server thread has it
+    assert not store.outbox_claim(entry["release_id"], clock[0], 600.0)
+    assert command_line.run_once() == {"delivered": 0, "failed": 0, "retry": 0}
+    assert erp.artifacts == {} and store.outbox()[0]["attempts"] == 0  # nothing sent twice
+    clock[0] += 601.0  # the claimer died mid-send: its lease runs out, the entry is not lost
+    assert server_side.run_once()["delivered"] == 1
+    assert store.outbox()[0]["attempts"] == 1 and len(erp.releases) == 1
+    store.close()
+
+
+def test_m2_a_pass_skips_an_entry_claimed_between_listing_and_sending(
+    tmp_path: Path,
+    erp: MockErp,  # noqa: F811
+) -> None:
+    clock = [1_000.0]
+    store = LibraryStore(tmp_path / "data", clock=lambda: clock[0])
+    sha = store.put_object(b"<svg/>")
+    _release(store, _spec(sha))
+    publisher = _publisher(store, erp, Network(), clock)
+    listed = store.outbox_due(clock[0])
+    store.outbox_claim(listed[0]["release_id"], clock[0], 600.0)  # the other publisher won
+    store.outbox_due = lambda now, limit=20: listed  # type: ignore[method-assign]
+    assert publisher.run_once() == {"delivered": 0, "failed": 0, "retry": 0}
+    assert erp.artifacts == {} and erp.releases == {}
+    store.close()
+
+
+def test_l2_from_env_names_missing_settings_and_bounds_the_interval(tmp_path: Path) -> None:
+    store = LibraryStore(tmp_path / "data")
+    env = {"PACKLAB_ERP_BASE_URL": "https://erp.example.com", "PACKLAB_ERP_CLIENT_SECRET": "x1"}
+    with pytest.raises(ValueError, match="PACKLAB_ERP_TOKEN_URL, PACKLAB_ERP_CLIENT_ID") as e:
+        from_env(store, env)
+    assert "x1" not in str(e.value)
+    env |= {"PACKLAB_ERP_TOKEN_URL": "https://idp.example.com/t", "PACKLAB_ERP_CLIENT_ID": "c"}
+    for bad in ("1", "nan", "soon"):
+        with pytest.raises(ValueError, match="PACKLAB_ERP_INTERVAL_S"):
+            from_env(store, env | {"PACKLAB_ERP_INTERVAL_S": bad})
+    publisher = from_env(store, env | {"PACKLAB_ERP_INTERVAL_S": "5"})
+    assert publisher is not None and publisher.interval_s == 5.0
+    store.close()
+
+
+def test_l1_stop_waits_for_the_pass_before_the_store_closes(tmp_path: Path) -> None:
+    store = LibraryStore(tmp_path / "data")
+    started, release = threading.Event(), threading.Event()
+    publisher = ErpPublisher(store, ErpClient("https://erp.example.com", lambda: "t"))
+    finished: list[bool] = []
+
+    def slow_pass() -> dict[str, int]:
+        started.set()
+        release.wait(5)
+        store.outbox()  # still open: stop() has not returned yet
+        finished.append(True)
+        return {}
+
+    publisher.run_once = slow_pass  # type: ignore[method-assign]
+    publisher.start()
+    assert started.wait(5)
+    threading.Timer(0.2, release.set).start()
+    publisher.stop()
+    assert finished == [True]
+    store.close()
+
+
+def test_l4_an_unknown_item_is_404_before_the_body_is_checked(tmp_path: Path) -> None:
+    store = LibraryStore(tmp_path / "data")
+    with pytest.raises(StoreError) as missing:
+        store.add_department_record("u", "qc", "00000000-0000-4000-8000-000000000999", 1, {})
+    assert missing.value.status == 404
     store.close()

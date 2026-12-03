@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS erp_outbox (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, release_id TEXT NOT NULL UNIQUE,
     item_id TEXT NOT NULL REFERENCES items(id), revision INTEGER NOT NULL,
     approver TEXT NOT NULL, approver_name TEXT NOT NULL, released_at REAL NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'failed')),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'failed', 'superseded')),
     attempts INTEGER NOT NULL, next_at REAL NOT NULL, last_error TEXT NOT NULL,
     erp_answer TEXT, UNIQUE (item_id, revision));
 CREATE TABLE IF NOT EXISTS feed (
@@ -549,7 +549,6 @@ class LibraryStore:
     ) -> dict[str, Any]:
         """Append a production or QC record to the item's current released revision. The caller
         has already checked the department role; records are never edited or deleted."""
-        clean = _department_body(department, body)
         now = self._clock()
         record_id = str(uuid.uuid4())
         with self._tx() as db:
@@ -560,6 +559,7 @@ class LibraryStore:
                 raise StoreError(
                     409, "revision_not_the_released_one", f"released {item['released_revision']}"
                 )
+            clean = _department_body(department, body)  # after the item: 404/409 come first
             db.execute(
                 "INSERT INTO department_records VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (record_id, item_id, revision, department, json.dumps(clean), user, now),
@@ -584,12 +584,18 @@ class LibraryStore:
 
     # --- ERP outbox (PL-0514): filled by release, drained by erp_publisher ---------------
     def outbox_due(self, now: float, limit: int = 20) -> list[dict[str, Any]]:
-        """Pending deliveries due now, oldest first, each with its released revision."""
+        """Pending deliveries due now, oldest first, each with its released revision. A
+        revision waits while an earlier revision of the same item is still pending (even one
+        backing off or claimed), so ERP never receives an item's revisions out of order. A
+        failed earlier revision does not block; it is superseded once a later one is
+        delivered."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT o.*, r.payload, r.assets, r.metric_status FROM erp_outbox o "
                 "JOIN revisions r ON r.item_id=o.item_id AND r.revision=o.revision "
-                "WHERE o.status='pending' AND o.next_at<=? ORDER BY o.seq LIMIT ?",
+                "WHERE o.status='pending' AND o.next_at<=? AND NOT EXISTS ("
+                "SELECT 1 FROM erp_outbox p WHERE p.item_id=o.item_id "
+                "AND p.revision<o.revision AND p.status='pending') ORDER BY o.seq LIMIT ?",
                 (now, limit),
             ).fetchall()
         return [
@@ -617,6 +623,27 @@ class LibraryStore:
                     None if erp_answer is None else json.dumps(erp_answer),
                     release_id,
                 ),
+            )
+            if status == "delivered":  # ERP holds a newer revision: older ones are never sent
+                db.execute(
+                    "UPDATE erp_outbox SET status='superseded' WHERE status IN "
+                    "('pending', 'failed') "
+                    "AND item_id=(SELECT item_id FROM erp_outbox WHERE release_id=?) "
+                    "AND revision<(SELECT revision FROM erp_outbox WHERE release_id=?)",
+                    (release_id, release_id),
+                )
+
+    def outbox_claim(self, release_id: str, now: float, lease_s: float) -> bool:
+        """Take a due entry for ``lease_s``; False when another publisher (the server thread or
+        the command line) has it. A publisher that dies mid-send loses the lease, not the entry."""
+        with self._tx() as db:
+            return (
+                db.execute(
+                    "UPDATE erp_outbox SET next_at=? WHERE release_id=? AND status='pending' "
+                    "AND next_at<=?",
+                    (now + lease_s, release_id, now),
+                ).rowcount
+                == 1
             )
 
     def outbox_last_delivered(self, item_id: str, before_revision: int) -> str | None:

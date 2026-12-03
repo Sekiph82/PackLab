@@ -12,8 +12,11 @@ the PackLab service account (client credentials):
   user has no IdP identity and is refused (ERP gate E3), never invented;
 - ERP is idempotent on ``release_id`` (fixed at queue time), so a retry after a lost answer
   never makes a second release;
+- an item's revisions go in order: a revision waits while an earlier one is pending; once a
+  later one is delivered the earlier pending/failed ones are ``superseded`` and never sent;
 - retryable failures back off exponentially; a refusal is kept as ``failed`` with its code
-  (``--retry-failed`` queues those again once the cause is fixed).
+  (``--retry-failed`` queues those again once the cause is fixed);
+- each entry is claimed with a lease first, so two publishers never send it at once.
 
 Settings come from the environment only (the secret never from a file in Git):
 PACKLAB_ERP_BASE_URL, PACKLAB_ERP_TOKEN_URL, PACKLAB_ERP_CLIENT_ID, PACKLAB_ERP_CLIENT_SECRET,
@@ -35,7 +38,13 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from packlab_core.erp_client import ERP_AUDIENCE, ClientCredentials, ErpClient, ErpRequestError
+from packlab_core.erp_client import (
+    ERP_AUDIENCE,
+    ClientCredentials,
+    ErpClient,
+    ErpRequestError,
+    TokenRequestError,
+)
 from packlab_core.erp_contract import ErpContractError, packaging_spec_release, spec_digest
 
 from .store import LibraryStore, StoreError
@@ -43,8 +52,8 @@ from .store import LibraryStore, StoreError
 log = logging.getLogger("packlab_server.erp_publisher")
 BACKOFF_FIRST_S = 30.0
 BACKOFF_MAX_S = 3600.0
-# 401/403 come from a service-account setup an operator can fix: keep retrying, never drop
-_RETRY_STATUSES = frozenset({401, 403, 408, 429})
+LEASE_S = 600.0  # one claimed entry: artifact uploads and the release, with client timeouts
+MIN_INTERVAL_S = 5.0
 
 
 class ErpPublisher:
@@ -64,15 +73,23 @@ class ErpPublisher:
         self._thread: threading.Thread | None = None
 
     def run_once(self) -> dict[str, int]:
-        """Deliver what is due. Stops at the first retryable failure: ERP is likely down, and
-        later revisions must not overtake the release they supersede."""
+        """Deliver what is due (``outbox_due`` keeps each item's revisions in order). Stops at
+        the first retryable failure: ERP, the network or the service account is down for all.
+
+        Retried, never dropped: a failure of the token request (any status: RFC 6749 lets
+        ``invalid_client``/``invalid_scope`` come back as 400), ERP's 401 after a fresh token
+        (setup), and whatever ERP marks retryable (5xx, 429 and its ``retryable`` flag). Any
+        other ERP refusal belongs to this release and is kept as ``failed``."""
         counts = {"delivered": 0, "failed": 0, "retry": 0}
         for entry in self.store.outbox_due(self._clock()):
             release_id = entry["release_id"]
+            if not self.store.outbox_claim(release_id, self._clock(), LEASE_S):
+                continue  # another publisher has it
             try:
                 created, answer = self.client.import_packaging_release(self._message(entry))
             except ErpRequestError as error:
-                if error.retryable or error.status in _RETRY_STATUSES:
+                setup = isinstance(error, TokenRequestError) or error.status == 401
+                if setup or error.retryable or error.status == 408:
                     delay = min(BACKOFF_MAX_S, BACKOFF_FIRST_S * 2 ** int(entry["attempts"]))
                     self.store.outbox_mark(
                         release_id, "pending", next_at=self._clock() + delay, error=str(error)
@@ -146,7 +163,9 @@ class ErpPublisher:
         self._thread = threading.Thread(target=self._loop, name="erp-publisher", daemon=True)
         self._thread.start()
 
-    def stop(self, timeout_s: float = 10.0) -> None:
+    def stop(self, timeout_s: float = 120.0) -> None:
+        """Stop and wait for the pass in flight, so the store is closed only afterwards. An
+        entry cut off by a longer wait keeps its lease and is sent again later (idempotent)."""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout_s)
@@ -156,7 +175,8 @@ class ErpPublisher:
             try:
                 self.run_once()
             except Exception:  # never let the loop die; the outbox keeps everything
-                log.exception("ERP publisher pass failed")
+                if not self._stop.is_set():  # at shutdown the store may already be closed
+                    log.exception("ERP publisher pass failed")
             self._stop.wait(self.interval_s)
 
 
@@ -165,17 +185,27 @@ def from_env(store: LibraryStore, env: Mapping[str, str] = os.environ) -> ErpPub
     base = env.get("PACKLAB_ERP_BASE_URL", "").strip()
     if not base:
         return None
+    required = ("PACKLAB_ERP_TOKEN_URL", "PACKLAB_ERP_CLIENT_ID", "PACKLAB_ERP_CLIENT_SECRET")
+    missing = [name for name in required if not env.get(name, "").strip()]
+    if missing:  # names only, never values
+        raise ValueError("ERP publisher settings missing: " + ", ".join(missing))
+    try:
+        interval = float(env.get("PACKLAB_ERP_INTERVAL_S", "30"))
+    except ValueError:
+        raise ValueError("PACKLAB_ERP_INTERVAL_S must be a number of seconds") from None
+    if not interval >= MIN_INTERVAL_S:  # also refuses NaN
+        raise ValueError(f"PACKLAB_ERP_INTERVAL_S must be at least {MIN_INTERVAL_S:g}")
     loopback = env.get("PACKLAB_ERP_ALLOW_LOOPBACK_HTTP") == "1"  # local tests only
     token = ClientCredentials(
-        env["PACKLAB_ERP_TOKEN_URL"],
-        env.get("PACKLAB_ERP_CLIENT_ID", ""),
-        env.get("PACKLAB_ERP_CLIENT_SECRET", ""),
+        env["PACKLAB_ERP_TOKEN_URL"].strip(),
+        env["PACKLAB_ERP_CLIENT_ID"].strip(),
+        env["PACKLAB_ERP_CLIENT_SECRET"],
         audience=env.get("PACKLAB_ERP_AUDIENCE", ERP_AUDIENCE) or None,
         allow_loopback_http=loopback,
     )
     origins = [o.strip() for o in env.get("PACKLAB_ERP_UPLOAD_ORIGINS", "").split(",") if o.strip()]
     client = ErpClient(base, token, upload_origins=origins, allow_loopback_http=loopback)
-    return ErpPublisher(store, client, interval_s=float(env.get("PACKLAB_ERP_INTERVAL_S", "30")))
+    return ErpPublisher(store, client, interval_s=interval)
 
 
 def _iso(at: float) -> str:
