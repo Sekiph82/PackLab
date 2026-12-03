@@ -30,3 +30,13 @@ Verdict: PASS_WITH_FIXES. Fix M1 and M2 before `[x]`.
 
 ## Limits
 Not checked in the real Studio window; no real IdP sign-in; final CI not observed. PL-0504 stays `[ ]`.
+
+## Addendum V01-R1: re-review of the fixes (2026-12-04)
+Reviewer: independent subagent, not the builder. Base 882f6022 -> head a7d6b117 (one commit, 7 files). Verdict: PASS (M1, M2, L1-L6 resolved).
+- M1 fixed: save sends the head revision's assets; probe on a real server keeps the files.
+- M2 fixed: `pop(request, None)`; page runs one request at a time (buttons disabled while busy). Probe: 8 identical saves at once, 0 errors, applied once, no keys left.
+- L1 no-answer message; L2 wording by action; L3 user label from unverified ID-token claims (label only); L4 client release guard; L5 shared atomic server_settings.py (warehouse erp_* keys kept, failed write leaves the old file, no temp left); L6 tests.
+- Mutation checks: reverting each fix fails its test (view/core assets, pop->del, busy buttons, no-answer message, release guard).
+- Reviewer runs at a7d6b117 with worktree src paths: 772 passed, 3 skipped (orchestrator + tests/studio + design_library + server + desktop_signin + erp_sync); ruff pass; format clean; mypy 0 issues / 348 files.
+- Optional Lows: JWT body decoding duplicated with warehouse_view._subject; no test for L2 wording or _shown_name.
+- Limits: not checked in the real Studio window; no real IdP sign-in; CI not observed at review time.
