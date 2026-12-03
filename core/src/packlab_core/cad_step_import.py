@@ -97,7 +97,7 @@ def import_step_reference(
     occ = _occt()
     try:
         return _import(source, data, occ, linear_deflection_mm, angular_deflection_rad)
-    except StepImportError:
+    except (StepImportError, MemoryError):
         raise
     except Exception as error:  # an OCCT failure on a foreign file is a refusal, not a crash
         raise StepImportError(f"step_import_kernel_error: {type(error).__name__}") from error
@@ -180,7 +180,9 @@ def _declared_units(reader: Any, occ: dict[str, Any]) -> tuple[str, ...]:
     angles = occ["TColStd"].TColStd_SequenceOfAsciiString()
     solid_angles = occ["TColStd"].TColStd_SequenceOfAsciiString()
     reader.FileUnits(lengths, angles, solid_angles)
-    return tuple(lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1))
+    names = (lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1))
+    # e.g. CONVERSION_BASED_UNIT('inch') in some AP242 files: scaled right, but no name
+    return tuple(name or "unnamed_conversion_based_unit" for name in names)
 
 
 def _count(shape: Any, occ: dict[str, Any], kind: str) -> int:
