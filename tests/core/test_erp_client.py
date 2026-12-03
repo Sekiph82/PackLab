@@ -322,6 +322,7 @@ def test_the_token_never_goes_to_an_upload_host_other_than_erp(
         allow_loopback_http=True,
     )
     assert allowed.upload_artifact(_file(tmp_path, b"<svg>2</svg>"), "image/svg+xml", "dieline")
+    assert erp.client_versions[-2:] == [ec_client.CLIENT_VERSION, None]  # grant yes, PUT no
 
 
 def test_real_error_shape_is_mapped(erp: MockErp, tmp_path: Path) -> None:
