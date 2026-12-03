@@ -123,6 +123,9 @@ class MeasureDesignView(QWidget):
         self._choose_save = save_chooser or (
             lambda parent, name: QFileDialog.getSaveFileName(parent, "Save", name)[0]
         )
+        self._choose_mat_save: Callable[[QWidget, str], str] = lambda parent, name: (
+            QFileDialog.getSaveFileName(parent, "Save printable mat", name, "SVG (*.svg)")[0]
+        )
         self.settings = settings or QSettings()
         self.model: md.LoadedModel | None = None
         self.mesh_model: md.LoadedModel | None = None
@@ -845,14 +848,17 @@ class MeasureDesignView(QWidget):
     def save_printable_mat(self) -> None:
         """PL-0501: the versioned printable target; nominal geometry, never a physical check."""
 
-        target = self._choose_save(self, "packlab-a4-calibration-mat.svg")
-        if not target:
+        chosen = self._choose_mat_save(self, "packlab-a4-calibration-mat.svg")
+        if not chosen:
             return
+        target = Path(chosen)
+        if target.suffix.lower() != ".svg":
+            target = target.with_name(target.name + ".svg")
 
         def action() -> str:
-            Path(target).write_bytes(mat_svg_path("a4").read_bytes())
+            target.write_bytes(mat_svg_path("a4").read_bytes())
             return (
-                f"wrote {Path(target).name}: print at 100 % (actual size, no fit to page), "
+                f"wrote {target.name}: print at 100 % (actual size, no fit to page), "
                 "then measure the 100 mm bar with a ruler and enter it below"
             )
 

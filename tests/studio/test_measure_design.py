@@ -234,7 +234,7 @@ def test_print_correction_persists_and_scales_marker_side(window) -> None:
 def test_save_printable_mat_writes_the_versioned_svg(window, tmp_path) -> None:
     view = window.route_stack.views[Route.MEASURE_DESIGN]
     target = tmp_path / "mat.svg"
-    view._choose_save = lambda _parent, _name: str(target)
+    view._choose_mat_save = lambda _parent, _name: str(tmp_path / "mat")  # no suffix typed
     view.save_mat_button.click()
     source = (
         Path(__file__).resolve().parents[2] / "assets/calibration/a4-packlab-calibration-mat.svg"

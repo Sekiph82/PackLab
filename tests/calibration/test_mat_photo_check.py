@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -64,10 +65,19 @@ def test_synthetic_capture_recovers_known_mat_geometry(size: str, seed: int) -> 
     assert report["detected_marker_ids"] == [0, 1, 2, 3]
     assert report["corner_residual_max_mm"] < 0.5
     fitted = np.array(report["homography_mm_to_px"])
-    corners = np.array([[0, 0, 1], [300, 0, 1], [300, 420, 1], [0, 420, 1]], float)
+    profile = load_calibration_mat_profile(svg)
+    w, h = profile.page_width_mm, profile.page_height_mm
+    corners = np.array([[0, 0, 1], [w, 0, 1], [w, h, 1], [0, h, 1]], float)
     expected = (corners @ truth.T)[:, :2] / (corners @ truth.T)[:, 2:]
     got = (corners @ fitted.T)[:, :2] / (corners @ fitted.T)[:, 2:]
     assert np.abs(expected - got).max() < 2.0  # px over the whole page
+    # Ground-truth mm/px: Jacobian of the true homography at the mat centre.
+    cx, cy = w / 2, h / 2
+    denominator = truth[2] @ [cx, cy, 1.0]
+    u, v = (truth[:2] @ [cx, cy, 1.0]) / denominator
+    jacobian = (truth[:2, :2] - np.outer([u, v], truth[2, :2])) / denominator
+    true_mm_per_px = 1.0 / math.sqrt(abs(np.linalg.det(jacobian)))
+    assert report["mm_per_px_at_mat_centre"] == pytest.approx(true_mm_per_px, rel=1e-2)
     # Synthetic truth checks the math; the result never becomes metric or physical evidence.
     assert report["metric_status"] == "METRIC_UNVERIFIED"
     assert report["physical_evidence"] == "PHYSICAL_EVIDENCE_PENDING"
@@ -90,6 +100,7 @@ def test_occluded_marker_is_incomplete_and_ruler_gate_passes_through() -> None:
     assert report["status"] == "INCOMPLETE"
     assert report["missing_marker_ids"] == [3]
     assert report["print_check"]["status"] == "REJECTED_SCALING"
+    assert report["print_check"]["failed_readings"] == ["spacing_y"]
     assert report["metric_status"] == "METRIC_UNVERIFIED"
 
 
@@ -130,3 +141,14 @@ def test_misplaced_marker_is_layout_inconsistent() -> None:
     report = check_mat_photo(image, replace(profile, marker_origins_mm=shifted))
     assert report["status"] == "LAYOUT_INCONSISTENT"
     assert report["corner_residual_max_mm"] > 1.0
+
+
+def test_cli_fails_on_rejected_ruler_and_reports_invalid_input(tmp_path: Path, capsys) -> None:
+    photo = tmp_path / "photo.png"
+    image, _truth = _capture(mat_svg_path("a4"), 2)
+    assert cv2.imwrite(str(photo), image)
+    ruler = ["--spacing-x-mm", "150.2", "--spacing-y-mm", "205.0", "--marker-side-mm", "40.1"]
+    assert main([str(photo), *ruler]) == 1  # layout consistent, but the print is rejected
+    assert '"status": "REJECTED_SCALING"' in capsys.readouterr().out
+    assert main([str(photo), "--spacing-x-mm=-1"]) == 2
+    assert "ruler_spacing_x_mm_invalid" in capsys.readouterr().err

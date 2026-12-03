@@ -24,6 +24,7 @@ import numpy as np
 from ..print_scale_sensitivity import (
     PHYSICAL_EVIDENCE_PENDING,
     CalibrationMatProfile,
+    PrintScaleSensitivityError,
     check_printed_mat_spacing,
     load_calibration_mat_profile,
 )
@@ -185,15 +186,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if image is None:
         print(f"cannot read image {args.photo}", file=sys.stderr)
         return 2
-    report = check_mat_photo(
-        image,
-        load_calibration_mat_profile(source),
-        spacing_x_mm=args.spacing_x_mm,
-        spacing_y_mm=args.spacing_y_mm,
-        marker_side_mm=args.marker_side_mm,
-    )
+    try:
+        report = check_mat_photo(
+            image,
+            load_calibration_mat_profile(source),
+            spacing_x_mm=args.spacing_x_mm,
+            spacing_y_mm=args.spacing_y_mm,
+            marker_side_mm=args.marker_side_mm,
+        )
+    except PrintScaleSensitivityError as error:
+        print(f"invalid mat or ruler input: {error}", file=sys.stderr)
+        return 2
     print(json.dumps(report, indent=2))
-    return 0 if report["status"] == "DETECTED_LAYOUT_CONSISTENT" else 1
+    print_check = report["print_check"]
+    rejected = isinstance(print_check, dict) and print_check["status"] == "REJECTED_SCALING"
+    return 0 if report["status"] == "DETECTED_LAYOUT_CONSISTENT" and not rejected else 1
 
 
 if __name__ == "__main__":

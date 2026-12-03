@@ -21,6 +21,12 @@ def test_production_spec_embeds_branding_asset_and_executable_icon() -> None:
     assert 'str(branding_path), "apps/windows-studio/assets/branding"' in spec
 
 
+def test_production_spec_bundles_printable_calibration_mats() -> None:
+    # PL-0501: the Studio "Save printable mat" button reads assets/calibration in the frozen app.
+    spec = (ROOT / "tools/packaging/packlab_studio.spec").read_text(encoding="utf-8")
+    assert '(str(root / "assets" / "calibration"), "assets/calibration")' in spec
+
+
 def test_owner_scripts_use_stable_runtime_and_atomic_staging() -> None:
     deploy = (ROOT / "tools/dev/update_owner_dev_runtime.ps1").read_text(encoding="utf-8")
     launcher = (ROOT / "tools/dev/PackLabOwnerLauncher.cs").read_text(encoding="utf-8")
