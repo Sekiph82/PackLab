@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -27,6 +28,10 @@ METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOM
 RELEASABLE_METRIC_STATUSES = frozenset({"METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 OBSERVATION_KINDS = frozenset({"inspection", "damage", "fit", "handling", "note"})
 _SHA256_HEX = frozenset("0123456789abcdef")
+# PL-0503 resumable uploads: large scans/meshes arrive in chunks that survive a lost connection
+MAX_UPLOAD_BYTES = 8 * 1024**3
+MAX_CHUNK_BYTES = 16 * 1024**2
+UPLOAD_TTL_S = 24 * 3600.0
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -98,6 +103,8 @@ class LibraryStore:
         self.root = Path(root)
         self.objects = self.root / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
+        self.uploads = self.root / "uploads"
+        self.uploads.mkdir(parents=True, exist_ok=True)
         self._clock = clock
         # ponytail: one connection behind one lock = single writer; PostgreSQL if load demands.
         self._lock = threading.RLock()
@@ -160,6 +167,100 @@ class LibraryStore:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
         return sha
+
+    # --- resumable uploads (PL-0503) --------------------------------------------------------
+    def begin_upload(self, user: str, sha: str, size: int) -> dict[str, Any]:
+        """Open an upload of ``size`` bytes promised to hash to ``sha``; content the server
+        already holds needs no upload."""
+        if self._object_path(sha).is_file():
+            return {"upload_id": None, "already_stored": True, "sha256": sha}
+        if type(size) is not int or not 0 < size <= MAX_UPLOAD_BYTES:
+            raise StoreError(400, "upload_size_invalid")
+        with self._lock:
+            self._expire_uploads()
+            upload_id = str(uuid.uuid4())
+            folder = self.uploads / upload_id
+            folder.mkdir()
+            (folder / "data").write_bytes(b"")
+            meta = {"user": user, "sha256": sha, "size": size, "created": self._clock()}
+            (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return {
+            "upload_id": upload_id,
+            "already_stored": False,
+            "received": 0,
+            "max_chunk_bytes": MAX_CHUNK_BYTES,
+        }
+
+    def upload_status(self, user: str, upload_id: str) -> dict[str, Any]:
+        with self._lock:
+            folder, meta = self._upload(user, upload_id)
+            received = (folder / "data").stat().st_size
+        return {"upload_id": upload_id, "received": received, "size": meta["size"]}
+
+    def append_upload(self, user: str, upload_id: str, offset: int, chunk: bytes) -> dict[str, Any]:
+        """Add ``chunk`` at ``offset``, which must be what the server has received so far (a
+        retried chunk after a lost answer gets 409 with the true count, so the client resumes).
+        The last chunk is checked against the promised SHA-256 before it becomes an object."""
+        if not chunk or len(chunk) > MAX_CHUNK_BYTES:
+            raise StoreError(400, "chunk_size_invalid")
+        with self._lock:
+            folder, meta = self._upload(user, upload_id)
+            data = folder / "data"
+            received = data.stat().st_size
+            if offset != received:
+                raise StoreError(409, "upload_offset_mismatch", str(received))
+            if received + len(chunk) > meta["size"]:
+                raise StoreError(400, "upload_exceeds_declared_size")
+            with data.open("ab") as handle:
+                handle.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
+            received += len(chunk)
+            if received < meta["size"]:
+                return {"upload_id": upload_id, "received": received, "complete": False}
+            digest = hashlib.sha256()
+            with data.open("rb") as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+            target = self._object_path(meta["sha256"])
+            if digest.hexdigest() != meta["sha256"]:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise StoreError(422, "upload_sha256_mismatch")
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(data, target)
+            shutil.rmtree(folder, ignore_errors=True)
+        return {
+            "upload_id": upload_id,
+            "received": received,
+            "complete": True,
+            "sha256": meta["sha256"],
+        }
+
+    def _upload(self, user: str, upload_id: str) -> tuple[Path, dict[str, Any]]:
+        try:
+            uuid.UUID(upload_id)
+            folder = self.uploads / upload_id
+            meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            raise StoreError(404, "upload_not_found") from None
+        if meta.get("user") != user:  # another person's upload looks like no upload
+            raise StoreError(404, "upload_not_found")
+        if self._clock() - float(meta["created"]) > UPLOAD_TTL_S:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise StoreError(404, "upload_not_found")
+        return folder, meta
+
+    def _expire_uploads(self) -> None:
+        now = self._clock()
+        for folder in self.uploads.iterdir():
+            try:
+                meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                stale = now - float(meta["created"]) > UPLOAD_TTL_S
+            except (OSError, ValueError, KeyError, TypeError):
+                stale = True
+            if stale:
+                shutil.rmtree(folder, ignore_errors=True)
 
     def object_path(self, sha: str) -> Path:
         path = self._object_path(sha)

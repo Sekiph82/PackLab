@@ -14,16 +14,17 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from .auth import Authenticator, AuthError, Principal
-from .store import LibraryStore, StoreError
+from .store import MAX_CHUNK_BYTES, LibraryStore, StoreError
 
 SERVICE = "packlab-server"
 API_VERSION = "1"
 MAX_JSON_BYTES = 10 * 1024 * 1024
-# ponytail: whole upload in memory; resumable chunked transfer arrives with PL-0503.
+# One-shot upload, held in memory: large files use the resumable /v1/uploads (PL-0503).
 MAX_OBJECT_BYTES = 256 * 1024 * 1024
 _PUBLIC_EVENTS = frozenset({"revision.released", "observation.added"})
 _ITEM = re.compile(r"^/v1/items/([0-9a-f-]{36})(/[a-z]+)?$")
 _OBJECT = re.compile(r"^/v1/objects/([0-9a-f]{64})$")
+_UPLOAD = re.compile(r"^/v1/uploads/([0-9a-f-]{36})$")
 
 
 class PackLabServer(ThreadingHTTPServer):
@@ -116,6 +117,21 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/v1/objects" and method == "POST":
             self._need(who, "upload")
             self._send(201, {"sha256": store.put_object(self._raw(MAX_OBJECT_BYTES))})
+        elif path == "/v1/uploads" and method == "POST":
+            self._need(who, "upload")
+            body = self._json()
+            sha = _str(body, "sha256")
+            self._send(201, store.begin_upload(who.user, sha, _int(body, "size")))
+        elif match := _UPLOAD.match(path):
+            self._need(who, "upload")
+            if method == "GET":
+                self._send(200, store.upload_status(who.user, match.group(1)))
+            elif method == "PUT":
+                offset = _int_query(query, "offset", -1)
+                chunk = self._raw(MAX_CHUNK_BYTES)
+                self._send(200, store.append_upload(who.user, match.group(1), offset, chunk))
+            else:
+                self._error(405, "method_not_allowed")
         elif (match := _OBJECT.match(path)) and method == "GET":
             self._need(who, "read")
             self._send_object(match.group(1), drafts)
