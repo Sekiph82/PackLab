@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import inspect
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from tools.packaging import packlab_studio_entry
@@ -296,3 +299,17 @@ def test_app_build_smoke_records_path_free_failure(monkeypatch, tmp_path) -> Non
         "diagnostic omitted because it contains an absolute path\n"
     )
     assert str(tmp_path) not in log_path.read_text(encoding="utf-8")
+
+
+def test_smoke_manifest_lists_pl0444_engines_as_bundled_and_only_blender_as_external() -> None:
+    manifest = json.loads(
+        (
+            Path(__file__).resolve().parents[2] / "tools/packaging/engine_bundle_manifest.json"
+        ).read_text(encoding="utf-8")
+    )
+    staged = {engine["id"] for engine in manifest["engines"]}
+    assert {name.casefold() for name in build_smoke.BUNDLED_EXTERNAL_PROCESS_ENGINES} == staged
+    assert build_smoke.EXTERNAL_DEPENDENCIES_NOT_BUNDLED == ("Blender",)
+    source = inspect.getsource(build_smoke.run_frozen_capability_smoke)
+    assert '"bundled_external_process_engines": list(BUNDLED_EXTERNAL_PROCESS_ENGINES)' in source
+    assert "list(EXTERNAL_DEPENDENCIES_NOT_BUNDLED)" in source
