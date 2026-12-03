@@ -40,6 +40,7 @@ class MockErp(ThreadingHTTPServer):
         self.client_versions: list[str | None] = []
         self.put_authorizations: list[str | None] = []
         self.device_ids: list[str | None] = []
+        self.put_device_ids: list[str | None] = []
         self.load_requests: list[dict[str, Any]] = []
         self.load_optimizer_missing = False
         self.load_request_invalid = False
@@ -245,6 +246,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:  # noqa: N802
         # ERP 5c2f23ca: the signed single-use link alone authorizes the upload
         self.server.put_authorizations.append(self.headers.get("Authorization"))
+        self.server.put_device_ids.append(self.headers.get("X-Device-Id"))
         artifact_id = urllib.parse.urlsplit(self.path).path.rsplit("/", 1)[-1]
         data = self._body()
         entry = next(a for a in self.server.artifacts.values() if a["id"] == artifact_id)
@@ -466,3 +468,23 @@ def test_a_person_desktop_sends_its_registered_device_id(erp: MockErp, tmp_path:
     assert erp.device_ids[-1] is None
     with pytest.raises(ec.ErpContractError, match="device_id_must_be_a_uuid"):
         ErpClient(erp.base, token, allow_loopback_http=True, device_id="not-a-uuid")
+
+
+def test_the_device_id_never_goes_to_a_foreign_upload_host(erp: MockErp, tmp_path: Path) -> None:
+    """Review LOW-1."""
+    erp.upload_host = "localhost"
+    token = ClientCredentials(
+        erp.base + "/token", "packlab-server", "s3cret", allow_loopback_http=True
+    )
+    person = ErpClient(
+        erp.base,
+        token,
+        upload_origins=[f"http://localhost:{erp.server_address[1]}"],
+        allow_loopback_http=True,
+        device_id="0b5c2f4e-7a1d-4e6b-9c3a-2f8e1d4c6a99",
+    )
+    assert person.upload_artifact(_file(tmp_path, b"<svg>d</svg>"), "image/svg+xml", "dieline")
+    assert erp.device_ids[-1] == "0b5c2f4e-7a1d-4e6b-9c3a-2f8e1d4c6a99"  # the grant, on ERP
+    assert erp.put_device_ids == [None]  # the PUT to the foreign signed URL
+    with pytest.raises(ec.ErpContractError, match="device_id_must_be_a_uuid"):
+        ErpClient(erp.base, token, allow_loopback_http=True, device_id=123)  # type: ignore[arg-type]

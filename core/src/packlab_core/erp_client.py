@@ -172,7 +172,7 @@ class ErpClient:
         self.client_version = client_version
         # contract 7a: a person's desktop calls carry the ERP-registered device of this
         # installation; service-account calls carry none
-        if device_id is not None and not _is_uuid(device_id):
+        if device_id is not None and not (isinstance(device_id, str) and _is_uuid(device_id)):
             raise ErpContractError("erp_device_id_must_be_a_uuid")
         self.device_id = None if device_id is None else device_id.lower()
         self._token = token
@@ -275,7 +275,9 @@ class ErpClient:
                 headers["Authorization"] = "Bearer " + self._token()
             if body is not None:
                 headers["Content-Type"] = body[1]
-            if _origin(url) == _origin(self.base_url):  # ERP's sync health; not signed URLs
+            if _origin(url) == _origin(
+                self.base_url
+            ):  # ERP's own host only: never a foreign signed upload host
                 headers["X-Client-Version"] = self.client_version
                 if self.device_id is not None:
                     headers["X-Device-Id"] = self.device_id
