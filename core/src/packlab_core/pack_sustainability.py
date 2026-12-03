@@ -22,6 +22,10 @@ class PackSustainabilityError(ValueError):
     pass
 
 
+def _is_number(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
 class MaterialFamily(StrEnum):
     HDPE = "HDPE"
     LDPE = "LDPE"
@@ -73,12 +77,12 @@ class PackComponent:
             object.__setattr__(self, "mass_source", MassSource(self.mass_source))
         except ValueError as exc:
             raise PackSustainabilityError("unknown_mass_source") from exc
-        if not (math.isfinite(self.mass_g) and self.mass_g > 0.0):
+        if not (_is_number(self.mass_g) and self.mass_g > 0.0):
             raise PackSustainabilityError("mass_must_be_positive")
         if type(self.units_per_pack) is not int or self.units_per_pack < 1:
             raise PackSustainabilityError("units_per_pack_must_be_positive")
         pct = self.recycled_content_pct
-        if pct is not None and not (math.isfinite(pct) and 0.0 <= pct <= 100.0):
+        if pct is not None and not (_is_number(pct) and 0.0 <= pct <= 100.0):
             raise PackSustainabilityError("recycled_content_out_of_range")
 
     def as_dict(self) -> dict[str, object]:
@@ -105,9 +109,9 @@ def pack_sustainability(
     """Figures for one sales pack holding ``product_net_mass_g`` of product."""
     if not components:
         raise PackSustainabilityError("components_required")
-    if len({c.component_id for c in components}) != len(components):
+    if len({c.component_id.strip() for c in components}) != len(components):
         raise PackSustainabilityError("duplicate_component_id")
-    if not (math.isfinite(product_net_mass_g) and product_net_mass_g > 0.0):
+    if not (_is_number(product_net_mass_g) and product_net_mass_g > 0.0):
         raise PackSustainabilityError("product_mass_must_be_positive")
 
     masses = {c.component_id: c.mass_g * c.units_per_pack for c in components}
@@ -151,11 +155,32 @@ def pack_sustainability(
     return result
 
 
+def erp_sustainability(figures: dict[str, object]) -> dict[str, object]:
+    """The ``sustainability`` argument of ``erp_contract.spec_content`` from these figures.
+
+    Recycled content goes out only when every gram of the pack is declared: the declared-mass
+    percentage would overstate the pack when undeclared components exist, so it is then omitted
+    (the contract key is optional). Estimated masses are refused; a release is not an estimate.
+    """
+    if figures.get("contract") != PACK_SUSTAINABILITY_CONTRACT:
+        raise PackSustainabilityError("not_pack_sustainability_figures")
+    if figures["figure_status"] != "DECLARED":
+        raise PackSustainabilityError("estimated_mass_not_releasable")
+    out: dict[str, object] = {"mass_per_pack_g": figures["pack_mass_g"]}
+    # Every component, not the rounded coverage figure: 99.996 % would round to 100.
+    components = figures["components"]
+    assert isinstance(components, list)
+    if all(c["recycled_content_pct"] is not None for c in components):
+        out["recycled_content_percent"] = figures["recycled_content_pct_of_declared_mass"]
+    return out
+
+
 __all__ = [
     "PACK_SUSTAINABILITY_CONTRACT",
     "MassSource",
     "MaterialFamily",
     "PackComponent",
     "PackSustainabilityError",
+    "erp_sustainability",
     "pack_sustainability",
 ]
