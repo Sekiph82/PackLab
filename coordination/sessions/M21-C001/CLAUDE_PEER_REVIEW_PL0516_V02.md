@@ -14,3 +14,11 @@ Round-1 items 2 (docs config backup), 3 (backup link refusal), 4 (tests), 5 (sta
 Limits: no physical/factory evidence involved; review covers source, diff and local test runs only.
 
 Fixes: 742754606ea553d120d46f4915aacac8aff198de
+
+## Addendum: fix verification (head 7b321aab8a438874570ab422582165cc650bcf6f, fix 742754606ea553d120d46f4915aacac8aff198de)
+Verdict: PASS — M1, L1, L2, L3 resolved; no open findings from rounds 1-2.
+- M1: sbom.py rule `match is not None and match.group(1) == locked`; registry `version` added (6.11.2 for pyside6/pyside6-addons/pyside6-essentials/shiboken6, 7.9.3.1.1 for cadquery-ocp-novtk/-proxy). Real SBOM still licenses the same 11 components.
+- L1: read_state rejects non-str state values (InstallError, exit 2). L2: backup.create refuses junctions in the object store. L3: payload-root link test added.
+- Reviewer evidence (isolated worktree, PYTHONPATH=".;core/src;server/src;apps/windows-studio/src", imports confirmed from the worktree): tests/server 81 passed; test_install_update + test_sbom + test_windows_redistribution_inventory + test_engine_bundle 35 passed, 0 skipped; ruff pass; mypy 0 issues/348 files.
+- Mutation checks: reverting each of the root-link refusal, the state type check and the SBOM rule makes its corresponding test fail (tests are not tautological).
+- Info: no direct test for the backup.create junction refusal (one-line change mirroring tested logic). Actions not run by reviewer.
