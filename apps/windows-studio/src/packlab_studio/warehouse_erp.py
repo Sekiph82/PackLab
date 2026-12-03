@@ -15,7 +15,7 @@ from __future__ import annotations
 import platform
 import threading
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (
@@ -39,9 +39,11 @@ from .i18n import tr
 
 
 class _Bridge(QObject):
-    registered = Signal(str)
-    planned = Signal(object)
-    failed = Signal(str)
+    # every result carries the session it was started in: a result of a session already
+    # forgotten (Sign out, another person) is dropped
+    registered = Signal(object)  # (session, device, erp, token, key)
+    planned = Signal(object)  # (session, plan, token, key)
+    failed = Signal(object)  # (session, text)
 
 
 def _size(parent: QWidget, value: float, maximum: float = 20000.0) -> QDoubleSpinBox:
@@ -51,6 +53,14 @@ def _size(parent: QWidget, value: float, maximum: float = 20000.0) -> QDoubleSpi
     box.setSuffix(" mm")
     box.setValue(value)
     return box
+
+
+def _row(*widgets: QWidget) -> QHBoxLayout:
+    row = QHBoxLayout()
+    for widget in widgets:
+        row.addWidget(widget)
+    row.addStretch(1)
+    return row
 
 
 class ErpPanel(QGroupBox):
@@ -65,8 +75,12 @@ class ErpPanel(QGroupBox):
         self.setObjectName("packlab.warehouse.erp")
         self._settings, self._save, self._selected = settings, save_setting, selected_item
         self.allow_loopback_http = False  # tests only
+        # the ERP token lives in memory only and only for the (ERP, issuer, app) it was got for
         self._token: Callable[[], str] | None = None
-        self.bridge = _Bridge()
+        self._token_for: tuple[str, str, str] | None = None
+        self._session = 0
+        self._busy = False
+        self.bridge = _Bridge(self)  # destroyed with the panel
         self.bridge.registered.connect(self._on_registered)
         self.bridge.planned.connect(self._on_planned)
         self.bridge.failed.connect(self._on_failed)
@@ -109,63 +123,61 @@ class ErpPanel(QGroupBox):
         self.result.setWordWrap(True)
 
         form = QFormLayout(self)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)  # fits 1280 px
         form.addRow(tr("ERP address"), self.erp_url)
         row = QHBoxLayout()
         row.addWidget(self.register_button)
         row.addWidget(self.device_label, 1)
         form.addRow(row)
-        case = QHBoxLayout()
-        for widget in (self.case_l, self.case_w, self.case_h, self.case_kg, self.case_count):
-            case.addWidget(widget)
-        form.addRow(tr("Case L x W x H, gross weight, count"), case)
+        form.addRow(tr("Case L x W x H"), _row(self.case_l, self.case_w, self.case_h))
+        form.addRow(tr("Case weight, count"), _row(self.case_kg, self.case_count))
         form.addRow(tr("Orientation"), self.rotate)
-        space = QHBoxLayout()
-        for widget in (self.space_l, self.space_w, self.space_h, self.space_kg, self.space_count):
-            space.addWidget(widget)
-        form.addRow(tr("Pallet/space L x W x H, max weight, count"), space)
+        form.addRow(tr("Pallet/space L x W x H"), _row(self.space_l, self.space_w, self.space_h))
+        form.addRow(tr("Pallet max weight, count"), _row(self.space_kg, self.space_count))
         form.addRow(self.plan_button)
         form.addRow(self.result)
 
     # --- device registration -----------------------------------------------------------------
     def register_pc(self) -> None:
-        erp, settings = self._erp_url(), self._settings()
-        issuer, app = settings.get("issuer", ""), self._app(settings)
-        if not (erp and issuer):
-            self._on_failed(tr("Enter the ERP address and the company sign-in first."))
+        if self._busy:
             return
-        self.register_button.setEnabled(False)
+        erp, key = self._erp_url(), self._key()
+        if not (erp and key[1]):
+            self._show(tr("Enter the ERP address and the company sign-in first."))
+            return
+        session, loopback, bridge = self._begin(), self.allow_loopback_http, self.bridge
         self.result.setText(tr("Sign in with your second factor in the browser..."))
-        loopback = self.allow_loopback_http
 
+        # the worker holds no reference to the panel: a Qt widget must never be freed by it
         def work() -> None:
             try:
-                endpoints = discover(issuer, allow_loopback_http=loopback)
+                endpoints = discover(key[1], allow_loopback_http=loopback)
                 tokens = sign_in(
                     endpoints,
-                    app,
+                    key[2],
                     audience=ERP_AUDIENCE,
                     acr_values=MFA_ACR,
                     max_age_s=STEP_UP_MAX_AGE_S,
                 )
-                self._token = TokenSource(endpoints, app, tokens)
-                self.register_with(erp, self._token)
+                token = TokenSource(endpoints, key[2], tokens)
+                _register(bridge, erp, token, loopback, session, key)
             except Exception as error:  # noqa: BLE001 - shown to the person
-                self.bridge.failed.emit(str(error) or type(error).__name__)
+                bridge.failed.emit((session, str(error) or type(error).__name__))
 
         threading.Thread(target=work, name="packlab-erp-register", daemon=True).start()
 
     def register_with(self, erp: str, token: Callable[[], str]) -> None:
-        """Register with a token from a fresh second-factor sign-in; any thread."""
-        client = ErpClient(erp, token, allow_loopback_http=self.allow_loopback_http)
-        self.bridge.registered.emit(client.register_device(platform.node() or "PackLab PC"))
+        """Register with a token from a fresh second-factor sign-in (tests)."""
+        _register(self.bridge, erp, token, self.allow_loopback_http, self._session, None)
 
     # --- load planning -------------------------------------------------------------------------
     def plan_load(self) -> None:
-        settings = self._settings()
-        device, erp = settings.get("erp_device_id", ""), self._erp_url()
-        issuer, app = settings.get("issuer", ""), self._app(settings)
-        if not (erp and device):
-            self._on_failed(tr("Register this PC with ERP first."))
+        if self._busy:
+            return
+        settings, erp, key = self._settings(), self._erp_url(), self._key()
+        device = settings.get("erp_device_id", "")
+        if not (erp and device and settings.get("erp_device_url") == erp):
+            self._show(tr("Register this PC with ERP first."))  # also: another ERP address
             return
         item = self._selected() or {}
         try:
@@ -193,47 +205,68 @@ class ErpPanel(QGroupBox):
                 ],
             )
         except LoadPlanError as error:  # a size or count ERP would refuse
-            self._on_failed(str(error))
+            self._show(str(error))
             return
-        self.plan_button.setEnabled(False)
+        token = self._token if self._token_for == key else None
+        session, loopback, bridge = self._begin(), self.allow_loopback_http, self.bridge
         self.result.setText(tr("Asking the ERP optimizer..."))
-        loopback = self.allow_loopback_http
 
         def work() -> None:
             try:
-                token = self._token
-                if token is None:  # a plain ERP sign-in; the device is already registered
-                    endpoints = discover(issuer, allow_loopback_http=loopback)
-                    tokens = sign_in(endpoints, app, audience=ERP_AUDIENCE)
-                    token = self._token = TokenSource(endpoints, app, tokens)
-                client = ErpClient(erp, token, allow_loopback_http=loopback, device_id=device)
-                self.bridge.planned.emit(client.solve_load_plan(request))
+                signed = token
+                if signed is None:  # a plain ERP sign-in; the device is already registered
+                    endpoints = discover(key[1], allow_loopback_http=loopback)
+                    tokens = sign_in(endpoints, key[2], audience=ERP_AUDIENCE)
+                    signed = TokenSource(endpoints, key[2], tokens)
+                client = ErpClient(erp, signed, allow_loopback_http=loopback, device_id=device)
+                plan = client.solve_load_plan(request)
+                bridge.planned.emit((session, plan, signed, key))
             except Exception as error:  # noqa: BLE001 - shown to the person
-                self.bridge.failed.emit(str(error) or type(error).__name__)
+                bridge.failed.emit((session, str(error) or type(error).__name__))
 
         threading.Thread(target=work, name="packlab-erp-plan", daemon=True).start()
 
     def use_token(self, token: Callable[[], str]) -> None:
-        """An already signed-in ERP token (tests; or after register_pc)."""
-        self._token = token
+        """An already signed-in ERP token for the current ERP address and sign-in (tests)."""
+        self._token, self._token_for = token, self._key()
+
+    def forget(self) -> None:
+        """Sign out / another person: drop the ERP token; late results are ignored."""
+        self._session += 1
+        self._token, self._token_for = None, None
+        self._end()
 
     # --- results -------------------------------------------------------------------------------
-    def _on_registered(self, device: str) -> None:
+    def _on_registered(self, payload: object) -> None:
+        session, device, erp, token, key = cast(
+            tuple[int, str, str, Callable[[], str], tuple[str, str, str] | None], payload
+        )
+        if session != self._session:
+            return
+        self._save("erp_url", erp)
+        self._save("erp_device_url", erp)  # the device belongs to this ERP only
         self._save("erp_device_id", device)
+        if key is not None:
+            self._token, self._token_for = token, key
         self.device_label.setText(self._device_text(device))
-        self.register_button.setEnabled(True)
+        self._end()
         self.result.setText(tr("This PC is registered with ERP."))
 
-    def _on_planned(self, plan: Any) -> None:
-        self.plan_button.setEnabled(True)
-        unplaced = sum(plan.unplaced.values())
+    def _on_planned(self, payload: object) -> None:
+        session, plan, token, key = cast(
+            tuple[int, Any, Callable[[], str], tuple[str, str, str]], payload
+        )
+        if session != self._session:
+            return
+        self._token, self._token_for = token, key
+        self._end()
         text = tr(
             "{state}: {spaces} pallet/space(s) used, {placed} placed, {unplaced} not placed."
         ).format(
             state=tr("Feasible") if plan.feasible else tr("Not feasible"),
             spaces=plan.bins_used,
             placed=sum(plan.placed_copies().values()),
-            unplaced=unplaced,
+            unplaced=sum(plan.unplaced.values()),
         )
         self.result.setText(
             text
@@ -241,18 +274,35 @@ class ErpPanel(QGroupBox):
             + tr("Proposal only: ERP keeps the load decision; axle loads are not checked.")
         )
 
-    def _on_failed(self, text: str) -> None:
-        self.register_button.setEnabled(True)
-        self.plan_button.setEnabled(True)
+    def _on_failed(self, payload: object) -> None:
+        session, text = cast(tuple[int, str], payload)
+        if session != self._session:
+            return
+        self._end()
         if "step_up_required" in text:
             text = tr("ERP needs a fresh second factor: register again and confirm it.")
+        self._show(text)
+
+    def _show(self, text: str) -> None:
         self.result.setText(tr("ERP: {reason}").format(reason=text))
 
+    def _begin(self) -> int:
+        self._busy = True  # one ERP job at a time: one browser sign-in, one token
+        self.register_button.setEnabled(False)
+        self.plan_button.setEnabled(False)
+        return self._session
+
+    def _end(self) -> None:
+        self._busy = False
+        self.register_button.setEnabled(True)
+        self.plan_button.setEnabled(True)
+
     def _erp_url(self) -> str:
-        value = self.erp_url.text().strip()
-        if value:
-            self._save("erp_url", value)
-        return value
+        return self.erp_url.text().strip().rstrip("/")
+
+    def _key(self) -> tuple[str, str, str]:
+        settings = self._settings()
+        return (self._erp_url(), settings.get("issuer", ""), self._app(settings))
 
     @staticmethod
     def _app(settings: dict[str, str]) -> str:
@@ -265,6 +315,19 @@ class ErpPanel(QGroupBox):
             if device
             else tr("Not registered.")
         )
+
+
+def _register(
+    bridge: _Bridge,
+    erp: str,
+    token: Callable[[], str],
+    loopback: bool,
+    session: int,
+    key: tuple[str, str, str] | None,
+) -> None:
+    client = ErpClient(erp, token, allow_loopback_http=loopback)
+    device = client.register_device(platform.node() or "PackLab PC")
+    bridge.registered.emit((session, device, erp, token, key))
 
 
 __all__ = ["ErpPanel"]

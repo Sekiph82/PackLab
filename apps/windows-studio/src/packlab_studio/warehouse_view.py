@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import threading
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -67,7 +68,7 @@ class WarehouseView(QWidget):
         self.data_root = Path(root)
         self.loop: SyncLoop | None = None
         self.agent: SyncAgent | None = None
-        self.bridge = _Bridge()
+        self.bridge = _Bridge(self)  # destroyed with the page, on the GUI thread
         self.bridge.status.connect(self._show_status)
         self.bridge.signed_in.connect(self._start_sync)
         self.bridge.failed.connect(self._show_failure)
@@ -133,8 +134,14 @@ class WarehouseView(QWidget):
         layout.addWidget(self.table, 1)
         layout.addLayout(observe)
         layout.addWidget(self.message)
+        # background threads and the ERP panel reach the page only through this weak proxy:
+        # a thread must never hold the last reference and free a Qt widget off the GUI thread
+        me = self._me = weakref.proxy(self)
         self.erp = ErpPanel(
-            self._erp_settings, lambda k, v: self._save_settings({k: v}), self._selected_item, self
+            lambda: me._erp_settings(),
+            lambda k, v: me._save_settings({k: v}),
+            lambda: me._selected_item(),
+            self,
         )
         layout.addWidget(self.erp)
         self._items: list[dict[str, Any]] = []
@@ -155,18 +162,21 @@ class WarehouseView(QWidget):
             self._show_failure(tr("Enter the server address, the company sign-in and the app id."))
             return
         self._save_settings({"server_url": server, "issuer": issuer, "app_client": app})
+        self.erp.forget()  # maybe another person: ERP signs in again for them
         self.sign_in_button.setEnabled(False)
         self.status_label.setText(tr("Signing in: finish in your browser."))
 
+        me, bridge, loopback = self._me, self.bridge, self.allow_loopback_http
+
         def work() -> None:
             try:
-                endpoints = discover(issuer, allow_loopback_http=self.allow_loopback_http)
+                endpoints = discover(issuer, allow_loopback_http=loopback)
                 tokens = sign_in(endpoints, app)
                 identity = f"{endpoints.issuer}|{_subject(tokens.access_token)}"
-                source = self._token_source(server, endpoints, app, identity, tokens)
-                self.bridge.signed_in.emit((server, source, identity))
+                source = me._token_source(server, endpoints, app, identity, tokens)
+                _emit(bridge.signed_in, (server, source, identity))
             except Exception as error:  # noqa: BLE001 - any failure re-enables Sign in
-                self.bridge.failed.emit(str(error) or type(error).__name__)
+                _emit(bridge.failed, str(error) or type(error).__name__)
 
         threading.Thread(target=work, name="packlab-signin", daemon=True).start()
 
@@ -178,25 +188,27 @@ class WarehouseView(QWidget):
         self.sign_in_button.setEnabled(False)
         self.status_label.setText(tr("Resuming your sign-in..."))
 
+        me, bridge, loopback = self._me, self.bridge, self.allow_loopback_http
+        signin_path = self._signin_path()
+
         def work() -> None:
             try:
-                endpoints = discover(
-                    str(saved["issuer"]), allow_loopback_http=self.allow_loopback_http
-                )
+                endpoints = discover(str(saved["issuer"]), allow_loopback_http=loopback)
                 app, identity = str(saved["app_client"]), str(saved["identity"])
                 old = TokenSet("", 0.0, str(saved["refresh_token"]))
                 tokens = refresh(endpoints, app, old)
                 server = str(saved["server_url"])
-                source = self._token_source(server, endpoints, app, identity, tokens)
-                self.bridge.signed_in.emit((server, source, identity))
+                source = me._token_source(server, endpoints, app, identity, tokens)
+                _emit(bridge.signed_in, (server, source, identity))
             except Exception as error:  # noqa: BLE001 - any failure: sign in again
                 if str(error).startswith(("token_refused", "idp_discovery_failed")):
-                    secure_store.delete(self._signin_path())  # refused: never retried
+                    secure_store.delete(signin_path)  # refused: never retried
                 # unreachable IdP (offline start): the saved sign-in stays for next time
-                self.bridge.failed.emit(
+                _emit(
+                    bridge.failed,
                     tr("saved sign-in expired: sign in again ({e})").format(
                         e=str(error) or type(error).__name__
-                    )
+                    ),
                 )
 
         threading.Thread(target=work, name="packlab-resume", daemon=True).start()
@@ -208,6 +220,7 @@ class WarehouseView(QWidget):
             secure_store.delete(self._signin_path())
         self.close_sync()
         self.agent = None
+        self.erp.forget()  # the ERP token was this person's too
         self.reload()
         self.sign_out_button.setEnabled(False)
         self.sync_button.setEnabled(False)
@@ -223,18 +236,23 @@ class WarehouseView(QWidget):
     def _token_source(
         self, server: str, endpoints: Any, app: str, identity: str, tokens: TokenSet
     ) -> TokenSource:
-        session = self._new_session()
+        session, me = self._new_session(), self._me
+        lock, signin_path = self._session_lock, self._signin_path()
 
         def keep(fresh: TokenSet) -> None:
             # a late refresh of an older sign-in (after Sign out, or another person signed in)
             # must never write the saved sign-in again
             if not fresh.refresh_token:
                 return
-            with self._session_lock:
-                if session != self._session:
+            with lock:
+                try:
+                    current = me._session
+                except ReferenceError:  # the page is gone
+                    return
+                if session != current:
                     return
                 secure_store.save(
-                    self._signin_path(),
+                    signin_path,
                     {
                         "server_url": server,
                         "issuer": endpoints.issuer,
@@ -275,7 +293,8 @@ class WarehouseView(QWidget):
         key = hashlib.sha256(f"{client.base_url}\n{identity}".encode()).hexdigest()[:24]
         self.agent = SyncAgent(client, self.data_root / "sync" / key)
         loop = SyncLoop(self.agent)
-        loop.on_status = lambda status, sender=loop: self.bridge.status.emit((sender, status))
+        bridge = self.bridge
+        loop.on_status = lambda status, sender=loop: _emit(bridge.status, (sender, status))
         self.loop = loop
         self.loop.start()
         self.sync_button.setEnabled(True)
@@ -409,6 +428,14 @@ class WarehouseView(QWidget):
     def _selected_item(self) -> dict[str, Any] | None:
         chosen = self._selected_id()
         return next((i for i in self._items if i.get("id") == chosen), None)
+
+
+def _emit(signal: Any, value: object) -> None:
+    """Emit from a background thread; the page may already be gone (then nobody listens)."""
+    try:
+        signal.emit(value)
+    except RuntimeError:  # the bridge's Qt object was deleted with the page
+        pass
 
 
 def _subject(access_token: str) -> str:
