@@ -105,10 +105,54 @@ def test_commands_keep_their_order_within_one_clock_tick(tmp_path: Path, monkeyp
     for n in range(30):
         agent.enqueue("PUT", f"/v1/items/x/{n}", {"n": n})
     assert [c["body"]["n"] for c in agent.pending()] == list(range(30))
-    for path in list(agent.queue.glob("*.json"))[:29]:
-        path.unlink()  # sent; numbering goes on and never reuses a name
+    for path in sorted(agent.queue.glob("*.json"))[:29]:
+        path.unlink()  # sent
     agent.enqueue("PUT", "/v1/items/x/30", {"n": 30})
     assert [c["body"]["n"] for c in agent.pending()] == [29, 30]
+
+
+def test_a_crashed_enqueue_never_blocks_the_queue(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Review V02 N1: a command gets its number only once it is fully written."""
+    agent = SyncAgent(_client("http://127.0.0.1:9", "t"), tmp_path)
+    agent.enqueue("PUT", "/v1/items/x/1", {"n": 1})
+
+    def crash(*_args: object) -> None:
+        raise OSError("power cut")
+
+    monkeypatch.setattr(server_sync.os, "link", crash)
+    with pytest.raises(OSError):
+        agent.enqueue("PUT", "/v1/items/x/2", {"n": 2})
+    monkeypatch.undo()
+    agent.enqueue("PUT", "/v1/items/x/3", {"n": 3})
+    assert [c["body"]["n"] for c in agent.pending()] == [1, 3]
+    assert not any(p.stat().st_size == 0 for p in agent.queue.glob("*.json"))
+
+
+def test_several_processes_can_enqueue_at_once(tmp_path: Path) -> None:
+    """Review V02 N1/N2: no empty claims, no lost commands, each process keeps its order."""
+    import subprocess
+    import sys
+
+    core = str(Path(__file__).resolve().parents[2] / "core" / "src")
+    script = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from pathlib import Path;"
+        "from packlab_core.server_sync import PackLabServerClient, SyncAgent;"
+        "a = SyncAgent(PackLabServerClient('http://127.0.0.1:9', lambda: 't',"
+        " allow_loopback_http=True), Path(sys.argv[2]));"
+        "[a.enqueue('PUT', '/v1/x', {'p': sys.argv[3], 'n': n}) for n in range(60)]"
+    )
+    runs = [
+        subprocess.Popen([sys.executable, "-c", script, core, str(tmp_path), str(p)])
+        for p in range(4)
+    ]
+    assert all(run.wait(timeout=120) == 0 for run in runs)
+    agent = SyncAgent(_client("http://127.0.0.1:9", "t"), tmp_path)
+    queued = agent.pending()
+    assert len(queued) == 240
+    for p in range(4):
+        mine = [c["body"]["n"] for c in queued if c["body"]["p"] == str(p)]
+        assert mine == list(range(60))
 
 
 def test_lost_final_answer_and_json_objects_and_foreign_paths(base: str, tmp_path: Path) -> None:

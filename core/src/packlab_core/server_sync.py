@@ -13,11 +13,13 @@ Not yet here: the background process and the Studio wiring (PL-0505 stays open).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -179,43 +181,48 @@ class SyncAgent:
 
     # --- writing: durable queue --------------------------------------------------------------
     def enqueue(self, method: str, path: str, body: Mapping[str, Any]) -> str:
-        """Queue a server command; it survives restarts and is sent once by ``flush``."""
+        """Queue a server command; it survives restarts and is sent once by ``flush``.
+
+        The command is written and synced to a temp file first, then gets the next free
+        number with ``os.link`` (fails when the name exists): a numbered file is always
+        complete, so a crash or another process enqueueing at the same time never blocks or
+        reorders the queue. Numbers follow queue and failed/ names, so none is reused."""
         key = str(uuid.uuid4())
         command = {"method": method, "path": path, "body": dict(body), "key": key}
-        # order = a persisted sequence number claimed with O_EXCL (the clock repeats values)
-        number = self._next_number()
-        while True:
-            name = self.queue / f"{number:012d}.json"
-            try:
-                fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                number += 1
-                continue
-            os.close(fd)
-            break
-        _write_json(self.root / "queue.seq", {"next": number + 1})
-        _write_json(name, command)
+        fd, tmp = tempfile.mkstemp(dir=self.queue, prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(command, handle, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            number = self._next_number()
+            while True:
+                try:
+                    os.link(tmp, self.queue / f"{number:012d}.json")
+                    break
+                except FileExistsError:
+                    number += 1
+        finally:
+            os.unlink(tmp)
         return key
 
     def _next_number(self) -> int:
-        path = self.root / "queue.seq"
-        stored = int(json.loads(path.read_text(encoding="utf-8"))["next"]) if path.exists() else 1
-        present = [int(p.stem) + 1 for p in self.queue.glob("*.json") if p.stem.isdigit()]
-        return max([stored, *present])
+        names = [*self.queue.glob("*.json"), *self.failed.glob("*.json")]
+        return max([0, *(int(p.stem) for p in names if p.stem.isdigit())]) + 1
 
     def pending(self) -> list[dict[str, Any]]:
         return [
-            json.loads(p.read_text(encoding="utf-8"))
-            for p in sorted(self.queue.glob("*.json"))
-            if p.stat().st_size
+            json.loads(p.read_text(encoding="utf-8")) for p in sorted(self.queue.glob("*.json"))
         ]
 
     def flush(self) -> FlushReport:
         sent = failed = 0
         with _SingleWriter(self.root / "sync.lock"):
+            for stale in self.queue.glob(".tmp-*"):  # left by an enqueue that crashed
+                with contextlib.suppress(OSError):
+                    if time.time() - stale.stat().st_mtime > 3600:
+                        stale.unlink()
             for path in sorted(self.queue.glob("*.json")):
-                if path.stat().st_size == 0:
-                    break  # claimed by enqueue, not written yet: it and later ones wait
                 command = json.loads(path.read_text(encoding="utf-8"))
                 try:
                     self.client.call(
