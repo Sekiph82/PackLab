@@ -58,6 +58,13 @@ def _sibling_temp(path: Path) -> Path:
     return path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
 
 
+def _refuse_links(root: Path) -> None:
+    """No symlink or junction anywhere in the tree (directories included), nor the root."""
+    for path in [root, *root.rglob("*")]:
+        if path.is_symlink() or path.is_junction():
+            raise VerificationError(f"refusing a link or junction: {path}")
+
+
 def _free_target(path: Path) -> None:
     if path.is_symlink() or (path.exists() and (not path.is_dir() or any(path.iterdir()))):
         raise BackupError(f"target exists and is not an empty directory: {path}")
@@ -75,12 +82,14 @@ def create(data_dir: Path, backup_dir: Path) -> str:
     stage.mkdir(parents=True)
     try:
         src = sqlite3.connect(source_db)
-        dst = sqlite3.connect(stage / DB_NAME)
         try:
-            src.backup(dst)
-            dst.execute("PRAGMA journal_mode=DELETE")  # one self-contained file, no -wal
+            dst = sqlite3.connect(stage / DB_NAME)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")  # one self-contained file, no -wal
+            finally:
+                dst.close()
         finally:
-            dst.close()
             src.close()
         files = {DB_NAME: _entry(stage / DB_NAME)}
         objects = data_dir / "objects"
@@ -118,6 +127,7 @@ def verify(backup_dir: Path, expect_manifest_sha256: str | None = None) -> dict[
     """Raise ``VerificationError`` unless every file matches the manifest, nothing extra is
     present, the database passes ``integrity_check`` and every referenced asset is present."""
     backup_dir = Path(backup_dir)
+    _refuse_links(backup_dir)
     try:
         raw = (backup_dir / MANIFEST).read_bytes()
         manifest = json.loads(raw)

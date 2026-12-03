@@ -27,6 +27,11 @@ files and `manifest.json` (SHA-256 + size of every file).
   object the snapshot references exists when the object copy runs. `verify` re-checks this
   (every `revisions.assets` hash must be in the backup).
 - In-progress resumable uploads (`uploads/`) are not backed up; clients resume or restart them.
+- **Server configuration is not in the backup.** The `--tokens` file, the `--oidc` config and
+  any `jwks_file` it names live outside `--data` and hold credentials/trust anchors. Back them
+  up separately into protected (access-controlled, encrypted) storage, never next to the data
+  backup on shared media and never in Git; a restore needs them to start the server.
+- A symlink or junction anywhere in a backup (the root, any directory or file) is refused.
 - Object files are checked against their content address while copying.
 
 ```
@@ -72,8 +77,9 @@ python -m tools.release.install_update status   C:\PackLab
 
 - `stage` verifies the payload, copies it side by side, verifies the copy, then renames it into
   `releases\<version>`; an existing version is refused, links/junctions are refused.
-- `activate` / `rollback` re-verify the release they switch to; on failure `state.json` is
-  unchanged.
+- `activate` / `rollback` re-verify the release they switch to, including that its manifest
+  version equals its directory name; on failure `state.json` is unchanged. A corrupt
+  `state.json` is refused (exit 2), not guessed at.
 - After `activate` only `current` and `previous` are kept. A release staged but not yet
   activated is pruned by the next `activate` of a different version: stage and activate one
   version at a time. Files locked by a still-running old version are left and reported.
@@ -131,7 +137,9 @@ python -m tools.release.sbom --output packlab.cdx.json
 
 CycloneDX 1.5 JSON with every `uv.lock` package: name, version, `pkg:pypi` purl, dependency graph,
 scope `required` (runtime closure of the project dependencies) or `excluded` (dev/workflow
-tools). A licence is stated only where the licence registry records one; all others carry
+tools). A licence is stated only where the licence registry records one for the locked version
+(registry `version`, or a version in `upstream_reference` `.../tree/<version>`, must equal the
+lock; entries pinned only to a commit are accepted as recorded); all others carry
 `packlab:licence_status=UNREVIEWED`. Output is byte-identical for the same lock and registry
 (no timestamp; serial number derived from the `uv.lock` SHA-256). Scope: Python packages only —
 native payloads (OCCT, Qt DLLs inside wheels, COLMAP/OpenMVS, MSVC runtime) are covered by the

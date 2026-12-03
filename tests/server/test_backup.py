@@ -114,3 +114,51 @@ def test_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert backup.main(["verify", str(tmp_path / "bk"), "--expect-manifest-sha256", "0" * 64]) == 1
     assert backup.main(["restore", str(tmp_path / "bk"), str(tmp_path / "live")]) == 2
     assert backup.main(["restore", str(tmp_path / "bk"), str(tmp_path / "new")]) == 0
+
+
+def test_link_or_junction_anywhere_in_the_backup_is_refused(tmp_path: Path) -> None:
+    from tests.ci.test_library_backup import _link
+
+    _seed(tmp_path / "live").close()
+    backup.create(tmp_path / "live", tmp_path / "bk")
+    (tmp_path / "elsewhere").mkdir()
+    _link(tmp_path / "bk" / "objects" / "zz", tmp_path / "elsewhere")  # an (empty) linked dir
+    with pytest.raises(backup.VerificationError, match="link or junction"):
+        backup.verify(tmp_path / "bk")
+    with pytest.raises(backup.VerificationError, match="link or junction"):
+        backup.restore(tmp_path / "bk", tmp_path / "restored")
+    assert not (tmp_path / "restored").exists()
+
+
+def test_revision_referencing_a_missing_object_is_refused(tmp_path: Path) -> None:
+    _seed(tmp_path / "live").close()
+    backup.create(tmp_path / "live", tmp_path / "bk")
+    manifest_path = tmp_path / "bk" / backup.MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    rel = next(r for r in manifest["files"] if r.startswith("objects/"))
+    del manifest["files"][rel]
+    (tmp_path / "bk" / rel).unlink()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(backup.VerificationError, match="reference missing objects"):
+        backup.verify(tmp_path / "bk")
+
+
+def test_restore_fails_closed_when_the_staged_copy_is_bad(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    _seed(tmp_path / "live").close()
+    backup.create(tmp_path / "live", tmp_path / "bk")
+    real_copytree = shutil.copytree
+
+    def corrupting_copytree(src: Path, dst: Path) -> object:
+        monkeypatch.undo()  # copytree recurses through the module global
+        result = real_copytree(src, dst)
+        next(p for p in Path(dst, "objects").rglob("*") if p.is_file()).write_bytes(b"bad")
+        return result
+
+    monkeypatch.setattr(shutil, "copytree", corrupting_copytree)
+    with pytest.raises(backup.VerificationError, match="content differs"):
+        backup.restore(tmp_path / "bk", tmp_path / "restored")
+    assert {p.name for p in tmp_path.iterdir()} == {"bk", "live"}  # no target, no temp left

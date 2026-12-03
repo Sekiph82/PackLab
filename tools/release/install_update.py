@@ -51,10 +51,16 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def _files(root: Path) -> list[Path]:
+    if _is_link(root):
+        raise InstallError(f"refusing a link: {root}")
     out = []
     for path in sorted(root.rglob("*")):
-        if path.is_symlink() or (path.is_dir() and path.is_junction()):
+        if _is_link(path):
             raise InstallError(f"refusing a link: {path}")
         if path.is_file() and path.relative_to(root).as_posix() != MANIFEST:
             out.append(path)
@@ -88,7 +94,10 @@ def verify(release: Path, expect_manifest_sha256: str | None = None) -> dict[str
         manifest = json.loads(raw)
     except (OSError, ValueError) as error:
         raise VerificationError(f"unreadable manifest: {error}") from error
-    if expect_manifest_sha256 and hashlib.sha256(raw).hexdigest() != expect_manifest_sha256.lower():
+    if (
+        expect_manifest_sha256 is not None
+        and hashlib.sha256(raw).hexdigest() != expect_manifest_sha256.lower()
+    ):
         raise VerificationError("manifest digest differs from the expected value")
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         raise VerificationError("unknown manifest format")
@@ -117,8 +126,17 @@ def read_state(root: Path) -> dict[str, str | None]:
     path = Path(root) / STATE
     if not path.exists():
         return {"current": None, "previous": None}
-    state = json.loads(path.read_text(encoding="utf-8"))
-    return {"current": state.get("current"), "previous": state.get("previous")}
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("not an object")
+        values = {key: state.get(key) for key in ("current", "previous")}
+        for value in values.values():
+            if value is not None:
+                _version(str(value))
+    except (OSError, ValueError, InstallError) as error:
+        raise InstallError(f"corrupt {STATE}: {error}") from error
+    return values
 
 
 def _write_state(root: Path, current: str, previous: str | None) -> None:
@@ -153,7 +171,8 @@ def activate(root: Path, version: str) -> list[str]:
     release = root / "releases" / _version(version)
     if not release.is_dir():
         raise InstallError(f"release not staged: {version}")
-    verify(release)
+    if verify(release).get("version") != version:
+        raise VerificationError(f"release manifest version differs from directory {version}")
     state = read_state(root)
     if state["current"] == version:
         return []
@@ -168,7 +187,8 @@ def rollback(root: Path) -> str:
     previous = state["previous"]
     if not previous or not (root / "releases" / _version(previous)).is_dir():
         raise InstallError("no previous release to roll back to")
-    verify(root / "releases" / previous)
+    if verify(root / "releases" / previous).get("version") != previous:
+        raise VerificationError(f"release manifest version differs from directory {previous}")
     _write_state(root, previous, state["current"])
     return previous
 

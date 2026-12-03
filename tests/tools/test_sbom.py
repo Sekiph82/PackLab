@@ -46,3 +46,39 @@ def test_licence_comes_only_from_the_registry(tmp_path: Path) -> None:
     (dep,) = bom["components"]
     assert dep["purl"] == "pkg:pypi/dep-a@2.0" and "licenses" not in dep
     assert dep["scope"] == "required"
+
+
+def test_licence_claim_is_tied_to_the_locked_version(tmp_path: Path) -> None:
+    import json
+
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        'version = 1\n[[package]]\nname = "app"\nversion = "1.0"\nsource = { editable = "." }\n'
+        + "".join(
+            f'[[package]]\nname = "{n}"\nversion = "2.0"\nsource = {{ registry = "x" }}\n'
+            for n in ("exact", "stale", "tree-ok", "tree-stale", "commit")
+        ),
+        encoding="utf-8",
+    )
+    tree = "https://example.invalid/p/tree/"
+    entries = {
+        "exact": {"version": "2.0"},
+        "stale": {"version": "1.9"},
+        "tree-ok": {"upstream_reference": tree + "2.0"},
+        "tree-stale": {"upstream_reference": tree + "v1.9"},
+        "commit": {"upstream_reference": tree + "ab" * 20},
+    }
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "supplemental_evidence": {
+                    n: {"license_identifier": "MIT"} | e for n, e in entries.items()
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    bom = sbom.generate(lock, registry)
+    licensed = {c["name"] for c in bom["components"] if "licenses" in c}
+    assert licensed == {"exact", "tree-ok", "commit"}

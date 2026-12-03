@@ -62,3 +62,50 @@ def test_expected_manifest_digest_and_refusals(tmp_path: Path) -> None:
         iu.activate(root, "..")
     assert iu.main(["status", str(root)]) == 0
     assert iu.main(["activate", str(root), "9.9.9"]) == 2
+
+
+def test_links_in_payload_are_refused(tmp_path: Path) -> None:
+    from tests.ci.test_library_backup import _link
+
+    payload = _payload(tmp_path, "4.0.0", "x")
+    (tmp_path / "elsewhere").mkdir()
+    _link(payload / "linked", tmp_path / "elsewhere")
+    with pytest.raises(iu.InstallError, match="link"):
+        iu.stage(tmp_path / "install", payload)
+    assert iu.main(["stage", str(tmp_path / "install"), str(payload)]) == 2
+
+
+def test_stage_fails_closed_when_the_copy_is_bad(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "install"
+    real_copytree = iu.shutil.copytree
+
+    def corrupting_copytree(src: Path, dst: Path, **kwargs: bool) -> object:
+        monkeypatch.undo()  # copytree recurses through the module global
+        result = real_copytree(src, dst, **kwargs)
+        Path(dst, "app", "PackLab.exe").write_text("bad", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(iu.shutil, "copytree", corrupting_copytree)
+    with pytest.raises(iu.VerificationError, match="content differs"):
+        iu.stage(root, _payload(tmp_path, "5.0.0", "good"))
+    assert list((root / "releases").iterdir()) == []  # nothing staged, no temp left
+
+
+def test_corrupt_state_and_renamed_release_are_refused(tmp_path: Path) -> None:
+    import shutil
+
+    root = tmp_path / "install"
+    iu.stage(root, _payload(tmp_path, "6.0.0", "x"))
+    iu.activate(root, "6.0.0")
+    shutil.copytree(root / "releases" / "6.0.0", root / "releases" / "6.0.1")
+    with pytest.raises(iu.VerificationError, match="differs from directory"):
+        iu.activate(root, "6.0.1")
+    assert iu.read_state(root)["current"] == "6.0.0"
+    for corrupt in ("{not json", "[1]", '{"current": "../evil"}'):
+        (root / iu.STATE).write_text(corrupt, encoding="utf-8")
+        with pytest.raises(iu.InstallError, match="corrupt"):
+            iu.read_state(root)
+        assert iu.main(["status", str(root)]) == 2
+        assert iu.main(["rollback", str(root)]) == 2

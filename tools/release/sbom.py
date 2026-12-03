@@ -17,12 +17,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import tomllib
 import uuid
 from pathlib import Path
 from typing import Any
 
+_TREE_VERSION = re.compile(r"/tree/v?([0-9]+(?:\.[0-9]+)+[0-9A-Za-z.+-]*)(?:/|$)")
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTRY = REPO / "tools" / "packaging" / "windows_component_license_registry.json"
 
@@ -31,17 +33,30 @@ def _purl(name: str, version: str) -> str:
     return f"pkg:pypi/{name.lower().replace('_', '-')}@{version}"
 
 
+def _evidence_version_matches(entry: dict[str, Any], locked: str | None) -> bool:
+    """A licence claim counts only for the version it was reviewed at: an explicit
+    ``version``, else a version-like ``.../tree/<version>`` in ``upstream_reference``. Entries
+    pinned only to a commit carry no version to compare and are accepted."""
+    if "version" in entry:
+        return str(entry["version"]) == locked
+    match = _TREE_VERSION.search(str(entry.get("upstream_reference", "")))
+    return match is None or match.group(1) == locked
+
+
 def generate(lock_path: Path, registry_path: Path | None = DEFAULT_REGISTRY) -> dict[str, Any]:
     raw = Path(lock_path).read_bytes()
     packages = tomllib.loads(raw.decode("utf-8"))["package"]
-    licences: dict[str, str] = {}
+    registry: dict[str, Any] = {}
     if registry_path is not None:
         registry = json.loads(Path(registry_path).read_text(encoding="utf-8"))
-        licences = {
-            name: entry["license_identifier"]
-            for name, entry in registry.get("supplemental_evidence", {}).items()
-            if isinstance(entry, dict) and entry.get("license_identifier")
-        }
+    locked = {p["name"]: p["version"] for p in packages}
+    licences = {
+        name: entry["license_identifier"]
+        for name, entry in registry.get("supplemental_evidence", {}).items()
+        if isinstance(entry, dict)
+        and entry.get("license_identifier")
+        and _evidence_version_matches(entry, locked.get(name))
+    }
     roots = [p for p in packages if "editable" in p["source"] or "virtual" in p["source"]]
     if len(roots) != 1:
         raise ValueError(f"expected one project package in the lock, found {len(roots)}")
