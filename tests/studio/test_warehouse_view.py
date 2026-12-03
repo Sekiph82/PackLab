@@ -168,6 +168,7 @@ def test_a_saved_sign_in_resumes_and_sign_out_forgets_it(qt_app, base: str, tmp_
         assert secure_store.load(path)["refresh_token"] == "rt-1"  # kept (the IdP did not rotate)
         view.sign_out()
         assert secure_store.load(path) is None and view.loop is None
+        _wait(qt_app, lambda: [r["token"] for r in idp.revocations] == ["rt-1"])  # RFC 7009
         # a saved refresh token the IdP no longer accepts is dropped
         secure_store.save(
             path,

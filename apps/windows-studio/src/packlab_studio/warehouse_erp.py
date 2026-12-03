@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from packlab_core.desktop_signin import TokenSource, discover, sign_in
+from packlab_core.desktop_signin import TokenSource, discover, revoke, sign_in
 from packlab_core.erp_client import ERP_AUDIENCE, MFA_ACR, STEP_UP_MAX_AGE_S, ErpClient
 from packlab_core.load_plan import LoadItem, LoadPlanError, LoadSpace, load_plan_request
 
@@ -231,8 +231,10 @@ class ErpPanel(QGroupBox):
         self._token, self._token_for = token, self._key()
 
     def forget(self) -> None:
-        """Sign out / another person: drop the ERP token; late results are ignored."""
+        """Sign out / another person: drop the ERP token (revoked at the IdP in the
+        background); late results are ignored."""
         self._session += 1
+        revoke_later(self._token)
         self._token, self._token_for = None, None
         self._end()
 
@@ -338,4 +340,15 @@ def _emit(signal: Any, value: object) -> None:
         pass
 
 
-__all__ = ["ErpPanel"]
+def revoke_later(token: object) -> None:
+    """Revoke a signed-in refresh token at the IdP on a background thread (best effort:
+    signing out on this computer never waits for, or depends on, the IdP)."""
+    if not isinstance(token, TokenSource) or not token.tokens.refresh_token:
+        return
+    endpoints, app, refresh_token = token.endpoints, token.app_client_id, token.tokens.refresh_token
+    threading.Thread(
+        target=revoke, args=(endpoints, app, refresh_token), name="packlab-revoke", daemon=True
+    ).start()
+
+
+__all__ = ["ErpPanel", "revoke_later"]

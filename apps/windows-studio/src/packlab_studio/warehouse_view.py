@@ -39,7 +39,7 @@ from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
 from .i18n import tr
-from .warehouse_erp import ErpPanel, _emit
+from .warehouse_erp import ErpPanel, _emit, revoke_later
 
 OBSERVATION_KINDS = {  # server kind -> label ("Fit" alone is the 3D view's fit button)
     "inspection": "Inspection",
@@ -147,6 +147,7 @@ class WarehouseView(QWidget):
         self._items: list[dict[str, Any]] = []
         self._closed = False
         self.allow_loopback_http = False  # tests only: a local http IdP and server
+        self._signed_token: object = None  # the current sign-in, revoked on Sign out
         self._session = 0  # a token source saves only while its session is the current one
         # check-and-save, bump-and-delete are each atomic: Sign out can never be undone
         self._session_lock = threading.Lock()
@@ -220,6 +221,8 @@ class WarehouseView(QWidget):
             secure_store.delete(self._signin_path())
         self.close_sync()
         self.agent = None
+        revoke_later(self._signed_token)  # sign out at the IdP too (RFC 7009)
+        self._signed_token = None
         self.erp.forget()  # the ERP token was this person's too
         self.reload()
         self.sign_out_button.setEnabled(False)
@@ -288,6 +291,7 @@ class WarehouseView(QWidget):
             self._show_failure(str(error))
             return
         self.close_sync()
+        self._signed_token = token
         # One cache per server AND person: another person's cache, queue or role-visible
         # items are never shown to, or sent as, the next one.
         key = hashlib.sha256(f"{client.base_url}\n{identity}".encode()).hexdigest()[:24]
