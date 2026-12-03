@@ -102,3 +102,35 @@ def test_an_expired_sign_in_asks_to_sign_in_again_and_a_late_one_is_ignored(
     view.mark_closed()
     view.connect_with(base, lambda: "wh-token", "wally", allow_loopback_http=True)
     assert view.loop is None  # the window is gone: no sync starts
+
+
+def test_a_vanished_selection_is_cleared_and_stale_loops_are_ignored(
+    qt_app,
+    base: str,
+    tmp_path: Path,  # noqa: ANN001
+) -> None:
+    """Review V02 LOW-1/LOW-2."""
+    from packlab_core.sync_loop import SyncStatus
+
+    view = WarehouseView(tmp_path)
+    view.agent = type(
+        "A",
+        (),
+        {
+            "cached_items": lambda self: [
+                {"id": "a", "name": "A", "released_revision": 1},
+                {"id": "b", "name": "B", "released_revision": 1},
+            ]
+        },
+    )()
+    view.reload()
+    view.table.selectRow(0)
+    assert view._selected_id() == "a"
+    view.agent = type(
+        "A", (), {"cached_items": lambda self: [{"id": "b", "name": "B", "released_revision": 1}]}
+    )()
+    view.reload()
+    assert view._selected_id() is None  # never silently moved to "b"
+    before = view.status_label.text()
+    view._show_status((object(), SyncStatus(last_error="invalid_token")))  # not the current loop
+    assert view.status_label.text() == before

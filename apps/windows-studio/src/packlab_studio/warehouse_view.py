@@ -178,7 +178,9 @@ class WarehouseView(QWidget):
         # items are never shown to, or sent as, the next one.
         key = hashlib.sha256(f"{client.base_url}\n{identity}".encode()).hexdigest()[:24]
         self.agent = SyncAgent(client, self.data_root / "sync" / key)
-        self.loop = SyncLoop(self.agent, on_status=self.bridge.status.emit)
+        loop = SyncLoop(self.agent)
+        loop.on_status = lambda status, sender=loop: self.bridge.status.emit((sender, status))
+        self.loop = loop
         self.loop.start()
         self.sync_button.setEnabled(True)
         self.record_button.setEnabled(True)
@@ -214,6 +216,8 @@ class WarehouseView(QWidget):
         except (OSError, ValueError):  # the sync thread replaced a file meanwhile: next time
             return
         self._items = [i for i in cached if i.get("released_revision") is not None]
+        self.table.clearSelection()  # re-selected below only if the same item is still there
+        self.table.setCurrentCell(-1, -1)
         self.table.setRowCount(len(self._items))
         for row, item in enumerate(self._items):
             values = (
@@ -253,9 +257,13 @@ class WarehouseView(QWidget):
         self._sync_now()
 
     # --- status ------------------------------------------------------------------------------
-    def _show_status(self, status: SyncStatus) -> None:
+    def _show_status(self, tagged: object) -> None:
+        sender, status = cast(tuple[SyncLoop, SyncStatus], tagged)
+        if sender is not self.loop:  # a late update from a loop already being stopped
+            return
         error = status.last_error
-        if error == "SignInError" or "token" in error or error in ("no_packlab_role",):
+        auth = ("no_packlab_role", "unknown_signing_key", "service_client_used_by_another_subject")
+        if error == "SignInError" or "token" in error or error in auth:
             # the sign-in expired or was refused: syncing cannot go on until a new one
             self.close_sync()
             self.sign_in_button.setEnabled(True)
