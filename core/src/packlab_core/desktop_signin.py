@@ -142,6 +142,8 @@ def sign_in(
     if acr_values:  # step-up, e.g. "urn:povu:acr:mfa" for ERP device registration
         params["acr_values"] = acr_values
     if max_age_s is not None:  # a fresh authentication (auth_time) for step-up
+        if max_age_s < 0:
+            raise SignInError("max_age_must_not_be_negative")
         params["max_age"] = str(int(max_age_s))
     joiner = "&" if "?" in endpoints.authorization_endpoint else "?"  # e.g. Azure B2C ?p=
     url = endpoints.authorization_endpoint + joiner + urllib.parse.urlencode(params)

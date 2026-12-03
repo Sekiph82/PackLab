@@ -39,6 +39,7 @@ ERP_AUDIENCE = "povu-erp-api"
 CLIENT_VERSION = f"packlab/{__version__}"  # X-Client-Version for ERP sync health
 DEVICES_PATH = "/api/v1/identity/devices"
 PERSON_LOAD_PLAN_PATH = "/api/v1/logistics/load-plans/solve"  # a person (logistics.view)
+# ERP defaults (IDP_MFA_ACR, STEP_UP_MAX_AGE_SECONDS); a deployment may change them
 MFA_ACR = "urn:povu:acr:mfa"  # step-up asked for the first device registration
 STEP_UP_MAX_AGE_S = 300
 RELEASES_PATH = "/api/v1/ecosystem/packaging-releases"
@@ -269,7 +270,7 @@ class ErpClient:
         without a device id, right after a sign-in with a fresh second factor (acr
         ``urn:povu:acr:mfa``, max_age 300 s); otherwise ERP answers 401 ``step_up_required``:
         sign in again with step-up and retry."""
-        if self.device_id is not None:
+        if self.device_id is not None:  # stricter than ERP: one device per installation
             raise ErpContractError("erp_device_already_registered")
         label = name.strip()[:120]
         if not label:
@@ -373,12 +374,16 @@ def _error(status: int, answer: Any) -> ErpRequestError:
 
 
 __all__ = [
-    "ERP_AUDIENCE",
-    "FEED_PATH",
-    "SNAPSHOTS_PATH",
-    "RELEASES_PATH",
-    "UPLOAD_REQUESTS_PATH",
     "ClientCredentials",
+    "DEVICES_PATH",
+    "ERP_AUDIENCE",
     "ErpClient",
     "ErpRequestError",
+    "FEED_PATH",
+    "MFA_ACR",
+    "PERSON_LOAD_PLAN_PATH",
+    "RELEASES_PATH",
+    "SNAPSHOTS_PATH",
+    "STEP_UP_MAX_AGE_S",
+    "UPLOAD_REQUESTS_PATH",
 ]
