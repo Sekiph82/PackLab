@@ -15,8 +15,9 @@ from typing import Protocol
 
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "design": frozenset({"read", "read_drafts", "edit", "release", "observe", "upload"}),
-    "production": frozenset({"read", "observe"}),
-    "qc": frozenset({"read", "observe"}),
+    # PL-0514: each department writes only its own records; design keeps edit and release
+    "production": frozenset({"read", "observe", "record_production"}),
+    "qc": frozenset({"read", "observe", "record_qc"}),
     "warehouse": frozenset({"read", "observe"}),
     "admin": frozenset(
         {"read", "read_drafts", "edit", "release", "observe", "upload", "force_checkin"}

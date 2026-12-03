@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -22,12 +24,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from packlab_core.erp_contract import UNITS
+
 METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 # METRIC_VERIFIED needs calibration/scale/uncertainty evidence on the revision (PL-0510);
 # until that exists a release may not assert it.
 RELEASABLE_METRIC_STATUSES = frozenset({"METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 OBSERVATION_KINDS = frozenset({"inspection", "damage", "fit", "handling", "note"})
 _SHA256_HEX = frozenset("0123456789abcdef")
+# PL-0514 department records on the current released revision (production and QC)
+PRODUCTION_KINDS = frozenset({"production_run", "line_setup", "note"})
+PRODUCTION_STATUSES = frozenset({"planned", "running", "completed", "stopped"})
+QC_RESULTS = frozenset({"pass", "fail", "hold"})
+MEASUREMENT_UNITS = UNITS  # the ERP contract's units; a measurement always names its unit
+MAX_NOTE_CHARS = 2000
+MAX_MEASUREMENTS = 50
+MAX_COUNT = 1_000_000_000
+_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # PL-0503 resumable uploads: large scans/meshes arrive in chunks that survive a lost connection
 MAX_UPLOAD_BYTES = 8 * 1024**3
 MAX_CHUNK_BYTES = 16 * 1024**2
@@ -52,6 +65,16 @@ CREATE TABLE IF NOT EXISTS locks (
 CREATE TABLE IF NOT EXISTS observations (
     id TEXT PRIMARY KEY, item_id TEXT NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL,
     role TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS department_records (
+    id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id), revision INTEGER NOT NULL,
+    department TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS erp_outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, release_id TEXT NOT NULL UNIQUE,
+    item_id TEXT NOT NULL REFERENCES items(id), revision INTEGER NOT NULL,
+    approver TEXT NOT NULL, approver_name TEXT NOT NULL, released_at REAL NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'failed', 'superseded')),
+    attempts INTEGER NOT NULL, next_at REAL NOT NULL, last_error TEXT NOT NULL,
+    erp_answer TEXT, UNIQUE (item_id, revision));
 CREATE TABLE IF NOT EXISTS feed (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, event TEXT NOT NULL,
     item_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL);
@@ -400,8 +423,17 @@ class LibraryStore:
         return self.get_item(item_id, include_drafts=True)
 
     def release(
-        self, user: str, item_id: str, expected_version: int, metric_status: str
+        self,
+        user: str,
+        item_id: str,
+        expected_version: int,
+        metric_status: str,
+        approver_name: str = "",
     ) -> dict[str, Any]:
+        """Release the head draft. A payload with ``erp_spec`` (contract ``spec_content``) is
+        queued, in the same transaction, for the server's ERP publisher (PL-0514)."""
+        if len(approver_name) > 200:
+            raise StoreError(400, "approver_name_too_long")
         if metric_status not in METRIC_STATUSES:
             raise StoreError(400, "metric_status_invalid", ", ".join(sorted(METRIC_STATUSES)))
         if metric_status not in RELEASABLE_METRIC_STATUSES:
@@ -416,6 +448,7 @@ class LibraryStore:
             ).fetchone()
             if row["state"] != "DRAFT":
                 raise StoreError(409, "nothing_to_release")
+            _check_erp_spec(json.loads(row["payload"]), metric_status)
             digest = _digest(
                 {
                     "item_id": item_id,
@@ -432,6 +465,13 @@ class LibraryStore:
             )
             version = self._bump(db, item_id, released_revision=head)
             db.execute("DELETE FROM locks WHERE item_id=?", (item_id,))
+            if "erp_spec" in json.loads(row["payload"]):
+                db.execute(
+                    "INSERT INTO erp_outbox (release_id, item_id, revision, approver, "
+                    "approver_name, released_at, status, attempts, next_at, last_error) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, '')",
+                    (str(uuid.uuid4()), item_id, head, user, approver_name.strip(), now, now),
+                )
             self._emit(
                 db,
                 "revision.released",
@@ -504,6 +544,142 @@ class LibraryStore:
             "created_at": now,
         }
 
+    def add_department_record(
+        self, user: str, department: str, item_id: str, revision: int, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Append a production or QC record to the item's current released revision. The caller
+        has already checked the department role; records are never edited or deleted."""
+        now = self._clock()
+        record_id = str(uuid.uuid4())
+        with self._tx() as db:
+            item = self._item_row(db, item_id)
+            if item["released_revision"] is None:
+                raise StoreError(404, "item_not_found")  # drafts do not exist for departments
+            if revision != int(item["released_revision"]):
+                raise StoreError(
+                    409, "revision_not_the_released_one", f"released {item['released_revision']}"
+                )
+            clean = _department_body(department, body)  # after the item: 404/409 come first
+            db.execute(
+                "INSERT INTO department_records VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (record_id, item_id, revision, department, json.dumps(clean), user, now),
+            )
+            summary = {k: clean[k] for k in ("kind", "status", "result") if k in clean}
+            self._emit(
+                db,
+                "department_record.added",
+                item_id,
+                int(item["version"]),
+                {"id": record_id, "revision": revision, "department": department, **summary},
+            )
+        return {
+            "id": record_id,
+            "item_id": item_id,
+            "revision": revision,
+            "department": department,
+            "body": clean,
+            "author": user,
+            "created_at": now,
+        }
+
+    # --- ERP outbox (PL-0514): filled by release, drained by erp_publisher ---------------
+    def outbox_due(self, now: float, limit: int = 20) -> list[dict[str, Any]]:
+        """Pending deliveries due now, oldest first, each with its released revision. A
+        revision waits while an earlier revision of the same item is still pending (even one
+        backing off or claimed), so ERP never receives an item's revisions out of order. A
+        failed earlier revision does not block; it is superseded once a later one is
+        delivered."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT o.*, r.payload, r.assets, r.metric_status FROM erp_outbox o "
+                "JOIN revisions r ON r.item_id=o.item_id AND r.revision=o.revision "
+                "WHERE o.status='pending' AND o.next_at<=? AND NOT EXISTS ("
+                "SELECT 1 FROM erp_outbox p WHERE p.item_id=o.item_id "
+                "AND p.revision<o.revision AND p.status='pending') ORDER BY o.seq LIMIT ?",
+                (now, limit),
+            ).fetchall()
+        return [
+            {**dict(r), "payload": json.loads(r["payload"]), "assets": json.loads(r["assets"])}
+            for r in rows
+        ]
+
+    def outbox_mark(
+        self,
+        release_id: str,
+        status: str,
+        *,
+        next_at: float = 0.0,
+        error: str = "",
+        erp_answer: object = None,
+    ) -> None:
+        """Record the outcome of a send. Only a pending entry changes: one superseded meanwhile
+        (a newer revision was delivered) stays superseded, whatever this send's outcome."""
+        with self._tx() as db:
+            changed = db.execute(
+                "UPDATE erp_outbox SET status=?, attempts=attempts+1, next_at=?, last_error=?, "
+                "erp_answer=? WHERE release_id=? AND status='pending'",
+                (
+                    status,
+                    next_at,
+                    error[:500],
+                    None if erp_answer is None else json.dumps(erp_answer),
+                    release_id,
+                ),
+            ).rowcount
+            if status == "delivered" and changed == 1:  # older revisions are never sent
+                db.execute(
+                    "UPDATE erp_outbox SET status='superseded' WHERE status IN "
+                    "('pending', 'failed') "
+                    "AND item_id=(SELECT item_id FROM erp_outbox WHERE release_id=?) "
+                    "AND revision<(SELECT revision FROM erp_outbox WHERE release_id=?)",
+                    (release_id, release_id),
+                )
+
+    def outbox_claim(self, release_id: str, now: float, lease_s: float) -> bool:
+        """Take a due entry for ``lease_s``; False when another publisher (the server thread or
+        the command line) has it. A publisher that dies mid-send loses the lease, not the entry."""
+        with self._tx() as db:
+            return (
+                db.execute(
+                    "UPDATE erp_outbox SET next_at=? WHERE release_id=? AND status='pending' "
+                    "AND next_at<=?",
+                    (now + lease_s, release_id, now),
+                ).rowcount
+                == 1
+            )
+
+    def outbox_last_delivered(self, item_id: str, before_revision: int) -> str | None:
+        """The ERP release id of the item's latest earlier revision ERP holds (supersedes)."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT release_id FROM erp_outbox WHERE item_id=? AND revision<? "
+                "AND status='delivered' ORDER BY revision DESC LIMIT 1",
+                (item_id, before_revision),
+            ).fetchone()
+        return None if row is None else str(row["release_id"])
+
+    def outbox(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT seq, release_id, item_id, revision, status, attempts, next_at, "
+                "last_error, erp_answer FROM erp_outbox ORDER BY seq"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def outbox_requeue_failed(self) -> int:
+        """Operator action once a refused release's cause is fixed (e.g. ERP master data). A
+        failed revision whose item already has a later revision pending (perhaps in flight) or
+        delivered stays failed: it must never reach ERP after the newer one."""
+        with self._tx() as db:
+            return int(
+                db.execute(
+                    "UPDATE erp_outbox SET status='pending', next_at=0 WHERE status='failed' "
+                    "AND NOT EXISTS (SELECT 1 FROM erp_outbox l WHERE "
+                    "l.item_id=erp_outbox.item_id AND l.revision>erp_outbox.revision "
+                    "AND l.status IN ('pending', 'delivered'))"
+                ).rowcount
+            )
+
     # --- reads ---------------------------------------------------------------------------
     def list_items(self, include_drafts: bool) -> list[dict[str, Any]]:
         with self._lock:
@@ -532,6 +708,10 @@ class LibraryStore:
             observations = self._db.execute(
                 "SELECT * FROM observations WHERE item_id=? ORDER BY created_at, id", (item_id,)
             ).fetchall()
+            records = self._db.execute(
+                "SELECT * FROM department_records WHERE item_id=? ORDER BY created_at, id",
+                (item_id,),
+            ).fetchall()
         return {
             "id": item["id"],
             "kind": item["kind"],
@@ -544,6 +724,7 @@ class LibraryStore:
             "checked_out_by": None if lock is None or not include_drafts else lock["holder"],
             "revisions": [_revision(r).as_dict() for r in rows],
             "observations": [dict(o) for o in observations],
+            "department_records": [{**dict(r), "body": json.loads(r["body"])} for r in records],
         }
 
     def feed(self, after: int, limit: int = 500) -> dict[str, Any]:
@@ -641,6 +822,98 @@ def _revision(row: sqlite3.Row) -> Revision:
         released_by=row["released_by"],
         released_at=row["released_at"],
     )
+
+
+def _check_erp_spec(payload: dict[str, Any], metric_status: str) -> None:
+    """The ERP part of a release must not claim more than the revision: metric_verified
+    geometry needs a METRIC_VERIFIED revision, which needs PL-0510 evidence first."""
+    if "erp_spec" not in payload:
+        return
+    spec = payload["erp_spec"]
+    dims = spec.get("dimensions") if isinstance(spec, dict) else None
+    if not isinstance(dims, list) or not dims or not all(isinstance(d, dict) for d in dims):
+        raise StoreError(422, "erp_spec_invalid", "erp_spec needs contract dimensions")
+    claims = [
+        str(d.get("name"))
+        for d in dims
+        if isinstance(d.get("evidence"), dict)
+        and d["evidence"].get("scale_state") == "metric_verified"
+    ]
+    if claims and metric_status != "METRIC_VERIFIED":
+        raise StoreError(409, "erp_spec_claims_metric_verified", ", ".join(claims)[:500])
+
+
+def _text(body: dict[str, Any], key: str, required: bool, limit: int) -> str | None:
+    value = body.get(key)
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise StoreError(400, f"{key}_invalid", f"text of 1..{limit} characters")
+    return value
+
+
+def _count(body: dict[str, Any], key: str) -> int | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if type(value) is not int or not 0 <= value <= MAX_COUNT:
+        raise StoreError(400, f"{key}_invalid", f"a whole number 0..{MAX_COUNT}")
+    return value
+
+
+def _choice(body: dict[str, Any], key: str, allowed: frozenset[str]) -> str:
+    value = body.get(key)
+    if value not in allowed:
+        raise StoreError(400, f"{key}_invalid", ", ".join(sorted(allowed)))
+    return str(value)
+
+
+def _department_body(department: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Only known fields, each checked; anything else is refused rather than stored."""
+    clean: dict[str, Any]
+    if department == "production":
+        clean = {
+            "kind": _choice(body, "kind", PRODUCTION_KINDS),
+            "status": _choice(body, "status", PRODUCTION_STATUSES),
+            "quantity_pcs": _count(body, "quantity_pcs"),
+            "line": _text(body, "line", False, 100),
+            "note": _text(body, "note", False, MAX_NOTE_CHARS),
+        }
+    elif department == "qc":
+        clean = {
+            "result": _choice(body, "result", QC_RESULTS),
+            "measurements": _measurements(body.get("measurements", [])),
+            "sample_size": _count(body, "sample_size"),
+            # a fail or hold says why
+            "note": _text(body, "note", body.get("result") != "pass", MAX_NOTE_CHARS),
+        }
+    else:  # pragma: no cover - routes only pass known departments
+        raise StoreError(404, "not_found")
+    extra = sorted(set(body) - set(clean))
+    if extra:
+        raise StoreError(400, "unknown_fields", ", ".join(extra)[:200])
+    return {k: v for k, v in clean.items() if v is not None}
+
+
+def _measurements(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > MAX_MEASUREMENTS:
+        raise StoreError(400, "measurements_invalid", f"a list of up to {MAX_MEASUREMENTS}")
+    out = []
+    for m in value:
+        if not isinstance(m, dict) or set(m) != {"name", "value", "unit"}:
+            raise StoreError(400, "measurements_invalid", "each needs name, value and unit")
+        number = m["value"]
+        if (
+            not isinstance(m["name"], str)
+            or not _NAME.fullmatch(m["name"])
+            or isinstance(number, bool)
+            or not isinstance(number, (int, float))
+            or not math.isfinite(number)
+            or m["unit"] not in MEASUREMENT_UNITS
+        ):
+            raise StoreError(400, "measurements_invalid", "name a-z0-9_, finite value, ERP unit")
+        out.append({"name": m["name"], "value": number, "unit": m["unit"]})
+    return out
 
 
 def _digest(value: object) -> str:

@@ -66,6 +66,11 @@ class ErpRequestError(ErpContractError):
         self.correlation_id = correlation_id
 
 
+class TokenRequestError(ErpRequestError):
+    """The identity provider refused or failed the client-credentials request: the service
+    account setup, not any one ERP call."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
         return None  # the 3xx surfaces as an HTTPError and is refused below
@@ -143,12 +148,15 @@ class ClientCredentials:
                 method="POST",
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
-            status, answer = _exchange(self._opener, request, self._timeout)
+            try:
+                status, answer = _exchange(self._opener, request, self._timeout)
+            except ErpRequestError as error:
+                raise TokenRequestError(0, error.code, error.detail, True) from None
             token = answer.get("access_token") if isinstance(answer, dict) else None
             if status not in _SUCCESS or not isinstance(token, str) or not token:
                 oauth = answer.get("error") if isinstance(answer, dict) else None
                 code = oauth if isinstance(oauth, str) and oauth.isidentifier() else "token_refused"
-                raise ErpRequestError(status, code, "identity provider refused", status >= 500)
+                raise TokenRequestError(status, code, "identity provider refused", status >= 500)
             lifetime = answer.get("expires_in", 300)
             lifetime = lifetime if isinstance(lifetime, (int, float)) and lifetime > 0 else 300
             self._token = token
@@ -385,5 +393,6 @@ __all__ = [
     "RELEASES_PATH",
     "SNAPSHOTS_PATH",
     "STEP_UP_MAX_AGE_S",
+    "TokenRequestError",
     "UPLOAD_REQUESTS_PATH",
 ]

@@ -4,6 +4,8 @@
 "role_map": {"<IdP role>": "<PackLab role>"}, "service_accounts": {"<client id>": {"role": "<role>", "subject": "<IdP sub of that
 client's service account>"}}}``.
 With both, IdP tokens and the static token file are accepted side by side.
+With PACKLAB_ERP_* set, released packaging is published to ERP in the background (see
+``erp_publisher``).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from pathlib import Path
 
 from .api import PackLabServer
 from .auth import Authenticator, TokenRegistry
+from .erp_publisher import from_env as erp_publisher_from_env
 from .oidc import JwksCache, OidcAuthenticator, fetch_jwks
 from .store import LibraryStore
 
@@ -36,7 +39,14 @@ def main(argv: list[str] | None = None) -> None:
         registry if args.oidc is None else oidc_from_file(args.oidc, registry)  # type: ignore[assignment]
     )
     store = LibraryStore(args.data)
+    try:  # PL-0514: only when PACKLAB_ERP_BASE_URL is set; checked before the socket binds
+        publisher = erp_publisher_from_env(store)
+    except ValueError as error:
+        store.close()
+        parser.error(str(error))  # setting names only, never values
     server = PackLabServer((args.host, args.port), store, authenticator)
+    if publisher is not None:
+        publisher.start()
     print(f"packlab-server listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
@@ -44,6 +54,8 @@ def main(argv: list[str] | None = None) -> None:
         pass
     finally:
         server.server_close()
+        if publisher is not None:
+            publisher.stop()
         store.close()
 
 
