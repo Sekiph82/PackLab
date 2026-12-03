@@ -36,6 +36,10 @@ class MockIdp(ThreadingHTTPServer):
         self.seen_queries: list[dict[str, str]] = []
         self.revocation_endpoint: str | None = "/revoke"  # None: the IdP announces none
         self.revocations: list[dict[str, str]] = []
+        self.send_iss: str | None = None  # RFC 9207 ``iss`` in the authorization answer
+        self.iss_supported = False  # discovery: authorization_response_iss_parameter_supported
+        self.refresh_status = 0  # e.g. 503: the token endpoint fails without an error code
+        self.token_posts = 0
 
     @property
     def issuer(self) -> str:
@@ -66,6 +70,7 @@ class _Idp(BaseHTTPRequestHandler):
                     "issuer": self.server.issuer,
                     "authorization_endpoint": base + "/authorize",
                     "token_endpoint": base + "/token",
+                    "authorization_response_iss_parameter_supported": self.server.iss_supported,
                     **(
                         {
                             "revocation_endpoint": (
@@ -90,6 +95,8 @@ class _Idp(BaseHTTPRequestHandler):
         self.server.seen_queries.append(query)
         answer = {"state": "forged" if self.server.tamper_state else query["state"]}
         answer.update({"error": "access_denied"} if self.server.deny else {"code": code})
+        if self.server.send_iss is not None:
+            answer["iss"] = self.server.send_iss
         self.send_response(302)
         self.send_header("Location", query["redirect_uri"] + "?" + urllib.parse.urlencode(answer))
         self.send_header("Content-Length", "0")
@@ -103,6 +110,10 @@ class _Idp(BaseHTTPRequestHandler):
             self.send_response(200)  # RFC 7009: empty 200, also for an unknown token
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        self.server.token_posts += 1
+        if form["grant_type"] == "refresh_token" and self.server.refresh_status:
+            self._json(self.server.refresh_status, {"detail": "down for maintenance"})
             return
         if form["grant_type"] == "authorization_code":
             sent = self.server.codes.pop(form["code"], None)
@@ -258,3 +269,68 @@ def test_revoke_signs_out_at_the_idp_and_never_fails_the_sign_out(idp: MockIdp) 
     gone = IdpEndpoints(idp.issuer, "x", "y", "http://127.0.0.1:9/revoke")
     assert revoke(gone, "packlab-desktop", "rt-1", timeout_s=2) is False
     assert len(idp.revocations) == 1
+
+
+@pytest.mark.parametrize(
+    ("supported", "sent", "accepted", "deny"),
+    [
+        (False, None, True, False),  # an IdP without RFC 9207: no iss, nothing to check
+        (False, "same", True, False),
+        (False, "http://evil.example", False, False),  # mix-up: another IdP's answer
+        (False, "", False, False),
+        (True, "same", True, False),
+        (True, None, False, False),  # the IdP promised iss and the answer has none
+        # review V01 F1: iss is checked before an error answer is trusted
+        (False, "http://evil.example", False, True),
+        (True, None, False, True),
+    ],
+)
+def test_rfc9207_the_authorization_answer_must_come_from_this_issuer(
+    idp: MockIdp, supported: bool, sent: str | None, accepted: bool, deny: bool
+) -> None:
+    idp.iss_supported = supported
+    idp.deny = deny
+    idp.send_iss = idp.issuer if sent == "same" else sent
+    endpoints = discover(idp.issuer, allow_loopback_http=True)
+    assert endpoints.authorization_response_iss_parameter_supported is supported
+    if accepted:
+        assert sign_in(endpoints, "packlab-desktop", open_browser=_browser, timeout_s=10)
+        return
+    with pytest.raises(SignInError, match="idp_issuer_mismatch"):
+        sign_in(endpoints, "packlab-desktop", open_browser=_browser, timeout_s=10)
+    assert idp.token_posts == 0  # the code was never exchanged
+
+
+def test_invalid_grant_drops_the_refresh_token_once_and_other_failures_keep_it(
+    idp: MockIdp,
+) -> None:
+    """A refresh token the IdP refuses for good is forgotten (on_refresh sees None) and never
+    sent again; an IdP that is down (503, no error code) keeps it for the next try."""
+    from packlab_core.desktop_signin import INVALID_GRANT, TokenSet
+
+    endpoints = discover(idp.issuer, allow_loopback_http=True)
+    seen: list[str | None] = []
+    idp.refresh_status = 503
+    source = TokenSource(
+        endpoints, "packlab-desktop", TokenSet("old", 0.0, "rt-1"), on_refresh=lambda t: None
+    )
+    with pytest.raises(SignInError, match="token_refused") as down:
+        source()
+    assert str(down.value) != INVALID_GRANT and source.tokens.refresh_token == "rt-1"
+    idp.refresh_status = 0
+    assert source() == "at-r1"  # the IdP is back: the kept token works
+
+    source = TokenSource(
+        endpoints,
+        "packlab-desktop",
+        TokenSet("old", 0.0, "revoked"),
+        on_refresh=lambda t: seen.append(t.refresh_token),
+    )
+    posts = idp.token_posts
+    with pytest.raises(SignInError) as refused:
+        source()
+    assert str(refused.value) == INVALID_GRANT
+    assert seen == [None] and source.tokens.refresh_token is None
+    with pytest.raises(SignInError, match="signin_required"):
+        source()  # no silent loop: the IdP is not asked again
+    assert idp.token_posts == posts + 1
