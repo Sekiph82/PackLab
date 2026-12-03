@@ -184,3 +184,26 @@ def test_a_saved_sign_in_resumes_and_sign_out_forgets_it(qt_app, base: str, tmp_
     finally:
         idp.shutdown()
         idp.server_close()
+
+
+def test_a_late_refresh_after_sign_out_never_saves_again(qt_app, tmp_path: Path) -> None:  # noqa: ANN001
+    """Review M-1: Sign out wins over a sync pass that refreshes the token meanwhile."""
+    from packlab_core import secure_store
+    from packlab_core.desktop_signin import IdpEndpoints, TokenSet
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    view = WarehouseView(tmp_path)
+    endpoints = IdpEndpoints(
+        "https://idp.example", "https://idp.example/a", "https://idp.example/t"
+    )
+    source = view._token_source(
+        "https://srv.example", endpoints, "app", "idp|x", TokenSet("a", 9e9, "rt-1")
+    )
+    path = tmp_path / "signin.dpapi"
+    assert secure_store.load(path)["refresh_token"] == "rt-1"
+    source.on_refresh(TokenSet("b", 9e9, "rt-2"))  # rotation while signed in: kept
+    assert secure_store.load(path)["refresh_token"] == "rt-2"
+    view.sign_out()
+    source.on_refresh(TokenSet("c", 9e9, "rt-3"))  # a late refresh after Sign out
+    assert secure_store.load(path) is None

@@ -4,7 +4,9 @@ Windows DPAPI (CryptProtectData, current-user scope, PackLab-specific entropy): 
 same Windows user on the same computer can decrypt the file. There is no plain-text
 fallback: where DPAPI is not available nothing is stored and the person signs in again.
 Used for the IdP refresh token, so a desktop restart need not open the browser again.
-The files live in the user's AppLocalData, never in a project or in Git.
+The files live in the user's AppLocalData, never in a project or in Git. Limit (as for all
+DPAPI user-scope data): any program running as the same Windows user can decrypt it; the
+entropy string is public, it only separates PackLab's data from other DPAPI users.
 """
 
 from __future__ import annotations

@@ -135,6 +135,7 @@ class WarehouseView(QWidget):
         self._items: list[dict[str, Any]] = []
         self._closed = False
         self.allow_loopback_http = False  # tests only: a local http IdP and server
+        self._session = 0  # a token source saves only while its session is the current one
         if secure_store.load(self._signin_path()) is not None:
             QTimer.singleShot(0, self.resume_sign_in)  # a saved sign-in: no browser needed
 
@@ -181,8 +182,10 @@ class WarehouseView(QWidget):
                 server = str(saved["server_url"])
                 source = self._token_source(server, endpoints, app, identity, tokens)
                 self.bridge.signed_in.emit((server, source, identity))
-            except Exception as error:  # noqa: BLE001 - a stale saved sign-in is dropped
-                secure_store.delete(self._signin_path())
+            except Exception as error:  # noqa: BLE001 - any failure: sign in again
+                if str(error).startswith(("token_refused", "idp_discovery_failed")):
+                    secure_store.delete(self._signin_path())  # refused: never retried
+                # unreachable IdP (offline start): the saved sign-in stays for next time
                 self.bridge.failed.emit(
                     tr("saved sign-in expired: sign in again ({e})").format(
                         e=str(error) or type(error).__name__
@@ -193,6 +196,7 @@ class WarehouseView(QWidget):
 
     def sign_out(self) -> None:
         """Stop syncing and forget the saved sign-in on this computer."""
+        self._new_session()  # first: a sync pass still finishing can no longer save
         self.close_sync()
         secure_store.delete(self._signin_path())
         self.agent = None
@@ -203,11 +207,19 @@ class WarehouseView(QWidget):
         self.sign_in_button.setEnabled(True)
         self.status_label.setText(tr("Signed out."))
 
+    def _new_session(self) -> int:
+        self._session += 1
+        return self._session
+
     def _token_source(
         self, server: str, endpoints: Any, app: str, identity: str, tokens: TokenSet
     ) -> TokenSource:
+        session = self._new_session()
+
         def keep(fresh: TokenSet) -> None:
-            if fresh.refresh_token:
+            # a late refresh of an older sign-in (after Sign out, or another person signed in)
+            # must never write the saved sign-in again
+            if fresh.refresh_token and session == self._session:
                 secure_store.save(
                     self._signin_path(),
                     {

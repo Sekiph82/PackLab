@@ -6,8 +6,8 @@ and the code is exchanged for short-lived tokens with the PKCE verifier; no clie
 lives on the desktop. ``state`` binds the answer to this sign-in. ``TokenSource`` gives the
 current access token to the PackLab Server and ERP clients and refreshes it before expiry.
 
-Tokens stay in memory: a desktop restart signs in again (persisting the refresh token with
-Windows DPAPI is a later step). Tested against a local MOCK IdP; real IdP acceptance (E3) open.
+Tokens live in memory; the Warehouse page keeps the refresh token with Windows DPAPI
+(``secure_store``) so a restart need not open the browser again. Tested against a local MOCK IdP; real IdP acceptance (E3) open.
 """
 
 from __future__ import annotations
