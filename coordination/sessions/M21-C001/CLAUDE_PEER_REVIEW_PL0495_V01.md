@@ -1,0 +1,17 @@
+# CLAUDE_PEER_REVIEW PL-0495 V01 — PR #111 (feat/pl-0495-stale-docs @ 242e1ff1)
+Reviewer: independent security/licence reviewer subagent (non-implementing). Date: 2026-12-04.
+Scope: docs only — DEPENDENCY_LICENSE_REGISTER.md, CLAUDE.md line 2, POVU_590_PACKLAB_AUDIT.md, PACKLAB_PROPOSED_BACKLOG.md. Base origin/main e9b5d4a1.
+Verdict: PASS_WITH_FIXES. No licence cleared; release/redistribution gates remain EXTERNAL_PENDING_REVIEW.
+Verified true: Blender discovery/launch (design_workbench.py:550, blender_capability.py:61/100-103, blender_render.py:107/132-135, labels_view.py:321); not bundled (packlab_studio.spec no Blender; windows-studio-build.yml:903 artifact guard; build_smoke.py:398); runner frozen via import chain; no top-level LICENSE / no pyproject license field; torch/torchvision/sam2/vggt absent from pyproject+uv.lock, lazy imports sam21_backend.py:403-494, vggt_worker.py:317-321; VGGT pins neural_reconstruction.py:51-55 + activation gate; cryptography 45.0.7 (uv.lock:183, transfer_security.py:107, oidc.py:27-30), segno 1.6.6 (uv.lock:1070, capture_inbox.py:12); neither in windows_component_license_registry.json; PL-0494 reachability (navigation.py:65/570, packaging_library_browser.py:961/966, i18n.py:808/810; PR #79 f8da6aeb; PL-0494 still [ ]); CLAUDE.md diff single hunk line 2; recount 88 [ ] / 439 [x]. No secrets/private paths/supplier data in diff.
+Fixes requested (minor): (1) widen runner-script licence gate to all Blender-API scripts (blender_glb_export.py stage, tools/datasets/generate_packaging_benchmark.py); (2) add vggt_checkpoint.py (torch+safetensors) to PyTorch row; (3) clarify counts = checkbox lines (83 open/437 checked PL + IMG-V3, OWNER-DEV-LAUNCHER, legend lines); (4) advisory: cite workflow guard, not only the stale smoke manifest.
+Side finding (report only): build_smoke.py:398 wrongly lists COLMAP/OpenMVS as not bundled; windows-studio-build.yml:1095-1106 stages them into PackLabStudio\engines (PL-0444). Track as separate code fix.
+Limits: no tests run (docs only); Blender licence-page wording compared to register's existing section, not re-fetched upstream; no legal opinion.
+Fixes: 54415cd3c39240bda479d1f793911122b0509dd2
+
+## Addendum V01-R1 — fix verification (54415cd3, record 44b57c8f), 2026-12-04
+Verdict: PASS. Diff 242e1ff1..44b57c8f checked read-only against code at 44b57c8f.
+(1) Blender-API licence gate now lists BLENDER_SCENE_RUNNER+render stage, blender_glb_export stage, blender_capability _QUERY, tools/datasets/generate_packaging_benchmark.py (register row :28, note :113). Frozen subset verified: blender_capability imported by design_workbench.py:26 (so _QUERY is frozen; listing a one-line probe is conservative, not wrong); blender_glb_export and the dataset generator have no importers in apps/, core/src or tools/packaging.
+(2) PyTorch row adds vggt_checkpoint (torch + safetensors, vggt_checkpoint.py:84); safetensors absent from uv.lock — verified.
+(3) Counts 88/439 checkbox lines, 83/437 PL — recounted; CLAUDE.md diff remains single hunk @@ -2 +2 @@; same wording in backlog F table and audit §9.
+(4) Not-bundled evidence cites packlab_studio.spec (no Blender) and windows-studio-build.yml:902-905 guard (throws on .blend / blender(.exe) in PyInstaller output) — verified.
+No new inaccuracy, no clearance claim, no secrets/private paths; TASKS.md untouched. Open: build_smoke.py:398 COLMAP/OpenMVS "not bundled" side finding (separate code task, PR #113). Licence/legal/release gates remain EXTERNAL_PENDING_REVIEW.
