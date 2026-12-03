@@ -191,6 +191,7 @@ class Network:
         self.token_error: tuple[int, dict[str, Any]] | None = None
         self.refuse_release: tuple[str, int, dict[str, Any]] | None = None
         self.release_ids: list[str] = []
+        self.lose_release_answer = False
 
     def __call__(self, request: Any, timeout: float) -> Any:
         if self.down:
@@ -203,6 +204,10 @@ class Network:
             self.release_ids.append(release_id)
             if self.refuse_release and self.refuse_release[0] == release_id:
                 self._fail(url, *self.refuse_release[1:])
+            if self.lose_release_answer:  # ERP stores it, the answer is lost on the way back
+                self.lose_release_answer = False
+                ec_client._NO_REDIRECT_OPENER(request, timeout=timeout).close()
+                raise urllib.error.URLError("connection reset")
         return ec_client._NO_REDIRECT_OPENER(request, timeout=timeout)
 
     @staticmethod
@@ -250,8 +255,14 @@ def test_outbox_delivers_once_after_erp_comes_back(
     net.down = False
     assert publisher.run_once()["delivered"] == 0  # backing off, not due yet
     clock[0] = 1_031.0
+    net.lose_release_answer = True  # ERP imports it, but the answer never arrives
+    assert publisher.run_once()["retry"] == 1
+    assert list(erp.releases) == [queued["release_id"]]
+    clock[0] = 1_100.0
+    # the same release_id again: ERP answers 200 for the repeat, no second release
     assert publisher.run_once()["delivered"] == 1
     assert list(erp.releases) == [queued["release_id"]]
+    assert net.release_ids == [queued["release_id"]] * 2
     message = erp.releases[queued["release_id"]]
     assert _valid("packaging_spec_release", message)
     assert message["source"] == {
@@ -269,9 +280,8 @@ def test_outbox_delivers_once_after_erp_comes_back(
     assert message["artifacts"][0]["file_name"] == "case.svg"
 
     assert publisher.run_once()["delivered"] == 0  # delivered stays delivered
-    # an answer lost on the way back: the same release_id again, ERP answers 200, no duplicate
-    store.outbox_mark(queued["release_id"], "pending")
-    assert publisher.run_once()["delivered"] == 1
+    store.outbox_mark(queued["release_id"], "pending")  # only a pending entry changes
+    assert store.outbox()[0]["status"] == "delivered"
     assert len(erp.releases) == 1
 
     # the next revision supersedes the delivered one
@@ -535,6 +545,76 @@ def test_l1_stop_waits_for_the_pass_before_the_store_closes(tmp_path: Path) -> N
     publisher.stop()
     assert finished == [True]
     store.close()
+
+
+def test_v02_m1_a_superseded_revision_never_comes_back(
+    tmp_path: Path,
+    erp: MockErp,  # noqa: F811
+) -> None:
+    """Review V02 M1: rev 1 failed, rev 2 pending and claimed by the server publisher, then an
+    operator --retry-failed; the command line must never send rev 1 after rev 2."""
+    clock = [1_000.0]
+    store = LibraryStore(tmp_path / "data", clock=lambda: clock[0])
+    net = Network()
+    server_side = _publisher(store, erp, net, clock)
+    sha = store.put_object(b"<svg/>")
+    item_id = _release(store, _spec(sha), user="dee")
+    assert server_side.run_once()["failed"] == 1  # 1. rev 1 failed
+    _new_revision(store, item_id, sha)  # rev 2 pending
+    rev1, rev2 = (e["release_id"] for e in store.outbox())
+    assert store.outbox_claim(rev2, clock[0], 600.0)  # 2. the server publisher has rev 2
+    assert store.outbox_requeue_failed() == 0  # 3. --retry-failed leaves rev 1 failed
+    assert [e["status"] for e in store.outbox()] == ["failed", "pending"]
+
+    # 4.-6. the same race as before the fix (rev 1 already pending again and claimed by the
+    # command line): rev 2 delivered supersedes it, and the command line's 503 cannot undo that
+    with store._tx() as db:
+        db.execute("UPDATE erp_outbox SET status='pending', next_at=0 WHERE release_id=?", (rev1,))
+    assert store.outbox_claim(rev1, clock[0], 600.0)
+    store.outbox_mark(rev2, "delivered", erp_answer={"spec_id": "spec-2"})
+    assert store.outbox()[0]["status"] == "superseded"
+    store.outbox_mark(rev1, "pending", next_at=clock[0] + 30, error="erp_503_unavailable")
+    store.outbox_mark(rev1, "delivered")
+    store.outbox_mark(rev1, "failed")
+    assert [e["status"] for e in store.outbox()] == ["superseded", "delivered"]
+    assert store.outbox_requeue_failed() == 0
+    clock[0] += 10_000.0
+    assert server_side.run_once() == {"delivered": 0, "failed": 0, "retry": 0}
+    assert rev1 not in net.release_ids and rev1 not in erp.releases
+    store.close()
+
+
+def test_v02_l3_a_non_released_revision_is_409_before_the_body_is_checked(
+    tmp_path: Path,
+) -> None:
+    store = LibraryStore(tmp_path / "data")
+    item = store.create_item("dee", "case", "C", {}, [])
+    store.release("dee", item["id"], 1, "DESIGN_NOMINAL")
+    store.update_draft("dee", item["id"], 2, {}, [])  # rev 2 is a draft
+    for revision in (2, 3):
+        with pytest.raises(StoreError) as refused:
+            store.add_department_record("u", "qc", item["id"], revision, {"bad": 1})
+        assert (refused.value.status, refused.value.code) == (409, "revision_not_the_released_one")
+    store.close()
+
+
+def test_v02_l4_erp_settings_are_checked_before_the_socket_binds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import packlab_server.__main__ as server_main
+
+    def never(*_args: object) -> None:
+        raise AssertionError("the server socket was bound before the ERP settings were checked")
+
+    monkeypatch.setattr(server_main, "PackLabServer", never)
+    monkeypatch.setenv("PACKLAB_ERP_BASE_URL", "https://erp.example.com")
+    for name in ("TOKEN_URL", "CLIENT_ID", "CLIENT_SECRET"):
+        monkeypatch.delenv(f"PACKLAB_ERP_{name}", raising=False)
+    tokens = tmp_path / "tokens.json"
+    tokens.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        server_main.main(["--data", str(tmp_path / "data"), "--tokens", str(tokens)])
+    assert stopped.value.code == 2
 
 
 def test_l4_an_unknown_item_is_404_before_the_body_is_checked(tmp_path: Path) -> None:

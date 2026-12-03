@@ -612,10 +612,12 @@ class LibraryStore:
         error: str = "",
         erp_answer: object = None,
     ) -> None:
+        """Record the outcome of a send. Only a pending entry changes: one superseded meanwhile
+        (a newer revision was delivered) stays superseded, whatever this send's outcome."""
         with self._tx() as db:
-            db.execute(
+            changed = db.execute(
                 "UPDATE erp_outbox SET status=?, attempts=attempts+1, next_at=?, last_error=?, "
-                "erp_answer=? WHERE release_id=?",
+                "erp_answer=? WHERE release_id=? AND status='pending'",
                 (
                     status,
                     next_at,
@@ -623,8 +625,8 @@ class LibraryStore:
                     None if erp_answer is None else json.dumps(erp_answer),
                     release_id,
                 ),
-            )
-            if status == "delivered":  # ERP holds a newer revision: older ones are never sent
+            ).rowcount
+            if status == "delivered" and changed == 1:  # older revisions are never sent
                 db.execute(
                     "UPDATE erp_outbox SET status='superseded' WHERE status IN "
                     "('pending', 'failed') "
@@ -665,11 +667,16 @@ class LibraryStore:
         return [dict(r) for r in rows]
 
     def outbox_requeue_failed(self) -> int:
-        """Operator action once a refused release's cause is fixed (e.g. ERP master data)."""
+        """Operator action once a refused release's cause is fixed (e.g. ERP master data). A
+        failed revision whose item already has a later revision pending (perhaps in flight) or
+        delivered stays failed: it must never reach ERP after the newer one."""
         with self._tx() as db:
             return int(
                 db.execute(
-                    "UPDATE erp_outbox SET status='pending', next_at=0 WHERE status='failed'"
+                    "UPDATE erp_outbox SET status='pending', next_at=0 WHERE status='failed' "
+                    "AND NOT EXISTS (SELECT 1 FROM erp_outbox l WHERE "
+                    "l.item_id=erp_outbox.item_id AND l.revision>erp_outbox.revision "
+                    "AND l.status IN ('pending', 'delivered'))"
                 ).rowcount
             )
 

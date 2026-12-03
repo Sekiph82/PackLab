@@ -39,8 +39,12 @@ def main(argv: list[str] | None = None) -> None:
         registry if args.oidc is None else oidc_from_file(args.oidc, registry)  # type: ignore[assignment]
     )
     store = LibraryStore(args.data)
+    try:  # PL-0514: only when PACKLAB_ERP_BASE_URL is set; checked before the socket binds
+        publisher = erp_publisher_from_env(store)
+    except ValueError as error:
+        store.close()
+        parser.error(str(error))  # setting names only, never values
     server = PackLabServer((args.host, args.port), store, authenticator)
-    publisher = erp_publisher_from_env(store)  # PL-0514: only when PACKLAB_ERP_BASE_URL is set
     if publisher is not None:
         publisher.start()
     print(f"packlab-server listening on http://{args.host}:{args.port}", flush=True)

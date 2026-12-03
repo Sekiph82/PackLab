@@ -53,6 +53,12 @@ the approval to the content digest and posts `packaging_spec_release`.
 - Each entry is claimed with a 600 s lease in one UPDATE before sending, so the server thread
   and the command line never send the same entry at once; a publisher that dies mid-send only
   loses the lease. On shutdown the server waits for the pass in flight before closing the store.
+  A send with many slow artifacts can outlast the lease; another publisher may then send the
+  same entry once more. ERP is idempotent on `release_id` and on artifact digest, so the only
+  cost is a duplicate send.
+- An outcome is recorded only on a still-pending entry: one superseded meanwhile stays
+  superseded. `--retry-failed` leaves a failed revision failed when a later revision of the item
+  is pending (perhaps in flight) or delivered.
 - Missing PACKLAB_ERP_TOKEN_URL/CLIENT_ID/CLIENT_SECRET (names only in the error) or an interval
   under 5 s stop the start.
 - ERP is idempotent on `release_id`: a retry after a lost answer creates no second release.
