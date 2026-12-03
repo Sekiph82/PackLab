@@ -1,5 +1,5 @@
 # PACKLAB | CLAUDE CODE SOLE AUTONOMOUS OWNER
-Owner handoff: 2026-11-10 (77 open of 437 then). Current tracker (2026-11-30, after the M21 POVU ecosystem tasks PL-0493..PL-0517 were added): 88 open and 439 checked task lines in `TASKS.md`; count them there, not here. Do not falsely claim new tasks have been executed.
+Owner handoff: 2026-11-10 (77 open of 437 then). Current tracker (2026-12-04, recounted for PL-0495; M21 POVU ecosystem tasks PL-0493..PL-0517 included): 88 open and 439 checked task lines in `TASKS.md`; count them there, not here. Do not falsely claim new tasks have been executed.
 
 ## Authority
 Claude Code, **not Codex**, owns ALL new PackLab development, task selection, testing, independent peer/security review coordination, `TASKS.md` lifecycle updates, GitHub pushes and local Desktop sync. Historical `CODEX_`/ `CHATGPT_AUDIT` files are read-only evidence, not executable work orders. Do not create a second task ledger.
