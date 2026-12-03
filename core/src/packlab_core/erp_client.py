@@ -32,6 +32,7 @@ from typing import Any
 
 from . import __version__
 from .erp_contract import ErpContractError, artifact_ref, artifact_upload_request
+from .load_plan import LOAD_PLAN_PATH, LoadPlan, parse_load_plan
 
 ERP_AUDIENCE = "povu-erp-api"
 CLIENT_VERSION = f"packlab/{__version__}"  # X-Client-Version for ERP sync health
@@ -238,6 +239,13 @@ class ErpClient:
                     raise ErpRequestError(200, "snapshot_page_invalid", "no events", False)
                 events.extend(body["events"])
         return events
+
+    def solve_load_plan(self, request: Mapping[str, Any]) -> LoadPlan:
+        """Ask ERP's shared load optimizer (scope ``load_plan.solve``) for a proposal; build
+        ``request`` with ``load_plan.load_plan_request``. 503 ``load_optimizer_not_configured``
+        and 422 ``invalid_load_request`` arrive as ErpRequestError."""
+        _status, answer = self._call("POST", self.base_url + LOAD_PLAN_PATH, _json(dict(request)))
+        return parse_load_plan(answer, dict(request))
 
     def _grant(self, artifact: Mapping[str, Any]) -> dict[str, Any]:
         status, grant = self._call(
