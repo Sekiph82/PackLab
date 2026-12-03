@@ -89,7 +89,7 @@ def _auth(**kwargs: Any) -> OidcAuthenticator:
         "jwks": JwksCache.static(_jwks()),
         "role_map": {"packlab-design": "design", "packlab-qc": "qc", "packlab-wh": "warehouse"},
         "role_claim": "realm_access.roles",
-        "service_accounts": {"formulab-server": "production"},
+        "service_accounts": {"formulab-server": {"role": "production", "subject": "svc-1"}},
         "clock": lambda: NOW,
     }
     options.update(kwargs)
@@ -99,7 +99,7 @@ def _auth(**kwargs: Any) -> OidcAuthenticator:
 def test_a_person_gets_the_union_of_their_department_roles() -> None:
     for alg, kid in (("RS256", "r1"), ("ES256", "e1")):
         who = _auth().authenticate("Bearer " + _token(_claims(), alg, kid))
-        assert who.user == "6f1c2a9e-person" and set(who.roles) == {"design", "qc"}
+        assert who.user == "idp:6f1c2a9e-person" and who.roles == ("design", "qc")
         assert who.can("release") and who.can("observe") and not who.can("force_checkin")
 
 
@@ -117,7 +117,7 @@ def test_a_listed_service_account_gets_its_role_and_nothing_else() -> None:
         (_token(_claims(exp=NOW - 61)), "token_expired"),
         (_token(_claims(iat=NOW + 600)), "token_not_yet_valid"),
         (_token(_claims(nbf=NOW + 600)), "token_not_yet_valid"),
-        (_token(_claims(exp=None)), "token_times_missing"),
+        (_token(_claims(exp=None)), "token_times_invalid"),
         (_token(_claims(sub=None)), "token_subject_missing"),
         (_token(_claims(realm_access={"roles": ["offline_access"]})), "no_packlab_role"),
         (_token(_claims(), alg="none"), "token_algorithm_not_allowed"),
@@ -147,7 +147,7 @@ def test_a_rotated_key_is_fetched_once_and_old_static_tokens_still_work() -> Non
     with pytest.raises(AuthError, match="unknown_signing_key"):
         _auth(jwks=cache).authenticate("Bearer " + _token(_claims()))  # first fetch: old set
     who = _auth(jwks=cache).authenticate("Bearer " + _token(_claims()))  # refetch after 60 s
-    assert who.user == "6f1c2a9e-person"
+    assert who.user == "idp:6f1c2a9e-person"
     fallback = TokenRegistry(
         {TokenRegistry.hash_token("script-token"): {"user": "ci", "role": "qc"}}
     )
@@ -180,3 +180,74 @@ def test_the_server_answers_idp_tokens(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         store.close()
+
+
+def test_a_person_cannot_pass_as_a_service_account() -> None:
+    """Review F1: a person signed in through a listed service client keeps their own identity."""
+    for claims in (
+        _claims(azp="formulab-server"),
+        _claims(azp="", client_id="formulab-server"),
+        _claims(azp="packlab-desktop", client_id="formulab-server"),
+    ):
+        with pytest.raises(AuthError, match="service_client_used_by_another_subject"):
+            _auth().authenticate("Bearer " + _token(claims))
+    with pytest.raises(AuthError, match="needs a role and a subject"):
+        _auth(service_accounts={"formulab-server": {"role": "production"}})
+
+
+def test_an_idp_outage_neither_hangs_every_call_nor_drops_known_keys() -> None:
+    """Review F2: a failed fetch waits a minute; the last good keys stay in use."""
+    calls: list[float] = []
+    now = [0.0]
+
+    def fetch() -> dict[str, Any]:
+        calls.append(now[0])
+        if len(calls) == 1:
+            return _jwks()
+        raise OSError("idp down")
+
+    cache = JwksCache(fetch=fetch, clock=lambda: now[0])
+    auth = _auth(jwks=cache)
+    auth.authenticate("Bearer " + _token(_claims()))
+    now[0] = 4000.0  # past the TTL: refetch fails, the known key still works
+    for _ in range(5):
+        auth.authenticate("Bearer " + _token(_claims()))
+    assert len(calls) == 2
+    empty = JwksCache(fetch=lambda: (_ for _ in ()).throw(OSError("down")))
+    with pytest.raises(AuthError, match="idp_keys_unavailable"):
+        _auth(jwks=empty).authenticate("Bearer " + _token(_claims()))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"exp": float("nan")},
+        {"exp": float("inf")},
+        {"exp": 1e308},
+        {"iat": float("nan")},
+        {"nbf": "soon"},
+        {"exp": True},
+    ],
+)
+def test_odd_times_are_refused(changes: dict[str, Any]) -> None:
+    """Review F3."""
+    with pytest.raises(AuthError, match="token_times_invalid"):
+        _auth().authenticate("Bearer " + _token(_claims(**changes)))
+
+
+def test_malformed_and_padded_tokens_are_refused() -> None:
+    """Review F4/F5: deep JSON and padded base64 are refusals, not 500s or acceptances."""
+    deep = _b64(("[" * 5000 + "]" * 5000).encode())
+    good = _token(_claims())
+    head, body, signature = good.split(".")
+    for token in (f"{deep}.{body}.{signature}", f"{head}.{body}.{signature}=="):
+        with pytest.raises(AuthError, match="invalid_token"):
+            _auth().authenticate("Bearer " + token)
+
+
+def test_one_kid_for_two_keys_is_trusted_for_neither() -> None:
+    """Review F6."""
+    keys = _jwks()
+    keys["keys"][1]["kid"] = "r1"
+    with pytest.raises(AuthError, match="unknown_signing_key"):
+        _auth(jwks=JwksCache.static(keys)).authenticate("Bearer " + _token(_claims()))

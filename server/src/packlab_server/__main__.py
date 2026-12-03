@@ -1,7 +1,8 @@
 """Run the PackLab Server: ``python -m packlab_server --data DIR (--oidc FILE | --tokens FILE)``.
 
 ``--oidc`` names a JSON file: ``{"issuer", "audience", "jwks_uri" | "jwks_file", "role_claim",
-"role_map": {"<IdP role>": "<PackLab role>"}, "service_accounts": {"<client id>": "<role>"}}``.
+"role_map": {"<IdP role>": "<PackLab role>"}, "service_accounts": {"<client id>": {"role": "<role>", "subject": "<IdP sub of that
+client's service account>"}}}``.
 With both, IdP tokens and the static token file are accepted side by side.
 """
 

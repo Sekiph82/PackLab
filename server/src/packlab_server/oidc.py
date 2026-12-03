@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import base64
 import json
+import math
+import re
 import threading
 import time
 import urllib.request
@@ -33,10 +35,13 @@ ALGORITHMS = {"RS256": "RSA", "ES256": "EC"}
 MAX_TOKEN_BYTES = 16 * 1024
 MAX_JWKS_BYTES = 256 * 1024
 JWKS_TTL_S = 3600.0
-JWKS_MIN_REFRESH_S = 60.0  # an unknown key id refetches at most once a minute
+JWKS_MIN_REFRESH_S = 60.0  # an unknown key id (or a failed fetch) retries at most once a minute
+_B64URL = re.compile(r"^[A-Za-z0-9_-]*$")  # JWT parts: unpadded base64url only
 
 
 def _b64(part: str) -> bytes:
+    if not _B64URL.match(part):
+        raise ValueError("not_base64url")
     return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
 
 
@@ -76,31 +81,43 @@ class JwksCache:
         with self._lock:
             age = self.clock() - self._fetched_at
             if age > JWKS_TTL_S or (kid not in self._keys and age > JWKS_MIN_REFRESH_S):
-                self._load()
+                # ponytail: the fetch holds the lock (bounded by its timeout and the one-a-minute
+                # retry below); a background refresh if sign-in latency ever matters
+                self._fetched_at = self.clock()  # a failure also waits a minute before retrying
+                try:
+                    self._load()
+                except Exception:  # noqa: BLE001 - IdP down: keep the last good keys
+                    if not self._keys:
+                        raise AuthError("idp_keys_unavailable") from None
             if kid not in self._keys:
                 raise AuthError("unknown_signing_key")
             return self._keys[kid]
 
     def _load(self) -> None:
         keys: dict[str, Any] = {}
+        seen: set[str] = set()
         for jwk in self.fetch().get("keys", []):
             try:
                 if jwk.get("use", "sig") != "sig" or not jwk.get("kid"):
                     continue
+                kid = str(jwk["kid"])
+                if kid in seen:  # one kid, two keys: ambiguous, trust neither
+                    keys.pop(kid, None)
+                    continue
+                seen.add(kid)
                 if jwk.get("kty") == "RSA":
                     public = rsa.RSAPublicNumbers(_int(jwk["e"]), _int(jwk["n"])).public_key()
                     if public.key_size < 2048:
                         continue
-                    keys[str(jwk["kid"])] = ("RSA", public)
+                    keys[kid] = ("RSA", public)
                 elif jwk.get("kty") == "EC" and jwk.get("crv") == "P-256":
                     numbers = ec.EllipticCurvePublicNumbers(
                         _int(jwk["x"]), _int(jwk["y"]), ec.SECP256R1()
                     )
-                    keys[str(jwk["kid"])] = ("EC", numbers.public_key())
+                    keys[kid] = ("EC", numbers.public_key())
             except (KeyError, TypeError, ValueError):
                 continue  # one bad key does not disable the others
         self._keys = keys
-        self._fetched_at = self.clock()
 
 
 @dataclass
@@ -110,13 +127,20 @@ class OidcAuthenticator:
     jwks: JwksCache
     role_map: Mapping[str, str]  # IdP role/group name -> PackLab department role
     role_claim: str = "roles"  # dotted path, e.g. "realm_access.roles" (Keycloak)
-    service_accounts: Mapping[str, str] = field(default_factory=dict)  # client id -> role
+    # client id -> {"role", "subject"}: the IdP subject of that client's own service-account
+    # identity; a token with the client id but another subject (a person) is refused
+    service_accounts: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     leeway_s: float = 60.0
     fallback: TokenRegistry | None = None  # static tokens (scripts, tests) beside the IdP
     clock: Callable[[], float] = time.time
 
     def __post_init__(self) -> None:
-        for role in [*self.role_map.values(), *self.service_accounts.values()]:
+        roles = [*self.role_map.values()]
+        for client, account in self.service_accounts.items():
+            if not isinstance(account, Mapping) or not account.get("subject"):
+                raise AuthError(f"service account {client!r} needs a role and a subject")
+            roles.append(str(account.get("role", "")))
+        for role in roles:
             if role not in ROLE_PERMISSIONS:
                 raise AuthError(f"unknown PackLab role {role!r} in the OIDC configuration")
 
@@ -138,7 +162,7 @@ class OidcAuthenticator:
             header = json.loads(_b64(head_b64))
             claims = json.loads(_b64(body_b64))
             signature = _b64(sig_b64)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             raise AuthError("invalid_token") from None
         if not isinstance(header, dict) or not isinstance(claims, dict):
             raise AuthError("invalid_token")
@@ -172,39 +196,47 @@ class OidcAuthenticator:
         audiences = audience if isinstance(audience, list) else [audience]
         if self.audience not in audiences:
             raise AuthError("token_audience_wrong")
-        exp, iat = claims.get("exp"), claims.get("iat")
-        if not (isinstance(exp, (int, float)) and _number(exp)) or not (
-            isinstance(iat, (int, float)) and _number(iat)
-        ):
-            raise AuthError("token_times_missing")
-        if exp <= now - self.leeway_s:
+        exp, iat, nbf = claims.get("exp"), claims.get("iat"), claims.get("nbf", 0)
+        if not (_time(exp) and _time(iat) and _time(nbf)):
+            raise AuthError("token_times_invalid")
+        if float(exp) <= now - self.leeway_s:  # type: ignore[arg-type]
             raise AuthError("token_expired")
-        if iat > now + self.leeway_s or (
-            _number(claims.get("nbf")) and claims["nbf"] > now + self.leeway_s
-        ):
+        if max(float(iat), float(nbf)) > now + self.leeway_s:  # type: ignore[arg-type]
             raise AuthError("token_not_yet_valid")
 
     def _principal(self, claims: dict[str, Any]) -> Principal:
-        client = claims.get("azp") or claims.get("client_id")
-        if isinstance(client, str) and client in self.service_accounts:
-            return Principal(user=f"service:{client}", role=self.service_accounts[client])
         subject = claims.get("sub")
         if not isinstance(subject, str) or not subject:
             raise AuthError("token_subject_missing")
+        clients = {claims.get("azp"), claims.get("client_id")} & set(self.service_accounts)
+        if clients:
+            (client,) = clients if len(clients) == 1 else (None,)
+            account = self.service_accounts.get(str(client), {})
+            if subject != account.get("subject"):  # a person signed in through that client
+                raise AuthError("service_client_used_by_another_subject")
+            return Principal(user=f"service:{client}", role=str(account["role"]))
         names: Any = claims
         for part in self.role_claim.split("."):
             names = names.get(part) if isinstance(names, dict) else None
         names = [names] if isinstance(names, str) else names if isinstance(names, list) else []
         roles = sorted(
-            {self.role_map[n] for n in names if isinstance(n, str) and n in self.role_map}
+            {self.role_map[n] for n in names if isinstance(n, str) and n in self.role_map},
+            key=lambda role: (-len(ROLE_PERMISSIONS[role]), role),  # widest role first
         )
         if not roles:
             raise AuthError("no_packlab_role")  # authenticated, but nothing to do here
-        return Principal(user=subject, role=roles[0], roles=tuple(roles))
+        # "idp:" keeps IdP subjects apart from static-token users and "service:" accounts
+        return Principal(user=f"idp:{subject}", role=roles[0], roles=tuple(roles))
 
 
-def _number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+def _time(value: object) -> bool:
+    """A real, finite NumericDate (never a bool, NaN or infinity)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and abs(value) < 1e11
+    )
 
 
 __all__ = ["ALGORITHMS", "JwksCache", "OidcAuthenticator", "fetch_jwks"]
