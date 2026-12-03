@@ -38,6 +38,8 @@ class MockErp(ThreadingHTTPServer):
         self.feed_events: list[dict[str, Any]] = []
         self.feed_expired = False
         self.client_versions: list[str | None] = []
+        self.load_requests: list[dict[str, Any]] = []
+        self.load_optimizer_missing = False
 
     @property
     def base(self) -> str:
@@ -111,6 +113,41 @@ class _Handler(BaseHTTPRequestHandler):
                     "upload_url": url,
                     "expires_at": "2026-12-01T10:00:00Z",
                     "already_stored": stored,
+                },
+            )
+        elif path == "/api/v1/sync/load-plans/solve":
+            self.server.load_requests.append(doc)
+            if self.server.load_optimizer_missing:
+                self._reply(
+                    503,
+                    {
+                        "detail": {"code": "load_optimizer_not_configured", "message": "x"}
+                    },  # ERP shape
+                )
+                return
+            space = doc["bins"][0]
+            placed = [
+                {
+                    "item_id": item["id"],
+                    "x_mm": 0,
+                    "y_mm": 0,
+                    "z_mm": n * item["height_mm"],
+                    "rotation": 0,
+                }
+                for item in doc["items"]
+                for n in range(item["copies"])
+            ]
+            self._reply(
+                200,
+                {
+                    "solver": "PackingSolver (MOCK)",
+                    "feasible": True,
+                    "optimal": False,
+                    "bins_used": 1,
+                    "unplaced": {},
+                    "bins": [
+                        {"bin_id": space["id"], "copies": 1, "weight_kg": 1.0, "items": placed}
+                    ],
                 },
             )
         elif path == "/api/v1/sync/snapshots":
@@ -382,3 +419,21 @@ def test_feed_and_snapshot_calls_drive_a_sync_over_http(erp: MockErp, tmp_path: 
     assert report.snapshots_taken == 1
     codes = [r["code"] for r in records_of(load_projection(path, COMPANY), "packaging_item")]
     assert codes == ["BTL-1L", "CAP-28"]
+
+
+def test_load_plan_goes_to_the_erp_optimizer_and_comes_back_checked(erp: MockErp) -> None:
+    from packlab_core.load_plan import LoadItem, LoadSpace, load_plan_request
+
+    client, _token = _client(erp)
+    request = load_plan_request(
+        [LoadSpace("EUR-1", 1200, 800, 1500, 1000)],
+        [LoadItem("case-a", 400, 300, 250, 8.5, copies=3)],
+    )
+    plan = client.solve_load_plan(request)
+    assert erp.load_requests == [request]  # sent as built, nothing added
+    assert plan.feasible and plan.placed_copies() == {"case-a": 3}
+    assert "ERP keeps" in plan.notice
+    erp.load_optimizer_missing = True
+    with pytest.raises(ErpRequestError) as error:
+        client.solve_load_plan(request)
+    assert error.value.status == 503 and error.value.code == "load_optimizer_not_configured"
