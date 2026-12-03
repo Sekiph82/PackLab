@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .autosave import AutosaveService
-from .branding import application_icon
+from .branding import application_icon, set_window_taskbar_identity
 from .build_model import BuildBackend, BuildModelController, BuildModelView, BuildResult
 from .capture_inbox import CaptureInboxView
 from .design_workbench import DesignWorkbench
@@ -187,6 +187,7 @@ class StudioMainWindow(QMainWindow):
         self.setObjectName(self.WINDOW_OBJECT_NAME)
         self.setWindowTitle("PackLab Studio")
         self.setWindowIcon(application_icon())
+        set_window_taskbar_identity(int(self.winId()))  # the taskbar shows PackLab, not Python
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.preferences = preferences
         self._settings = (
@@ -1243,6 +1244,10 @@ class StudioMainWindow(QMainWindow):
         self.autosave.shutdown_flush()
         self.project_manager.close(allow_active_jobs=self._shutdown_requested)
         if self.preferences is not None:
+            # closed on the parts screen: save the pages' docks, not the all-hidden screen
+            for dock_id, visible in (self._docks_before_parts or {}).items():
+                if dock_id is not DockId.SCENE:
+                    self.workspace.docks[dock_id].setVisible(visible)
             state = self.saveState().toBase64().toStdString()
             # Normal (un-maximized) client geometry: x()/y() are the frame origin and drifted
             # the window up by a title bar each restart; the maximized size is no restore size.

@@ -353,3 +353,26 @@ def test_back_keeps_a_jobs_dock_the_owner_had_open(app, tmp_path) -> None:  # no
         assert dock.isVisible()
     finally:
         window.close()
+
+
+def test_closing_on_the_parts_screen_keeps_the_pages_docks(app, tmp_path) -> None:  # noqa: F811
+    from packlab_studio.preferences import PreferencesStore
+    from packlab_studio.workspace import DockId
+
+    store = PreferencesStore(tmp_path / "prefs.json")
+    window = _window(tmp_path)
+    window.preferences = store
+    window.show()
+    window.workspace.docks[DockId.LOGS].show()
+    window.open_parts_screen()
+    window.close()  # on the parts screen, where every dock is hidden
+    app.processEvents()
+    (tmp_path / "again").mkdir()
+    again = _window(tmp_path / "again")
+    try:
+        again.preferences = store
+        again._restore_preferences()
+        again.show()
+        assert again.workspace.docks[DockId.LOGS].isVisible()
+    finally:
+        again.close()

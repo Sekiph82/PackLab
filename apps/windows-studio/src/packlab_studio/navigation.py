@@ -139,6 +139,27 @@ ROUTE_TEXT: dict[Route, tuple[str, str, QStyle.StandardPixmap]] = {
 }
 
 
+# The navigation in work order: scan the real object, design from it, produce it.
+NAVIGATION_GROUPS: tuple[tuple[str, tuple[Route, ...]], ...] = (
+    (
+        "Scan",
+        (
+            Route.CAPTURE_INBOX,
+            Route.RECONSTRUCTION,
+            Route.MODEL_VIEWER,
+            Route.MASK_CORRECTION,
+            Route.EDITOR,
+        ),
+    ),
+    (
+        "Design",
+        (Route.MEASURE_DESIGN, Route.LABELS, Route.PACKAGE_FAMILIES, Route.LIBRARY),
+    ),
+    ("Production", (Route.SHIPPING_CASE, Route.EXPORTS)),
+    ("App", (Route.SETTINGS,)),
+)
+
+
 class PageHeader(QWidget):
     """Title and one-line description of the open page, above the route stack."""
 
@@ -155,7 +176,8 @@ class PageHeader(QWidget):
         self.description.setObjectName("packlab.page.description")
         self.description.setWordWrap(True)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 4)
+        layout.setContentsMargins(16, 12, 16, 8)
+        layout.setSpacing(4)
         layout.addWidget(self.title)
         layout.addWidget(self.description)
 
@@ -429,12 +451,21 @@ class NavigationPanel(QWidget):
         self.list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.list.setSpacing(2)
         style = self.style()
-        for route in Route:
-            title, description, icon = ROUTE_TEXT[route]
-            item = QListWidgetItem(style.standardIcon(icon), tr(title))
-            item.setToolTip(tr(description))
-            item.setData(0x0100, route.value)
-            self.list.addItem(item)
+        heading_font = QFont(self.list.font())
+        heading_font.setPointSizeF(heading_font.pointSizeF() * 0.85)
+        heading_font.setBold(True)
+        for group, routes in NAVIGATION_GROUPS:
+            heading = QListWidgetItem(tr(group).upper())
+            heading.setFlags(Qt.ItemFlag.NoItemFlags)  # a label: not selectable, no route
+            heading.setFont(heading_font)
+            heading.setForeground(self.palette().placeholderText())
+            self.list.addItem(heading)
+            for route in routes:
+                title, description, icon = ROUTE_TEXT[route]
+                item = QListWidgetItem(style.standardIcon(icon), tr(title))
+                item.setToolTip(tr(description))
+                item.setData(0x0100, route.value)
+                self.list.addItem(item)
         self.list.currentItemChanged.connect(self._on_item_changed)
         self.parts_button = QPushButton(
             style.standardIcon(QStyle.StandardPixmap.SP_FileDialogListView), tr("Scene / Objects")
@@ -473,6 +504,12 @@ class NavigationPanel(QWidget):
                     if available
                     else flags & ~Qt.ItemFlag.ItemIsEnabled
                 )
+
+    def item_for(self, route: Route) -> QListWidgetItem:
+        for index in range(self.list.count()):
+            if self.list.item(index).data(0x0100) == route.value:
+                return self.list.item(index)
+        raise KeyError(route)
 
     def select_route(self, route: Route) -> None:
         for index in range(self.list.count()):

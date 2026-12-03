@@ -64,7 +64,7 @@ def _window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **view_kwargs: obje
 
 def test_capture_inbox_is_reachable_without_a_project(monkeypatch, tmp_path) -> None:
     app, window, view = _window(monkeypatch, tmp_path)
-    item = window.navigation_panel.list.item(1)
+    item = window.navigation_panel.item_for(Route.CAPTURE_INBOX)
     assert item.data(0x0100) == Route.CAPTURE_INBOX.value
     assert item.flags() & Qt.ItemFlag.ItemIsEnabled
     assert view.isEnabled() and view.receive_button.isEnabled()

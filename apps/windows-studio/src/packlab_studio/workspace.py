@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDockWidget, QLabel, QMainWindow
+from PySide6.QtWidgets import QDockWidget, QLabel, QMainWindow, QPushButton
 
 from .i18n import tr
 from .jobs import JobManager, JobPanel
@@ -51,6 +51,13 @@ class WorkspaceManager:
             job_manager.job_added.connect(self.update_jobs_dock)
             job_manager.job_changed.connect(self.update_jobs_dock)
             job_manager.history_changed.connect(self.update_jobs_dock)
+        # Status bar: running jobs at a glance; a click shows or hides the Jobs panel.
+        self.jobs_status = QPushButton(window)
+        self.jobs_status.setObjectName("packlab.status.jobs")
+        self.jobs_status.setFlat(True)
+        self.jobs_status.setToolTip(tr("Show or hide the Jobs panel."))
+        self.jobs_status.clicked.connect(self._docks[DockId.JOBS].toggleViewAction().trigger)
+        window.statusBar().addPermanentWidget(self.jobs_status)
         self.update_jobs_dock()
 
     @property
@@ -97,6 +104,9 @@ class WorkspaceManager:
         panel = dock.widget()
         active = len(self.job_manager.active_jobs()) if self.job_manager is not None else 0
         row = panel.fontMetrics().height() + 6
+        text = "{count} job running" if active == 1 else "{count} jobs running"
+        self.jobs_status.setText(tr(text).format(count=active))
+        self.jobs_status.setVisible(bool(active))
         if active:
             dock.setWindowTitle(tr("Jobs ({count} running)").format(count=active))
             panel.setMinimumHeight(row * 4)

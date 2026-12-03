@@ -151,7 +151,7 @@ def test_language_setting_persists_and_turkish_applies_on_start(monkeypatch, tmp
     app, window = _window(monkeypatch, tmp_path, settings_path=settings)
     try:
         assert language() == "en"
-        assert window.navigation_panel.list.item(0).text() == "Packaging Library"
+        assert window.navigation_panel.item_for(Route.LIBRARY).text() == "Packaging Library"
         window.language_actions["tr"].trigger()
         assert QSettings(str(settings), QSettings.Format.IniFormat).value(SETTINGS_KEY) == "tr"
     finally:
@@ -160,7 +160,7 @@ def test_language_setting_persists_and_turkish_applies_on_start(monkeypatch, tmp
     app, window = _window(monkeypatch, tmp_path, settings_path=settings)
     try:
         assert language() == "tr"
-        assert window.navigation_panel.list.item(0).text() == "Ambalaj Kütüphanesi"
+        assert window.navigation_panel.item_for(Route.LIBRARY).text() == "Ambalaj Kütüphanesi"
         assert window.page_header.title.text() == "Ambalaj Kütüphanesi"
         inbox = window.route_stack.views[Route.CAPTURE_INBOX]
         assert inbox.receive_button.text() == "iPhone'dan al"
@@ -309,6 +309,49 @@ def test_page_level_fixes_f7_to_f16(monkeypatch, tmp_path) -> None:
         assert builds.open_selected_button.isEnabled()
         builds.build_selected_button.click()
         assert requested == [("cap-1", digest)]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_navigation_is_grouped_in_work_order(monkeypatch, tmp_path) -> None:
+    from PySide6.QtCore import Qt
+
+    from packlab_studio.navigation import NAVIGATION_GROUPS
+
+    app, window = _window(monkeypatch, tmp_path)
+    try:
+        nav = window.navigation_panel.list
+        rows = [nav.item(row) for row in range(nav.count())]
+        headings = [item.text() for item in rows if item.data(0x0100) is None]
+        assert headings == ["SCAN", "DESIGN", "PRODUCTION", "APP"]
+        for item in rows:
+            if item.data(0x0100) is None:
+                assert item.flags() == Qt.ItemFlag.NoItemFlags  # a label, never a page
+        routes = [Route(item.data(0x0100)) for item in rows if item.data(0x0100) is not None]
+        assert sorted(routes) == sorted(Route)  # every page once
+        assert routes == [route for _group, group in NAVIGATION_GROUPS for route in group]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_running_jobs_show_in_the_status_bar(monkeypatch, tmp_path) -> None:
+    app, window = _window(monkeypatch, tmp_path)
+    try:
+        window.show()
+        status = window.workspace.jobs_status
+        assert not status.isVisible()
+        job = window.job_manager.create("Build model", "build", job_id="job-1")
+        window.job_manager.start(job.job_id)
+        app.processEvents()
+        assert status.isVisible() and status.text() == "1 job running"
+        jobs = window.workspace.docks[DockId.JOBS]
+        status.click()  # hides the panel the job showed
+        assert not jobs.isVisible()
+        window.job_manager.succeed(job.job_id)
+        app.processEvents()
+        assert not status.isVisible()
     finally:
         window.close()
         app.processEvents()
