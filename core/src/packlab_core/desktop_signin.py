@@ -6,8 +6,8 @@ and the code is exchanged for short-lived tokens with the PKCE verifier; no clie
 lives on the desktop. ``state`` binds the answer to this sign-in. ``TokenSource`` gives the
 current access token to the PackLab Server and ERP clients and refreshes it before expiry.
 
-Tokens stay in memory: a desktop restart signs in again (persisting the refresh token with
-Windows DPAPI is a later step). Tested against a local MOCK IdP; real IdP acceptance (E3) open.
+Tokens live in memory; the Warehouse page keeps the refresh token with Windows DPAPI
+(``secure_store``) so a restart need not open the browser again. Tested against a local MOCK IdP; real IdP acceptance (E3) open.
 """
 
 from __future__ import annotations
@@ -207,6 +207,7 @@ class TokenSource:
         app_client_id: str,
         tokens: TokenSet,
         clock: Callable[[], float] = time.time,
+        on_refresh: Callable[[TokenSet], None] | None = None,
     ) -> None:
         self.endpoints, self.app_client_id, self.tokens, self.clock = (
             endpoints,
@@ -214,12 +215,15 @@ class TokenSource:
             tokens,
             clock,
         )
+        self.on_refresh = on_refresh  # e.g. keep a rotated refresh token in the secure store
         self._lock = threading.Lock()
 
     def __call__(self) -> str:
         with self._lock:
             if self.clock() > self.tokens.expires_at - REFRESH_MARGIN_S:
                 self.tokens = refresh(self.endpoints, self.app_client_id, self.tokens, self.clock)
+                if self.on_refresh is not None:
+                    self.on_refresh(self.tokens)
             return self.tokens.access_token
 
 

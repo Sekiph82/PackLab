@@ -134,3 +134,119 @@ def test_a_vanished_selection_is_cleared_and_stale_loops_are_ignored(
     before = view.status_label.text()
     view._show_status((object(), SyncStatus(last_error="invalid_token")))  # not the current loop
     assert view.status_label.text() == before
+
+
+def test_a_saved_sign_in_resumes_and_sign_out_forgets_it(qt_app, base: str, tmp_path: Path) -> None:  # noqa: ANN001
+    """PL-0506: the refresh token is kept with DPAPI for this Windows user; resume refreshes it."""
+    import threading
+
+    from tests.core.test_desktop_signin import MockIdp
+
+    from packlab_core import secure_store
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    idp = MockIdp()
+    threading.Thread(target=idp.serve_forever, daemon=True).start()
+    views: list[WarehouseView] = []
+    try:
+        path = tmp_path / "signin.dpapi"
+        secure_store.save(
+            path,
+            {
+                "server_url": base,
+                "issuer": idp.issuer,
+                "app_client": "packlab-desktop",
+                "identity": "idp|wally",
+                "refresh_token": "rt-1",
+            },
+        )
+        view = WarehouseView(tmp_path)
+        views.append(view)
+        view.allow_loopback_http = True
+        _wait(qt_app, lambda: idp.refreshes == 1 and view.agent is not None)
+        assert secure_store.load(path)["refresh_token"] == "rt-1"  # kept (the IdP did not rotate)
+        view.sign_out()
+        assert secure_store.load(path) is None and view.loop is None
+        # a saved refresh token the IdP no longer accepts is dropped
+        secure_store.save(
+            path,
+            {
+                "server_url": base,
+                "issuer": idp.issuer,
+                "app_client": "packlab-desktop",
+                "identity": "idp|wally",
+                "refresh_token": "revoked",
+            },
+        )
+        stale = WarehouseView(tmp_path)
+        views.append(stale)
+        stale.allow_loopback_http = True
+        _wait(qt_app, lambda: secure_store.load(path) is None)
+        _wait(qt_app, lambda: "sign in again" in stale.status_label.text())
+    finally:
+        for page in views:  # no background sync may outlive the test (Qt aborts otherwise)
+            page.mark_closed()
+            page.disconnect_sync()
+        qt_app.processEvents()
+        idp.shutdown()
+        idp.server_close()
+
+
+def test_a_late_refresh_after_sign_out_never_saves_again(qt_app, tmp_path: Path) -> None:  # noqa: ANN001
+    """Review M-1: Sign out wins over a sync pass that refreshes the token meanwhile."""
+    from packlab_core import secure_store
+    from packlab_core.desktop_signin import IdpEndpoints, TokenSet
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    view = WarehouseView(tmp_path)
+    endpoints = IdpEndpoints(
+        "https://idp.example", "https://idp.example/a", "https://idp.example/t"
+    )
+    source = view._token_source(
+        "https://srv.example", endpoints, "app", "idp|x", TokenSet("a", 9e9, "rt-1")
+    )
+    path = tmp_path / "signin.dpapi"
+    assert secure_store.load(path)["refresh_token"] == "rt-1"
+    source.on_refresh(TokenSet("b", 9e9, "rt-2"))  # rotation while signed in: kept
+    assert secure_store.load(path)["refresh_token"] == "rt-2"
+    view.sign_out()
+    source.on_refresh(TokenSet("c", 9e9, "rt-3"))  # a late refresh after Sign out
+    assert secure_store.load(path) is None
+
+
+def test_sign_out_during_a_save_still_ends_signed_out(qt_app, tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Review V02 N-1: Sign out arriving while a refresh is being saved still wins."""
+    import threading
+
+    from packlab_core import secure_store
+    from packlab_core.desktop_signin import IdpEndpoints, TokenSet
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    view = WarehouseView(tmp_path)
+    endpoints = IdpEndpoints(
+        "https://idp.example", "https://idp.example/a", "https://idp.example/t"
+    )
+    source = view._token_source(
+        "https://srv.example", endpoints, "app", "idp|x", TokenSet("a", 9e9, "rt-1")
+    )
+    real_save = secure_store.save
+    saving, release = threading.Event(), threading.Event()
+
+    def slow_save(path, value):  # noqa: ANN001, ANN202
+        saving.set()
+        release.wait(5)  # Sign out is pressed while the file is being written
+        return real_save(path, value)
+
+    monkeypatch.setattr(secure_store, "save", slow_save)
+    refresher = threading.Thread(target=source.on_refresh, args=(TokenSet("b", 9e9, "rt-2"),))
+    refresher.start()
+    assert saving.wait(5)
+    signer = threading.Thread(target=view.sign_out)
+    signer.start()
+    release.set()
+    refresher.join(5)
+    signer.join(5)
+    assert secure_store.load(tmp_path / "signin.dpapi") is None

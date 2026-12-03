@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from PySide6.QtCore import QObject, QStandardPaths, Qt, Signal
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -32,7 +32,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from packlab_core.desktop_signin import TokenSource, discover, sign_in
+from packlab_core import secure_store
+from packlab_core.desktop_signin import TokenSet, TokenSource, discover, refresh, sign_in
 from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
@@ -79,6 +80,9 @@ class WarehouseView(QWidget):
         self.sign_in_button = QPushButton(tr("Sign in"), self)
         self.sign_in_button.setObjectName("packlab.warehouse.signin")
         self.sign_in_button.clicked.connect(self.start_sign_in)
+        self.sign_out_button = QPushButton(tr("Sign out"), self)
+        self.sign_out_button.clicked.connect(self.sign_out)
+        self.sign_out_button.setEnabled(False)
         self.sync_button = QPushButton(tr("Sync now"), self)
         self.sync_button.clicked.connect(self._sync_now)
         self.sync_button.setEnabled(False)
@@ -93,6 +97,7 @@ class WarehouseView(QWidget):
         buttons = QHBoxLayout()
         buttons.addWidget(self.sign_in_button)
         buttons.addWidget(self.sync_button)
+        buttons.addWidget(self.sign_out_button)
         buttons.addStretch(1)
         form.addRow(buttons)
         form.addRow(self.status_label)
@@ -129,6 +134,12 @@ class WarehouseView(QWidget):
         layout.addWidget(self.message)
         self._items: list[dict[str, Any]] = []
         self._closed = False
+        self.allow_loopback_http = False  # tests only: a local http IdP and server
+        self._session = 0  # a token source saves only while its session is the current one
+        # check-and-save, bump-and-delete are each atomic: Sign out can never be undone
+        self._session_lock = threading.Lock()
+        if secure_store.load(self._signin_path()) is not None:
+            QTimer.singleShot(0, self.resume_sign_in)  # a saved sign-in: no browser needed
 
     # --- connection --------------------------------------------------------------------------
     def start_sign_in(self) -> None:
@@ -144,14 +155,92 @@ class WarehouseView(QWidget):
 
         def work() -> None:
             try:
-                endpoints = discover(issuer)
+                endpoints = discover(issuer, allow_loopback_http=self.allow_loopback_http)
                 tokens = sign_in(endpoints, app)
                 identity = f"{endpoints.issuer}|{_subject(tokens.access_token)}"
-                self.bridge.signed_in.emit((server, TokenSource(endpoints, app, tokens), identity))
+                source = self._token_source(server, endpoints, app, identity, tokens)
+                self.bridge.signed_in.emit((server, source, identity))
             except Exception as error:  # noqa: BLE001 - any failure re-enables Sign in
                 self.bridge.failed.emit(str(error) or type(error).__name__)
 
         threading.Thread(target=work, name="packlab-signin", daemon=True).start()
+
+    def resume_sign_in(self) -> None:
+        """Sign in again from the refresh token saved for this Windows user (DPAPI)."""
+        saved = secure_store.load(self._signin_path())
+        if saved is None:
+            return
+        self.sign_in_button.setEnabled(False)
+        self.status_label.setText(tr("Resuming your sign-in..."))
+
+        def work() -> None:
+            try:
+                endpoints = discover(
+                    str(saved["issuer"]), allow_loopback_http=self.allow_loopback_http
+                )
+                app, identity = str(saved["app_client"]), str(saved["identity"])
+                old = TokenSet("", 0.0, str(saved["refresh_token"]))
+                tokens = refresh(endpoints, app, old)
+                server = str(saved["server_url"])
+                source = self._token_source(server, endpoints, app, identity, tokens)
+                self.bridge.signed_in.emit((server, source, identity))
+            except Exception as error:  # noqa: BLE001 - any failure: sign in again
+                if str(error).startswith(("token_refused", "idp_discovery_failed")):
+                    secure_store.delete(self._signin_path())  # refused: never retried
+                # unreachable IdP (offline start): the saved sign-in stays for next time
+                self.bridge.failed.emit(
+                    tr("saved sign-in expired: sign in again ({e})").format(
+                        e=str(error) or type(error).__name__
+                    )
+                )
+
+        threading.Thread(target=work, name="packlab-resume", daemon=True).start()
+
+    def sign_out(self) -> None:
+        """Stop syncing and forget the saved sign-in on this computer."""
+        with self._session_lock:  # a save in progress finishes first, then is deleted
+            self._session += 1  # a sync pass still finishing can no longer save
+            secure_store.delete(self._signin_path())
+        self.close_sync()
+        self.agent = None
+        self.reload()
+        self.sign_out_button.setEnabled(False)
+        self.sync_button.setEnabled(False)
+        self.record_button.setEnabled(False)
+        self.sign_in_button.setEnabled(True)
+        self.status_label.setText(tr("Signed out."))
+
+    def _new_session(self) -> int:
+        with self._session_lock:
+            self._session += 1
+            return self._session
+
+    def _token_source(
+        self, server: str, endpoints: Any, app: str, identity: str, tokens: TokenSet
+    ) -> TokenSource:
+        session = self._new_session()
+
+        def keep(fresh: TokenSet) -> None:
+            # a late refresh of an older sign-in (after Sign out, or another person signed in)
+            # must never write the saved sign-in again
+            if not fresh.refresh_token:
+                return
+            with self._session_lock:
+                if session != self._session:
+                    return
+                secure_store.save(
+                    self._signin_path(),
+                    {
+                        "server_url": server,
+                        "issuer": endpoints.issuer,
+                        "app_client": app,
+                        "identity": identity,
+                        "refresh_token": fresh.refresh_token,
+                    },
+                )
+
+        keep(tokens)  # saved encrypted for this Windows user only; never plain text
+        return TokenSource(endpoints, app, tokens, on_refresh=keep)
 
     def connect_with(
         self,
@@ -169,7 +258,9 @@ class WarehouseView(QWidget):
             return
         server, token, identity = cast(tuple[str, Callable[[], str], str], signed)
         try:
-            client = PackLabServerClient(server, token, allow_loopback_http=allow_loopback_http)
+            client = PackLabServerClient(
+                server, token, allow_loopback_http=allow_loopback_http or self.allow_loopback_http
+            )
         except ServerError as error:
             self._show_failure(str(error))
             return
@@ -183,6 +274,7 @@ class WarehouseView(QWidget):
         self.loop = loop
         self.loop.start()
         self.sync_button.setEnabled(True)
+        self.sign_out_button.setEnabled(True)
         self.record_button.setEnabled(True)
         self.sign_in_button.setEnabled(True)
         self.status_label.setText(tr("Connected: syncing."))
@@ -287,6 +379,9 @@ class WarehouseView(QWidget):
         self.status_label.setText(tr("Not connected: {reason}").format(reason=text))
 
     # --- settings ----------------------------------------------------------------------------
+    def _signin_path(self) -> Path:
+        return self.data_root / "signin.dpapi"
+
     def _settings_path(self) -> Path:
         return self.data_root / "server.json"
 
