@@ -201,7 +201,9 @@ class ErpClient:
             if _origin(url) not in self._trusted:
                 raise ErpContractError("erp_upload_url_host_not_trusted")
             try:
-                self._call("PUT", url, (data, media_type))
+                # the signed single-use link authorizes the PUT (artifact_upload_grant; ERP
+                # 5c2f23ca): the bearer token never goes to the upload URL
+                self._call("PUT", url, (data, media_type), bearer=False)
                 return artifact
             except ErpRequestError as error:
                 # 409: stored meanwhile (a lost answer); ask again and get already_stored
@@ -255,11 +257,15 @@ class ErpClient:
             raise ErpRequestError(status, "grant_invalid", "upload grant has no artifact id", False)
         return grant
 
-    def _call(self, method: str, url: str, body: tuple[bytes, str] | None) -> tuple[int, Any]:
+    def _call(
+        self, method: str, url: str, body: tuple[bytes, str] | None, *, bearer: bool = True
+    ) -> tuple[int, Any]:
         if _origin(url) not in self._trusted:
             raise ErpContractError("erp_url_host_not_trusted")
         for attempt in (1, 2):
-            headers = {"Authorization": "Bearer " + self._token(), "Accept": "application/json"}
+            headers = {"Accept": "application/json"}
+            if bearer:
+                headers["Authorization"] = "Bearer " + self._token()
             if body is not None:
                 headers["Content-Type"] = body[1]
             if _origin(url) == _origin(self.base_url):  # ERP's sync health; not signed URLs
@@ -270,7 +276,7 @@ class ErpClient:
             status, answer = _exchange(self._opener, request, self._timeout)
             if status in _SUCCESS:
                 return status, answer
-            if status == 401 and attempt == 1 and hasattr(self._token, "forget"):
+            if bearer and status == 401 and attempt == 1 and hasattr(self._token, "forget"):
                 self._token.forget()  # rotated or revoked token: fetch a new one, try once more
                 continue
             raise _error(status, answer)
