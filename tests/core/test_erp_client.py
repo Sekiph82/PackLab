@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from tests.core.test_erp_contract import COMPANY, ENGINEER, _content
 
+from packlab_core import erp_client as ec_client
 from packlab_core import erp_contract as ec
 from packlab_core.erp_client import ClientCredentials, ErpClient, ErpRequestError
 from packlab_core.erp_sync import load_projection, records_of, sync
@@ -36,6 +37,7 @@ class MockErp(ThreadingHTTPServer):
         self.drop_next_put_answer = False
         self.feed_events: list[dict[str, Any]] = []
         self.feed_expired = False
+        self.client_versions: list[str | None] = []
 
     @property
     def base(self) -> str:
@@ -62,6 +64,7 @@ class _Handler(BaseHTTPRequestHandler):
         return self.rfile.read(int(self.headers.get("Content-Length") or 0))
 
     def _authorised(self) -> bool:
+        self.server.client_versions.append(self.headers.get("X-Client-Version"))
         header = self.headers.get("Authorization", "")
         if not header.startswith("Bearer ") or header[7:] not in self.server.valid_tokens:
             self._reply(401, {"detail": "Not authenticated"})
@@ -271,6 +274,9 @@ def test_upload_then_release_round_trip_on_the_mock(erp: MockErp, tmp_path: Path
     assert client.import_packaging_release(release)[0] is False  # idempotent on release_id
     assert erp.tokens_issued == 1  # cached
     assert "s3cret" not in repr(token)
+    # ERP's sync health screen reads the client version from every call (M57.S03.T009)
+    assert erp.client_versions and set(erp.client_versions) == {ec_client.CLIENT_VERSION}
+    assert ec_client.CLIENT_VERSION.startswith("packlab/")
 
 
 def test_a_rotated_token_is_fetched_again_once(erp: MockErp, tmp_path: Path) -> None:
@@ -316,6 +322,7 @@ def test_the_token_never_goes_to_an_upload_host_other_than_erp(
         allow_loopback_http=True,
     )
     assert allowed.upload_artifact(_file(tmp_path, b"<svg>2</svg>"), "image/svg+xml", "dieline")
+    assert erp.client_versions[-2:] == [ec_client.CLIENT_VERSION, None]  # grant yes, PUT no
 
 
 def test_real_error_shape_is_mapped(erp: MockErp, tmp_path: Path) -> None:
