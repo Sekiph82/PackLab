@@ -455,7 +455,10 @@ class NavigationPanel(QWidget):
         heading_font.setPointSizeF(heading_font.pointSizeF() * 0.85)
         heading_font.setBold(True)
         for group, routes in NAVIGATION_GROUPS:
-            heading = QListWidgetItem(tr(group).upper())
+            text = tr(group)
+            if language() == "tr":
+                text = text.replace("i", "İ")  # Turkish capital dotted I: ÜRETİM
+            heading = QListWidgetItem(text.upper())
             heading.setFlags(Qt.ItemFlag.NoItemFlags)  # a label: not selectable, no route
             heading.setFont(heading_font)
             heading.setForeground(self.palette().placeholderText())

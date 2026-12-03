@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import os
 import sys
 import uuid
@@ -65,6 +66,24 @@ def _guid(value: uuid.UUID) -> ctypes.Array[ctypes.c_byte]:
     return (ctypes.c_byte * 16).from_buffer_copy(value.bytes_le)
 
 
+def relaunch_command(executable: str | None = None) -> str | None:
+    """What a pinned taskbar button runs: the owner launcher (it checks the runtime and
+    starts PackLab through its bootstrap) or, in a source checkout, pythonw -m packlab_studio.
+    None when neither would start PackLab."""
+
+    python = Path(executable or sys.executable)
+    for folder in python.parents:  # OwnerDev\current\.venv\Scripts\pythonw.exe
+        launcher = folder / "launcher" / "PackLab.exe"
+        if launcher.is_file():
+            return f'"{launcher}"'
+    if os.environ.get("PACKLAB_OWNERDEV_RUNTIME_ID"):
+        return None  # owner runtime without its launcher: the venv cannot import PackLab
+    if importlib.util.find_spec("packlab_studio") is None:
+        return None
+    gui = python.with_name("pythonw.exe")
+    return f'"{gui if gui.is_file() else python}" -m packlab_studio'
+
+
 def set_window_taskbar_identity(hwnd: int, icon: Path | None = None) -> bool:
     """Give the window's taskbar button the PackLab identity and icon.
 
@@ -75,14 +94,10 @@ def set_window_taskbar_identity(hwnd: int, icon: Path | None = None) -> bool:
     icon = icon_path() if icon is None else icon
     if os.name != "nt" or not hwnd or not icon.is_file():
         return False
-    gui_python = Path(sys.executable).with_name("pythonw.exe")
-    python = gui_python if gui_python.is_file() else Path(sys.executable)
-    values = {
-        5: APP_USER_MODEL_ID,
-        2: f'"{python}" -m packlab_studio',
-        3: f"{icon},0",
-        4: "PackLab Studio",
-    }
+    values = {5: APP_USER_MODEL_ID}
+    command = relaunch_command()
+    if command is not None:  # Windows honours the relaunch icon only with a command
+        values.update({2: command, 3: f"{icon},0", 4: "PackLab Studio"})
     try:
         store = ctypes.c_void_p()
         shell32 = ctypes.windll.shell32

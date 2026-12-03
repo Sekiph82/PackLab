@@ -132,3 +132,16 @@ def test_window_taskbar_identity_is_packlab(monkeypatch) -> None:
         assert found[3] == f"{branding.icon_path()},0"
     finally:
         user32.DestroyWindow(hwnd)
+
+
+def test_relaunch_runs_the_owner_launcher_not_the_bare_venv(tmp_path: Path, monkeypatch) -> None:
+    owner = tmp_path / "OwnerDev"
+    python = owner / "current" / ".venv" / "Scripts" / "pythonw.exe"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"")
+    monkeypatch.setenv("PACKLAB_OWNERDEV_RUNTIME_ID", "r1")
+    assert branding.relaunch_command(str(python)) is None  # no launcher: never a dead pin
+    launcher = owner / "launcher" / "PackLab.exe"
+    launcher.parent.mkdir()
+    launcher.write_bytes(b"")
+    assert branding.relaunch_command(str(python)) == f'"{launcher}"'

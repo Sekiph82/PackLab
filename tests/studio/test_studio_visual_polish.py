@@ -162,6 +162,8 @@ def test_language_setting_persists_and_turkish_applies_on_start(monkeypatch, tmp
         assert language() == "tr"
         assert window.navigation_panel.item_for(Route.LIBRARY).text() == "Ambalaj Kütüphanesi"
         assert window.page_header.title.text() == "Ambalaj Kütüphanesi"
+        nav = window.navigation_panel.list
+        assert "ÜRETİM" in [nav.item(row).text() for row in range(nav.count())]
         inbox = window.route_stack.views[Route.CAPTURE_INBOX]
         assert inbox.receive_button.text() == "iPhone'dan al"
         assert window.menuBar().actions()[0].text() == "&Dosya"
