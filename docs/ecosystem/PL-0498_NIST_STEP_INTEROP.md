@@ -14,7 +14,7 @@ The full set is kept outside Git (`%LOCALAPPDATA%\PackLab\datasets\PL-0498-NIST`
 FTC-11 file is in the repository (`tests/fixtures/nist_step/`, see its PROVENANCE.md) as a CI test.
 
 **Result:** 32 of 33 files imported, every one with a valid B-rep, in millimetres. Twelve imported
-files declare INCH and were scaled to millimetres (for example CTC-03, 16.5 in = 419.10 mm).
+files declare INCH and were scaled to millimetres (for example FTC-09, 7.5 in = 190.50 mm).
 `nist_ctc_05_asme1_ap242-e1.stp` declares `CONVERSION_BASED_UNIT('inch')`; its scaling is right
 (527.05 mm = 20.75 in), but the CAD reader returns no unit name for it, so PackLab now records
 `unnamed_length_unit` there instead of an empty name. One file, `nist_ftc_08_asme1_ap242-e1-tg.stp`
@@ -23,57 +23,56 @@ files declare INCH and were scaled to millimetres (for example CTC-03, 16.5 in =
 `step_import_no_exact_surfaces`, and any other kernel failure on a foreign file is a
 `step_import_kernel_error` refusal instead of a crash.
 
-**Same part, different files:** volumes of one part across its AP203/AP242 files agree within 0.1 %
-for CTC-01, CTC-03, CTC-04, FTC-06, FTC-07 and FTC-10. FTC-11 differs by 0.12 % (6 vs 42 faces:
-different models), FTC-09 by 0.45 % (and in size),
-CTC-02 by 5.2 %, CTC-05 by 1.1 % and FTC/STC-08 by 29.8 % (STC-08 is a separate model
-set "based on the FTC") differ: these files come from different model revisions and sets (`rb`/`rc`/
-`rd`, FTC vs STC), so the difference is in the files, not a PackLab reading error. This record does
+**Same part, different files:** measured on the part's solids, every part gives the same
+volume in all its AP203/AP242 files within 0.12 % (FTC-11, whose files have 6 and 42 faces) and
+mostly within 0.06 %, with matching sizes. Earlier spreads of 5 % (CTC-02), 1 % (CTC-05) and 30 %
+(FTC/STC-08) came from loose curves and faces some files carry beside the solid, not from the
+models; an earlier version of this record wrongly blamed different model revisions. This record does
 not establish any physical accuracy: NIST models are CAD references, not measured objects, and
 PackLab keeps every imported file as an `EXTERNAL_CAD_REFERENCE` (not measured, no mould or
 manufacturing authority). PMI (tolerances, annotations) is not read by PackLab.
 
-**Size column caveat:** "Size mm" is the bounding box of everything the file transfers, not of the
-part's solid. Some files carry extra non-solid geometry: AP203 CTC-01 is 1170 x 650 mm overall
-while its single solid is 800 x 450 mm (the AP242 file's size), and AP203-PMI CTC-05 is 722.63 mm
-overall against a 527.05 mm solid. The extra geometry has no faces, so the volumes in those files equal
-the solid's volume (checked for CTC-01 and CTC-05). PackLab's `bounds_mm` can
-therefore overstate a part's size for such files (follow-up: bound the solids only).
+**Measured part:** size, volume, area and the viewer mesh come from the file's solids (its faces
+when it has no solid). Loose construction curves and faces are left out: they had made AP203
+CTC-01 look 1170 x 650 mm for an 800 x 450 mm part and FTC-07 AP242 35 mm taller. The
+"Solids/faces" and "B-rep valid" columns still describe the whole file (FTC-07 AP242's 306 faces
+include its 2 loose ones). "Matching sizes" compares the sorted dimensions: STC-06 is the same
+part in another orientation.
 
 Volumes and sizes as computed by OCCT through PackLab:
 
 | File | Result | Units | Solids/faces | B-rep valid | Size mm (x, y, z) | Volume mm3 |
 |---|---|---|---|---|---|---|
-| AP203 geometry only/nist_ctc_01_asme1_rd.stp | imported | millimetre | 1/139 | True | 1170.00, 650.00, 150.00 | 14642824 |
-| AP203 geometry only/nist_ctc_02_asme1_rc.stp | imported | millimetre | 1/664 | True | 680.00, 860.00, 400.00 | 47847994 |
-| AP203 geometry only/nist_ctc_03_asme1_rc.stp | imported | INCH | 1/139 | True | 419.10, 550.21, 162.68 | 331938 |
-| AP203 geometry only/nist_ctc_04_asme1_rd.stp | imported | millimetre | 1/518 | True | 500.00, 780.00, 130.60 | 17518568 |
-| AP203 geometry only/nist_ctc_05_asme1_rd.stp | imported | INCH | 1/209 | True | 527.05, 558.80, 482.60 | 12828991 |
-| AP203 geometry only/nist_ftc_06_asme1_rd.stp | imported | INCH | 1/144 | True | 304.80, 106.68, 247.65 | 3323546 |
+| AP203 geometry only/nist_ctc_01_asme1_rd.stp | imported | millimetre | 1/139 | True | 800.00, 450.00, 150.00 | 14642824 |
+| AP203 geometry only/nist_ctc_02_asme1_rc.stp | imported | millimetre | 1/664 | True | 680.00, 860.00, 400.00 | 47100535 |
+| AP203 geometry only/nist_ctc_03_asme1_rc.stp | imported | INCH | 1/139 | True | 302.96, 485.44, 162.68 | 331938 |
+| AP203 geometry only/nist_ctc_04_asme1_rd.stp | imported | millimetre | 1/518 | True | 500.00, 780.00, 130.60 | 17519088 |
+| AP203 geometry only/nist_ctc_05_asme1_rd.stp | imported | INCH | 1/209 | True | 527.05, 558.80, 482.60 | 12694922 |
+| AP203 geometry only/nist_ftc_06_asme1_rd.stp | imported | INCH | 1/144 | True | 304.80, 97.79, 247.65 | 3323546 |
 | AP203 geometry only/nist_ftc_07_asme1_rd.stp | imported | INCH | 1/269 | True | 311.61, 135.89, 222.71 | 1726248 |
 | AP203 geometry only/nist_ftc_08_asme1_rc.stp | imported | INCH | 1/270 | True | 311.59, 222.69, 48.26 | 503592 |
 | AP203 geometry only/nist_ftc_09_asme1_rd.stp | imported | INCH | 1/158 | True | 190.50, 3.04, 279.40 | 136445 |
 | AP203 geometry only/nist_ftc_10_asme1_rb.stp | imported | millimetre | 1/214 | True | 158.00, 31.00, 75.00 | 188318 |
 | AP203 geometry only/nist_ftc_11_asme1_rb.stp | imported | millimetre | 1/6 | True | 63.00, 63.00, 3.00 | 5129 |
-| AP203 with PMI/nist_ctc_01_asme1_ap203.stp | imported | millimetre | 1/139 | True | 1170.00, 650.00, 150.00 | 14642824 |
-| AP203 with PMI/nist_ctc_02_asme1_ap203.stp | imported | millimetre | 1/487 | True | 680.00, 860.00, 400.00 | 47098279 |
-| AP203 with PMI/nist_ctc_03_asme1_ap203.stp | imported | INCH | 1/139 | True | 419.10, 550.21, 162.68 | 331938 |
-| AP203 with PMI/nist_ctc_04_asme1_ap203.stp | imported | millimetre | 1/406 | True | 500.00, 780.00, 140.60 | 17518083 |
-| AP203 with PMI/nist_ctc_05_asme1_ap203.stp | imported | INCH | 1/156 | True | 722.63, 558.80, 482.60 | 12694910 |
+| AP203 with PMI/nist_ctc_01_asme1_ap203.stp | imported | millimetre | 1/139 | True | 800.00, 450.00, 150.00 | 14642824 |
+| AP203 with PMI/nist_ctc_02_asme1_ap203.stp | imported | millimetre | 1/487 | True | 680.00, 860.00, 400.00 | 47098258 |
+| AP203 with PMI/nist_ctc_03_asme1_ap203.stp | imported | INCH | 1/139 | True | 302.96, 485.44, 162.68 | 331938 |
+| AP203 with PMI/nist_ctc_04_asme1_ap203.stp | imported | millimetre | 1/406 | True | 500.00, 780.00, 130.60 | 17518889 |
+| AP203 with PMI/nist_ctc_05_asme1_ap203.stp | imported | INCH | 1/156 | True | 527.05, 558.80, 482.60 | 12694910 |
 | nist_ctc_01_asme1_ap242-e1.stp | imported | MILLIMETRE | 1/117 | True | 800.00, 450.00, 150.00 | 14644823 |
-| nist_ctc_02_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/637 | True | 680.00, 860.00, 400.00 | 45468680 |
-| nist_ctc_03_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/120 | True | 319.51, 533.56, 162.69 | 332123 |
-| nist_ctc_04_asme1_ap242-e1.stp | imported | millimetre | 1/484 | True | 500.00, 780.00, 161.96 | 17518472 |
+| nist_ctc_02_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/637 | True | 680.00, 860.00, 400.00 | 47106788 |
+| nist_ctc_03_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/120 | True | 302.96, 485.44, 162.69 | 332123 |
+| nist_ctc_04_asme1_ap242-e1.stp | imported | millimetre | 1/484 | True | 500.00, 780.00, 130.60 | 17519780 |
 | nist_ctc_05_asme1_ap242-e1.stp | imported | unnamed_length_unit | 1/156 | True | 527.05, 558.80, 482.60 | 12694918 |
-| nist_ftc_06_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/187 | True | 304.80, 97.79, 250.19 | 3323557 |
-| nist_ftc_07_asme1_ap242-e2.stp | imported | INCH | 1/306 | True | 352.02, 135.89, 263.12 | 1726618 |
+| nist_ftc_06_asme1_ap242-e2.stp | imported | MILLIMETRE | 1/187 | True | 304.80, 97.79, 247.65 | 3323557 |
+| nist_ftc_07_asme1_ap242-e2.stp | imported | INCH | 1/306 | True | 311.61, 135.89, 222.71 | 1726244 |
 | nist_ftc_08_asme1_ap242-e1-tg.stp | refused: `step_import_no_exact_surfaces` | | | | | |
 | nist_ftc_08_asme1_ap242-e2.stp | imported | INCH | 1/247 | True | 311.61, 222.71, 48.26 | 503633 |
-| nist_ftc_09_asme1_ap242-e1.stp | imported | MILLIMETRE | 1/163 | True | 227.03, 5.25, 279.40 | 137066 |
-| nist_ftc_10_asme1_ap242-e2.stp | imported | millimetre | 1/282 | True | 158.00, 31.00, 75.00 | 188171 |
+| nist_ftc_09_asme1_ap242-e1.stp | imported | MILLIMETRE | 1/163 | True | 190.50, 3.04, 279.40 | 136445 |
+| nist_ftc_10_asme1_ap242-e2.stp | imported | millimetre | 1/282 | True | 158.00, 31.00, 75.00 | 188318 |
 | nist_ftc_11_asme1_ap242-e2.stp | imported | millimetre | 1/42 | True | 63.00, 63.00, 3.00 | 5135 |
-| nist_stc_06_asme1_ap242-e3.stp | imported | millimetre | 1/144 | True | 247.65, 304.80, 127.89 | 3323541 |
-| nist_stc_07_asme1_ap242-e3.stp | imported | INCH | 1/306 | True | 352.02, 135.89, 263.12 | 1726620 |
-| nist_stc_08_asme1_ap242-e3.stp | imported | MILLIMETRE | 1/271 | True | 311.59, 222.69, 48.26 | 388155 |
+| nist_stc_06_asme1_ap242-e3.stp | imported | millimetre | 1/144 | True | 247.65, 304.80, 97.79 | 3323541 |
+| nist_stc_07_asme1_ap242-e3.stp | imported | INCH | 1/306 | True | 311.61, 135.89, 222.71 | 1726248 |
+| nist_stc_08_asme1_ap242-e3.stp | imported | MILLIMETRE | 1/271 | True | 311.59, 222.69, 48.26 | 503592 |
 | nist_stc_09_asme1_ap242-e3.stp | imported | INCH | 1/125 | True | 190.50, 3.04, 279.40 | 136445 |
 | nist_stc_10_asme1_ap242-e2.stp | imported | millimetre | 1/256 | True | 158.00, 31.00, 75.00 | 188313 |

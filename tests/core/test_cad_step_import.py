@@ -153,3 +153,49 @@ def test_faceted_only_and_kernel_failures_are_refusals(monkeypatch) -> None:  # 
     monkeypatch.setattr(cad_step_import, "_occt", lambda: {**real, "BRepCheck": _Broken})
     with pytest.raises(StepImportError, match="step_import_kernel_error: RuntimeError"):
         import_step_reference(NIST)
+
+
+def test_loose_curves_and_faces_do_not_enlarge_the_part(tmp_path: Path) -> None:
+    """PL-0498: some CAD files carry curves and faces beside the solid (NIST CTC-01, FTC-07)."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from OCP.TopoDS import TopoDS_Compound
+
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    builder.Add(compound, BRepPrimAPI_MakeBox(80.0, 45.0, 15.0).Shape())
+    builder.Add(compound, BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(500, 300, 0)).Edge())
+    loose_face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 200), gp_Dir(0, 0, 1)), 0, 10, 0, 10)
+    builder.Add(compound, loose_face.Face())  # a loose face above the part (NIST FTC-07)
+    writer = STEPControl_Writer()
+    writer.Transfer(compound, STEPControl_AsIs)
+    writer.Write(str(tmp_path / "with_curve.step"))
+    reference = import_step_reference(tmp_path / "with_curve.step")
+    assert all(math.isclose(a, b, abs_tol=1e-3) for a, b in zip(reference.size_mm, (80, 45, 15)))
+    assert math.isclose(reference.volume_mm3 or 0.0, 80 * 45 * 15, rel_tol=1e-6)
+
+
+def test_a_file_without_solids_is_measured_by_its_faces(tmp_path: Path) -> None:
+    """Review V02: a surface-only file with a loose curve keeps the face's size."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from OCP.TopoDS import TopoDS_Compound
+
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 10, 0, 20)
+    builder.Add(compound, face.Face())
+    builder.Add(compound, BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(500, 300, 40)).Edge())
+    writer = STEPControl_Writer()
+    writer.Transfer(compound, STEPControl_AsIs)
+    writer.Write(str(tmp_path / "face_and_curve.step"))
+    reference = import_step_reference(tmp_path / "face_and_curve.step")
+    assert reference.solid_count == 0 and reference.volume_mm3 is None
+    assert all(math.isclose(a, b, abs_tol=1e-3) for a, b in zip(reference.size_mm, (10, 20, 0)))

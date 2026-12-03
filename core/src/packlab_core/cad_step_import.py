@@ -127,16 +127,20 @@ def _import(
     if faces <= 0:
         raise StepImportError("step_import_no_surfaces")
     valid = bool(occ["BRepCheck"].BRepCheck_Analyzer(shape).IsValid())
+    # The part is its solids (its faces when it has none): loose curves, points and faces in
+    # some files (construction geometry, PMI support) are not the object and made it look
+    # bigger (PL-0498: NIST CTC-01 by curves, FTC-07 AP242 by two loose faces).
+    part = _part(shape, occ, "TopAbs_SOLID" if solids > 0 else "TopAbs_FACE")
     box = occ["Bnd"].Bnd_Box()
-    occ["BRepBndLib"].BRepBndLib.AddOptimal_s(shape, box, False, False)
+    occ["BRepBndLib"].BRepBndLib.AddOptimal_s(part, box, False, False)
     if box.IsVoid():  # faceted-only (tessellated) STEP: no exact surfaces to measure
         raise StepImportError("step_import_no_exact_surfaces")
     bounds = tuple(float(v) for v in box.Get())
     volume_props = occ["GProp"].GProp_GProps()
-    occ["BRepGProp"].BRepGProp.VolumeProperties_s(shape, volume_props)
+    occ["BRepGProp"].BRepGProp.VolumeProperties_s(part, volume_props)
     area_props = occ["GProp"].GProp_GProps()
-    occ["BRepGProp"].BRepGProp.SurfaceProperties_s(shape, area_props)
-    vertices, triangles = _mesh(shape, occ, linear_deflection_mm, angular_deflection_rad)
+    occ["BRepGProp"].BRepGProp.SurfaceProperties_s(part, area_props)
+    vertices, triangles = _mesh(part, occ, linear_deflection_mm, angular_deflection_rad)
     product_names = tuple(
         item.decode("latin-1").replace("''", "'") for item in _PRODUCT_NAME.findall(data)
     )
@@ -183,6 +187,18 @@ def _declared_units(reader: Any, occ: dict[str, Any]) -> tuple[str, ...]:
     names = (lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1))
     # e.g. CONVERSION_BASED_UNIT('inch') in some AP242 files: scaled right, but no name
     return tuple(name or "unnamed_length_unit" for name in names)
+
+
+def _part(shape: Any, occ: dict[str, Any], kind: str) -> Any:
+    """A compound of the shape's solids (or faces) only."""
+    compound = occ["TopoDS"].TopoDS_Compound()
+    builder = occ["BRep"].BRep_Builder()
+    builder.MakeCompound(compound)
+    explorer = occ["TopExp"].TopExp_Explorer(shape, getattr(occ["TopAbs"], kind))
+    while explorer.More():
+        builder.Add(compound, explorer.Current())
+        explorer.Next()
+    return compound
 
 
 def _count(shape: Any, occ: dict[str, Any], kind: str) -> int:
