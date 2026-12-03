@@ -127,8 +127,13 @@ def _import(
     if faces <= 0:
         raise StepImportError("step_import_no_surfaces")
     valid = bool(occ["BRepCheck"].BRepCheck_Analyzer(shape).IsValid())
+    # Box of the faces only: loose curves and points in some files (construction geometry,
+    # PMI support) are not part of the object and made it look bigger (PL-0498 NIST CTC-01).
     box = occ["Bnd"].Bnd_Box()
-    occ["BRepBndLib"].BRepBndLib.AddOptimal_s(shape, box, False, False)
+    explorer = occ["TopExp"].TopExp_Explorer(shape, occ["TopAbs"].TopAbs_FACE)
+    while explorer.More():
+        occ["BRepBndLib"].BRepBndLib.AddOptimal_s(explorer.Current(), box, False, False)
+        explorer.Next()
     if box.IsVoid():  # faceted-only (tessellated) STEP: no exact surfaces to measure
         raise StepImportError("step_import_no_exact_surfaces")
     bounds = tuple(float(v) for v in box.Get())
