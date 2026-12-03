@@ -107,11 +107,12 @@ def test_empty_docks_hidden_and_jobs_dock_compact_until_a_job_runs(monkeypatch, 
             for m in window.menuBar().findChildren(type(window.recent_menu))
             if m.objectName() == "packlab.menu.view"
         )
-        assert docks[DockId.SCENE].toggleViewAction() in view_menu.actions()
+        # Scene / Objects is its own screen, opened from View or the navigation
+        assert docks[DockId.SCENE].toggleViewAction() not in view_menu.actions()
+        assert window.parts_action in view_menu.actions()
         jobs = docks[DockId.JOBS]
         idle_max = jobs.widget().maximumHeight()
-        assert jobs.isVisible() and idle_max < 80
-        jobs.hide()
+        assert not jobs.isVisible() and idle_max < 80  # no empty band while idle
         job = window.job_manager.create("Build model", "build", job_id="job-1")
         window.job_manager.start(job.job_id)
         app.processEvents()
@@ -193,7 +194,7 @@ def test_every_page_fits_1280x720_without_horizontal_overflow(monkeypatch, tmp_p
                 app.processEvents()
                 assert window.width() <= 1280, (code, route)
                 assert not window.route_scroll.horizontalScrollBar().isVisible(), (code, route)
-                assert window.workspace.docks[DockId.JOBS].isVisible(), (code, route)
+                assert not window.workspace.docks[DockId.JOBS].isVisible(), (code, route)
         finally:
             window.close()
             app.processEvents()

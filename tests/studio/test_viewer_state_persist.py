@@ -245,3 +245,86 @@ def test_cache_is_bounded_by_shown_points(app, tmp_path, monkeypatch) -> None:  
     finally:
         model_viewer.clear_cache()
         window.close()
+
+
+def test_scene_objects_opens_as_its_own_screen_and_back_restores_the_pages(
+    app,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from packlab_studio.workspace import DockId
+
+    window = _window(tmp_path)
+    try:
+        window.show()
+        viewer, _measure = _views(window)
+        slow = _SlowReads(monkeypatch, delay=0.05)
+        window.workspace.docks[DockId.LOGS].show()
+        window.navigation_panel.parts_button.click()
+        assert window.parts_screen_open
+        assert not window.navigation_panel.isVisible() and not window.route_scroll.isVisible()
+        assert not any(dock.isVisible() for dock in window.workspace.docks.values())
+        assert window.scene_panel.isVisible() and window.parts_viewer.isVisible()
+
+        panel = window.scene_panel
+        panel.tree.setCurrentItem(panel.items["body"])
+        _pump(app, lambda: window.parts_viewer.last_paths)
+        assert len(slow.reads) == 1  # only the parts screen read the file
+        assert not viewer.last_paths
+
+        window.parts_back_button.click()
+        assert not window.parts_screen_open
+        assert window.navigation_panel.isVisible() and window.route_scroll.isVisible()
+        assert window.workspace.docks[DockId.LOGS].isVisible()  # restored as it was
+        assert not window.workspace.docks[DockId.SCENE].isVisible()
+        _pump(app, lambda: viewer.last_paths)
+        assert len(slow.reads) == 1  # the page took the part from the cache
+    finally:
+        window.close()
+
+
+def test_parts_screen_back_keeps_a_running_job_and_the_owner_pick(
+    app,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Review V01: a job started on the parts screen stays in view after Back; the owner's
+    pick replaces a pinned model; a page that opens itself closes the parts screen; the
+    retired Scene dock has no toggle and an old saved layout cannot bring it back."""
+    from packlab_studio.workspace import DockId
+
+    window = _window(tmp_path)
+    try:
+        window.show()
+        viewer, _measure = _views(window)
+        scene = window.workspace.docks[DockId.SCENE]
+        assert not scene.toggleViewAction().isVisible()
+        scene.show()  # an old layout saved with the Scene dock open
+        from packlab_studio.preferences import PreferencesStore, WindowPreferences
+
+        store = PreferencesStore(tmp_path / "prefs.json")
+        state = bytes(window.saveState().toBase64()).decode("ascii")
+        store.save(WindowPreferences(dock_state=state))
+        window.preferences = store
+        window._restore_preferences()
+        assert not scene.isVisible()
+        viewer.pinned = True
+        window.open_parts_screen()
+        panel = window.scene_panel
+        panel.owner_action = True
+        try:
+            panel.tree.setCurrentItem(panel.items["body"])
+        finally:
+            panel.owner_action = False
+        monkeypatch.setattr(window.job_manager, "active_jobs", lambda: [object()])
+        window.parts_back_button.click()
+        assert window.workspace.docks[DockId.JOBS].isVisible()
+        monkeypatch.undo()  # the fake job must not reach the close-time shutdown
+        _pump(app, lambda: viewer.last_paths)
+        assert not viewer.pinned
+
+        window.open_parts_screen()
+        window.navigation.navigate(Route.EXPORTS)  # e.g. a build result or a recovered draft
+        assert not window.parts_screen_open
+    finally:
+        window.close()

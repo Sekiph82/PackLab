@@ -38,7 +38,7 @@ def test_show_hide_move_and_deterministic_reset(monkeypatch) -> None:
     window.workspace.reset_to_default(WorkspaceName.LIBRARY)
     assert not scene.isVisible()
     assert not window.workspace.docks[DockId.LOGS].isVisible()
-    assert window.workspace.docks[DockId.JOBS].isVisible()
+    assert not window.workspace.docks[DockId.JOBS].isVisible()  # shows itself while a job runs
     assert window.workspace.docks[DockId.SCENE].objectName() == DockId.SCENE.value
     window.close()
     app.processEvents()

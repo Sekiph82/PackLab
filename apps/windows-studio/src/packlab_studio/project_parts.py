@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
+    QGridLayout,
     QLabel,
     QPushButton,
     QScrollArea,
@@ -675,17 +675,33 @@ class ScenePanel(QWidget):
             self.build_boxes[view] = box
         self.builds: dict[str, list[dict[str, Any]]] = {}
         self.build_notice = ""
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.combine_button)
-        buttons.addWidget(self.place_button)
-        buttons.addWidget(self.interior_button)
-        buttons.addWidget(self.cancel_button)
+        # Two columns so no button is cut off in a narrow panel.
+        buttons = QGridLayout()
+        for index, button in enumerate(
+            (self.combine_button, self.place_button, self.interior_button, self.cancel_button)
+        ):
+            button.setMinimumHeight(32)
+            buttons.addWidget(button, index // 2, index % 2)
+        self.tree.setMinimumHeight(110)
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.header().setStretchLastSection(True)
+        # The difference list can be long: it scrolls in its own area instead of pushing
+        # everything else away.
+        self.details_scroll = QScrollArea()
+        self.details_scroll.setObjectName("packlab.scene.details_scroll")
+        self.details_scroll.setWidgetResizable(True)
+        self.details_scroll.setFrameShape(QScrollArea.Shape.StyledPanel)
+        self.details_scroll.setWidget(self.details)
+        self.details.setContentsMargins(6, 6, 6, 6)
+        self.details.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.tree, 1)
+        layout.setSpacing(8)
+        layout.addWidget(self.tree)
         layout.addLayout(builds_form)
         layout.addLayout(buttons)
         layout.addWidget(self.anyway_button)
-        layout.addWidget(self.details)
+        layout.addWidget(self.details_scroll, 1)
         self.items: dict[str, QTreeWidgetItem] = {}
         for part in PROJECT_PARTS:
             item = QTreeWidgetItem([tr(PART_LABELS[part]), ""])

@@ -16,12 +16,14 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -294,6 +296,7 @@ class StudioMainWindow(QMainWindow):
             # A Design Model opened for Labels takes the Exports page back from the family.
             self.design_workbench.changed.connect(families.yield_export)
         self.navigation_panel.route_requested.connect(self.navigation.navigate)
+        self.navigation_panel.parts_requested.connect(lambda: self.open_parts_screen())
         self.page_header = PageHeader()
         self.page_header.show_route(self.navigation.current_route)
         self.route_stack.show_route(self.navigation.current_route)
@@ -327,7 +330,13 @@ class StudioMainWindow(QMainWindow):
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([self.navigation_panel.minimumWidth(), 10_000])
-        self.setCentralWidget(splitter)
+        # Normal layout, or the full-window parts screen (Scene / Objects) with its own Back.
+        self.central_stack = QStackedWidget(self)
+        self.central_stack.setObjectName("packlab.central")
+        self.central_stack.addWidget(splitter)
+        self.setCentralWidget(self.central_stack)
+        self._docks_before_parts: dict[DockId, bool] | None = None
+        self._parts_shown: tuple[object, tuple[Path, ...]] | None = None
         install_design_workbench(self)
         self.workspace = WorkspaceManager(self, job_manager=self.job_manager)
         self._wire_scene_panel()
@@ -376,8 +385,13 @@ class StudioMainWindow(QMainWindow):
         self.redo_action.setShortcut(QKeySequence.StandardKey.Redo)
         view_menu = self.menuBar().addMenu("&View")
         view_menu.setObjectName("packlab.menu.view")
-        for dock in self.workspace.docks.values():
-            view_menu.addAction(dock.toggleViewAction())
+        self.parts_action = view_menu.addAction("Scene / Objects", self.open_parts_screen)
+        self.parts_action.setShortcut("Ctrl+Shift+O")
+        self.parts_action.setEnabled(self.project_manager.layout is not None)
+        view_menu.addSeparator()
+        for dock_id, dock in self.workspace.docks.items():
+            if dock_id is not DockId.SCENE:  # Scene / Objects is its own screen now
+                view_menu.addAction(dock.toggleViewAction())
         help_menu = self.menuBar().addMenu("&Help")
         help_menu.setObjectName("packlab.menu.help")
         self.diagnostic_bundle_action = help_menu.addAction(
@@ -690,7 +704,8 @@ class StudioMainWindow(QMainWindow):
                 self.start_build(
                     capture_id,
                     digest,
-                    navigate=self.navigation.current_route
+                    navigate=not self.parts_screen_open
+                    and self.navigation.current_route
                     in (Route.CAPTURE_INBOX, Route.RECONSTRUCTION),
                 )
                 if settings.auto_build.isChecked()
@@ -734,9 +749,14 @@ class StudioMainWindow(QMainWindow):
             return [] if session is None else session.entries()
 
         self.scene_panel = ScenePanel(self.project_manager, self.job_manager, entries)
-        dock = self.workspace.docks[DockId.SCENE]
-        dock.setWidget(self.scene_panel)
+        self.parts_viewer = ModelViewerView()
+        self.parts_viewer.setObjectName("packlab.parts.viewer")
+        self.central_stack.addWidget(self._build_parts_screen())
         self.scene_panel.part_selected.connect(self._show_part)
+        # a page that opens itself (a build result, a recovered draft) closes the parts screen
+        self.navigation.route_changed.connect(lambda _value: self.close_parts_screen())
+        # the Scene dock is retired (its panel lives on the parts screen): no toggle anywhere
+        self.workspace.docks[DockId.SCENE].toggleViewAction().setVisible(False)
         self.build_model.build_finished.connect(lambda *_args: self.scene_panel.refresh())
         measure = self.route_stack.views[Route.MEASURE_DESIGN]
         if isinstance(measure, MeasureDesignView):
@@ -746,14 +766,94 @@ class StudioMainWindow(QMainWindow):
         self.scene_panel.refresh()
 
     def _reveal_scene_panel(self, _metadata: object) -> None:
-        """Opening a project that has part scans shows the Scene dock once."""
+        """Another project closes the parts screen; the parts are one click away
+        (navigation 'Scene / Objects' or View > Scene / Objects)."""
         layout = self.project_manager.layout
         root = None if layout is None else str(layout.root)
         if root == self._scene_project:
             return
         self._scene_project = root
-        if any(state.status != "missing" for state in self.scene_panel.states.values()):
-            self.workspace.docks[DockId.SCENE].show()
+        if self.parts_screen_open:
+            self.close_parts_screen()
+
+    def _build_parts_screen(self) -> QWidget:
+        screen = QWidget(self)
+        screen.setObjectName("packlab.parts.screen")
+        self.parts_back_button = QPushButton("\u2190 Back", screen)
+        self.parts_back_button.setObjectName("packlab.parts.back")
+        self.parts_back_button.setMinimumHeight(34)
+        self.parts_back_button.clicked.connect(self.close_parts_screen)
+        title = QLabel("Scene / Objects", screen)
+        title.setObjectName("packlab.parts.title")
+        font = title.font()
+        font.setPointSizeF(font.pointSizeF() * 1.5)
+        font.setBold(True)
+        title.setFont(font)
+        hint = QLabel(
+            "Choose a part on the left: it is shown on the right. Combine, place and merge "
+            "work here; Back returns to the pages.",
+            screen,
+        )
+        hint.setObjectName("packlab.parts.hint")
+        hint.setWordWrap(True)
+        top = QHBoxLayout()
+        top.addWidget(self.parts_back_button)
+        top.addSpacing(12)
+        top.addWidget(title)
+        top.addStretch(1)
+        body = QSplitter(screen)
+        body.setObjectName("packlab.parts.splitter")
+        self.scene_panel.setMinimumWidth(420)
+        body.addWidget(self.scene_panel)
+        body.addWidget(self.parts_viewer)
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+        body.setSizes([480, 10_000])
+        layout = QVBoxLayout(screen)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+        layout.addLayout(top)
+        layout.addWidget(hint)
+        layout.addWidget(body, 1)
+        return screen
+
+    def _show_in_parts_viewer(self, paths: tuple[Path, ...]) -> None:
+        if paths:
+            self.parts_viewer.load(*paths, background=True)
+        else:
+            self.parts_viewer.cancel_load()
+
+    @property
+    def parts_screen_open(self) -> bool:
+        return self.central_stack.currentIndex() == 1
+
+    def open_parts_screen(self) -> None:
+        """Scene / Objects on its own: navigation, pages and docks are hidden until Back."""
+        if self.parts_screen_open or self.project_manager.layout is None:
+            return
+        self._docks_before_parts = {
+            dock_id: dock.isVisible() for dock_id, dock in self.workspace.docks.items()
+        }
+        for dock in self.workspace.docks.values():
+            dock.hide()
+        self.central_stack.setCurrentIndex(1)
+        self.scene_panel.refresh()
+        shown = self._parts_shown
+        if shown is not None:
+            self._show_in_parts_viewer(shown[1])
+
+    def close_parts_screen(self) -> None:
+        if not self.parts_screen_open:
+            return
+        self.central_stack.setCurrentIndex(0)
+        shown = self._parts_shown
+        if shown is not None:  # the pages follow the part chosen on the parts screen
+            self._show_part(*shown)
+        for dock_id, visible in (self._docks_before_parts or {}).items():
+            if dock_id is not DockId.SCENE:
+                self.workspace.docks[dock_id].setVisible(visible)
+        self._docks_before_parts = None
+        self.workspace.update_jobs_dock()  # a job started on the parts screen stays in view
 
     def _show_part(self, part: object, paths: tuple[Path, ...]) -> None:
         viewer = self.route_stack.views[Route.MODEL_VIEWER]
@@ -766,6 +866,14 @@ class StudioMainWindow(QMainWindow):
         if isinstance(labels, LabelsView):
             labels.placement_provider = lambda: self.scene_panel.placement
             labels.show_part(None if part is None else str(part))
+        self._parts_shown = (part, paths)
+        if self.parts_screen_open:
+            if self.scene_panel.owner_action and isinstance(viewer, ModelViewerView):
+                viewer.pinned = False  # the owner's pick replaces a pinned model on Back
+            # only the parts screen reads now (one read of a multi-million-point file, not
+            # two); the Model Viewer page takes the part from the cache on Back
+            self._show_in_parts_viewer(paths)
+            return
         if not isinstance(viewer, ModelViewerView):
             return
         if viewer.pinned and not self.scene_panel.owner_action:
@@ -859,6 +967,7 @@ class StudioMainWindow(QMainWindow):
             result.status == "succeeded"
             and result.model_path is not None
             and self.navigation.current_route is Route.RECONSTRUCTION
+            and not self.parts_screen_open  # the owner stays on the parts screen
         ):
             self._open_in_viewer(result.model_path, note=result.message)
 
@@ -892,6 +1001,7 @@ class StudioMainWindow(QMainWindow):
             self.showFullScreen()
         if saved.dock_state:
             self.restoreState(QByteArray.fromBase64(saved.dock_state.encode("ascii")))
+            self.workspace.docks[DockId.SCENE].hide()  # an old layout had it visible
             self._redock_offscreen_docks()
             QTimer.singleShot(0, self._redock_offscreen_docks)  # geometry settles on show
         try:
@@ -963,6 +1073,8 @@ class StudioMainWindow(QMainWindow):
         self.navigation_panel.set_project_available(available)
         self.route_stack.set_project_available(available)
         self.workspace.set_project_available(available)
+        if hasattr(self, "parts_action"):
+            self.parts_action.setEnabled(available)
 
     def _promote_scan_master_from_editor(self, actor_id: str, reason: str) -> None:
         editor = self.route_stack.views[Route.EDITOR]
