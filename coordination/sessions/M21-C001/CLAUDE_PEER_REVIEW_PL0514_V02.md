@@ -9,3 +9,20 @@ Low: L1 403 without retryable flag fails per release (missing scope fails all du
 Limits: ERP is the local mock only; real ERP/IdP interoperability remains an external gate.
 
 Fixes: 3eefd955ac5d315a69ddfe01107102bfd6bd9c0b
+
+## Addendum: fix verification (3eefd955, head 6213f630)
+Reviewer: CLAUDE_PEER_REVIEW (independent, not the implementer). Worktree at 6213f630 with
+PYTHONPATH=".;core/src;server/src;apps/windows-studio/src" (import path verified), removed after.
+M1 fixed: outbox_mark updates only status='pending' rows and cascades superseded only on a
+changed delivered row; outbox_requeue_failed skips entries with a later pending/delivered
+revision (single BEGIN IMMEDIATE UPDATE). V02 repro script re-run: requeue 0 while rev 2 in
+flight, rev 1 not due/claimable, stays superseded after pending/delivered/failed marks, never due.
+Mutations: removing either guard fails test_v02_m1_a_superseded_revision_never_comes_back (and
+the mark guard also test_outbox_delivers_once_after_erp_comes_back): tests are not tautological.
+Changed test_outbox_delivers_once_after_erp_comes_back is strengthened (real lost answer via
+the network: ERP stores, answer dropped, same release_id resent, one release).
+L3 fixed (409 test for draft and missing revision with invalid body). L4 fixed (from_env before
+socket bind, store closed, names-only parser error; test stubs PackLabServer). L2 documented.
+L1 remains an accepted design choice.
+Results: 189 passed (same suite); ruff all checks passed; mypy no issues (346 files).
+Verdict: PASS. Limits: ERP mock only; real ERP/IdP interoperability remains an external gate.
