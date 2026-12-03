@@ -156,7 +156,9 @@ def test_import_builds_model_automatically_and_opens_viewer(monkeypatch, tmp_pat
     app, window, inbox, builds = _window(monkeypatch, tmp_path, FakeBackend())
     try:
         assert window.project_manager.current is not None  # default project, no dialog
-        assert window.navigation_panel.list.item(2).flags()  # Reconstruction reachable
+        assert window.navigation_panel.item_for(
+            Route.RECONSTRUCTION
+        ).flags()  # Reconstruction reachable
         seen: list[str] = []
         window.job_manager.job_changed.connect(
             lambda job_id: seen.append(window.job_manager.get(job_id).message)
