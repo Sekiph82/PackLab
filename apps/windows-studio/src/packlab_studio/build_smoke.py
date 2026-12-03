@@ -47,6 +47,11 @@ FIXED_UTC = "2026-10-06T00:00:00Z"
 FRAME_ID = "packlab-frozen-capability-frame:v1"
 OCP_VERSION = "7.9.3.1.1"
 OPEN3D_VERSION = "0.20.0"
+# Blender is an optional owner-installed executable. COLMAP and OpenMVS are staged
+# unmodified under engines/ beside PackLabStudio.exe and run as separate processes
+# (PL-0444, tools/packaging/engine_bundle_manifest.json).
+EXTERNAL_DEPENDENCIES_NOT_BUNDLED = ("Blender",)
+BUNDLED_EXTERNAL_PROCESS_ENGINES = ("COLMAP", "OpenMVS")
 
 
 def _required(condition: bool, code: str) -> None:
@@ -395,7 +400,8 @@ def run_frozen_capability_smoke() -> dict[str, object]:
         "status": "PASS",
         "network": "NONE",
         "capability_groups": groups,
-        "external_architecture_dependencies_not_bundled": ["Blender", "COLMAP", "OpenMVS"],
+        "external_architecture_dependencies_not_bundled": list(EXTERNAL_DEPENDENCIES_NOT_BUNDLED),
+        "bundled_external_process_engines": list(BUNDLED_EXTERNAL_PROCESS_ENGINES),
     }
     output_path = os.environ.get("PACKLAB_RUNTIME_CAPABILITIES_PATH")
     if not output_path:
