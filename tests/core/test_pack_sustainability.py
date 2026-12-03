@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import pytest
 
+from packlab_core.erp_contract import SpecDimension, spec_content
 from packlab_core.pack_sustainability import (
     MassSource,
     MaterialFamily,
     PackComponent,
     PackSustainabilityError,
+    erp_sustainability,
     pack_sustainability,
 )
 
@@ -80,6 +82,12 @@ def test_units_per_pack_multiply_and_revision_is_stable() -> None:
         {"mass_g": 0.0},
         {"mass_g": float("inf")},
         {"recycled_content_pct": 101.0},
+        {"recycled_content_pct": -1.0},
+        {"recycled_content_pct": "30"},
+        {"recycled_content_pct": True},
+        {"mass_g": "1.0"},
+        {"mass_g": True},
+        {"mass_g": None},
         {"units_per_pack": 0},
         {"component_id": " "},
         {"material_family": "UNOBTAINIUM"},
@@ -109,6 +117,55 @@ def test_pack_level_refusals() -> None:
         pack_sustainability(_bottle_pack(), 0.0)
     with pytest.raises(PackSustainabilityError):
         pack_sustainability(_bottle_pack() + _bottle_pack()[:1], 1.0)
+    for product_mass in ("1000", True, None):
+        with pytest.raises(PackSustainabilityError):
+            pack_sustainability(_bottle_pack(), product_mass)  # type: ignore[arg-type]
+    spaced = PackComponent(" cap ", "cap", MaterialFamily.PP, 1.0, MassSource.WEIGHED, True)
+    with pytest.raises(PackSustainabilityError, match="duplicate_component_id"):
+        pack_sustainability([*_bottle_pack(), spaced], 1.0)
+
+
+def _spec_sustainability(mapped: dict[str, object]) -> object:
+    content = spec_content(
+        company_id="00000000-0000-4000-8000-000000000001",
+        packaging_item={"id": "00000000-0000-4000-8000-000000000004", "code": "PK-BOTTLE"},
+        asset_id="bottle_1l",
+        revision_id="bottle:" + "a" * 64,
+        packlab_family="CARTON",
+        dimensions=[SpecDimension("height", 200.0, "measured", "metric_verified", 0.5, 0.5)],
+        sustainability=mapped,
+    )
+    return content["sustainability"]
+
+
+def test_erp_mapping_omits_recycled_content_below_full_coverage() -> None:
+    # cap undeclared: 28.64 % of declared mass must not go out as the pack's recycled content
+    mapped = erp_sustainability(pack_sustainability(_bottle_pack(), 1000.0))
+    assert mapped == {"mass_per_pack_g": 48.0}
+    assert _spec_sustainability(mapped) == {"mass_per_pack": {"value": "48", "unit": "g"}}
+
+
+def test_erp_mapping_passes_recycled_content_at_full_coverage() -> None:
+    pack = _bottle_pack()
+    pack[1] = PackComponent(
+        "cap", "cap", MaterialFamily.PP, 4.0, MassSource.WEIGHED, True, recycled_content_pct=0.0
+    )
+    mapped = erp_sustainability(pack_sustainability(pack, 1000.0))
+    assert mapped == {"mass_per_pack_g": 48.0, "recycled_content_percent": 26.25}  # 12.6 / 48
+    block = _spec_sustainability(mapped)
+    assert isinstance(block, dict) and block["recycled_content_percent"] == "26.25"
+    # an undeclared 1 mg part rounds coverage to 100.0 but is still undeclared
+    speck = PackComponent("speck", "liner", MaterialFamily.PP, 0.001, MassSource.WEIGHED, False)
+    figures = pack_sustainability([*pack, speck], 1000.0)
+    assert figures["recycled_content_declaration_coverage_pct"] == 100.0
+    assert "recycled_content_percent" not in erp_sustainability(figures)
+
+
+def test_erp_mapping_refuses_estimates_and_foreign_dicts() -> None:
+    with pytest.raises(PackSustainabilityError, match="estimated_mass_not_releasable"):
+        erp_sustainability(pack_sustainability(_bottle_pack(MassSource.ESTIMATED), 1000.0))
+    with pytest.raises(PackSustainabilityError, match="not_pack_sustainability_figures"):
+        erp_sustainability({"pack_mass_g": 1.0})
 
 
 def test_plain_strings_are_converted_to_the_enums() -> None:
