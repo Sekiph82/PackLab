@@ -74,7 +74,7 @@ def relaunch_command(executable: str | None = None) -> str | None:
     python = Path(executable or sys.executable)
     for folder in python.parents:  # OwnerDev\current\.venv\Scripts\pythonw.exe
         launcher = folder / "launcher" / "PackLab.exe"
-        if launcher.is_file():
+        if folder.name.lower() == "ownerdev" and launcher.is_file():
             return f'"{launcher}"'
     if os.environ.get("PACKLAB_OWNERDEV_RUNTIME_ID"):
         return None  # owner runtime without its launcher: the venv cannot import PackLab
