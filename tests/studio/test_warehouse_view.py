@@ -207,3 +207,39 @@ def test_a_late_refresh_after_sign_out_never_saves_again(qt_app, tmp_path: Path)
     view.sign_out()
     source.on_refresh(TokenSet("c", 9e9, "rt-3"))  # a late refresh after Sign out
     assert secure_store.load(path) is None
+
+
+def test_sign_out_during_a_save_still_ends_signed_out(qt_app, tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Review V02 N-1: Sign out arriving while a refresh is being saved still wins."""
+    import threading
+
+    from packlab_core import secure_store
+    from packlab_core.desktop_signin import IdpEndpoints, TokenSet
+
+    if not secure_store.available():
+        pytest.skip("Windows DPAPI only")
+    view = WarehouseView(tmp_path)
+    endpoints = IdpEndpoints(
+        "https://idp.example", "https://idp.example/a", "https://idp.example/t"
+    )
+    source = view._token_source(
+        "https://srv.example", endpoints, "app", "idp|x", TokenSet("a", 9e9, "rt-1")
+    )
+    real_save = secure_store.save
+    saving, release = threading.Event(), threading.Event()
+
+    def slow_save(path, value):  # noqa: ANN001, ANN202
+        saving.set()
+        release.wait(5)  # Sign out is pressed while the file is being written
+        return real_save(path, value)
+
+    monkeypatch.setattr(secure_store, "save", slow_save)
+    refresher = threading.Thread(target=source.on_refresh, args=(TokenSet("b", 9e9, "rt-2"),))
+    refresher.start()
+    assert saving.wait(5)
+    signer = threading.Thread(target=view.sign_out)
+    signer.start()
+    release.set()
+    refresher.join(5)
+    signer.join(5)
+    assert secure_store.load(tmp_path / "signin.dpapi") is None
