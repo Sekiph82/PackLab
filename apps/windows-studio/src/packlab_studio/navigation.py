@@ -417,6 +417,7 @@ PROJECT_ROUTES = frozenset(
 
 class NavigationPanel(QWidget):
     route_requested = Signal(str)
+    parts_requested = Signal()  # Scene / Objects opens as its own screen
 
     def __init__(self) -> None:
         super().__init__()
@@ -435,8 +436,19 @@ class NavigationPanel(QWidget):
             item.setData(0x0100, route.value)
             self.list.addItem(item)
         self.list.currentItemChanged.connect(self._on_item_changed)
+        self.parts_button = QPushButton(
+            style.standardIcon(QStyle.StandardPixmap.SP_FileDialogListView), tr("Scene / Objects")
+        )
+        self.parts_button.setObjectName("packlab.navigation.parts")
+        self.parts_button.setToolTip(
+            tr("The project's parts (Closure, Body, Assembled) on their own screen.")
+        )
+        self.parts_button.setMinimumHeight(34)
+        self.parts_button.clicked.connect(self.parts_requested.emit)
+        self.parts_button.setEnabled(False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 0, 4)
+        layout.addWidget(self.parts_button)
         layout.addWidget(self.list)
         self.fit_to_labels()
 
@@ -450,6 +462,7 @@ class NavigationPanel(QWidget):
 
     def set_project_available(self, available: bool) -> None:
         # Capture Inbox is per-user, not per-project: it stays reachable without a project.
+        self.parts_button.setEnabled(available)
         gated = {route.value for route in PROJECT_ROUTES}
         for index in range(self.list.count()):
             item = self.list.item(index)

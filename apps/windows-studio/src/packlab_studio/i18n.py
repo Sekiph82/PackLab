@@ -760,4 +760,7 @@ TURKISH: dict[str, str] = {
     "a value is out of its allowed range.": "bir değer izin verilen aralığın dışında.",
     "a stretch sleeve needs at least 1 % hold stretch.": "stretch sleeve en az %1 tutma esnemesi ister.",
     "the model's mesh cannot be read.": "modelin ağı okunamıyor.",
+    "← Back": "← Geri",
+    "Choose a part on the left: it is shown on the right. Combine, place and merge work here; Back returns to the pages.": "Soldan bir parça seçin: sağda gösterilir. Birleştirme, yerleştirme ve iç yüzey ekleme burada yapılır; Geri ile sayfalara dönersiniz.",
+    "The project's parts (Closure, Body, Assembled) on their own screen.": "Projenin parçaları (Kapak, Gövde, Birleşik) kendi ekranında.",
 }

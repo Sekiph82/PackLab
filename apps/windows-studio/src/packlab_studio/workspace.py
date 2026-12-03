@@ -28,8 +28,9 @@ class WorkspaceName(StrEnum):
     SETTINGS = "settings"
 
 
-# Scene/Properties/Logs have no content yet: hidden by default, reachable from View (PL-0464).
-DEFAULT_VISIBLE_DOCKS = frozenset({DockId.JOBS})
+# Nothing is docked by default: Jobs shows itself while a job runs, Properties/Logs are reachable
+# from View, and Scene / Objects is its own screen.
+DEFAULT_VISIBLE_DOCKS: frozenset[DockId] = frozenset()
 
 
 class WorkspaceManager:
