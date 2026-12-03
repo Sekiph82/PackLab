@@ -53,8 +53,8 @@ def discover(
     issuer: str, *, allow_loopback_http: bool = False, timeout_s: float = 10.0
 ) -> IdpEndpoints:
     """The IdP's endpoints from ``/.well-known/openid-configuration``; its issuer must match."""
-    base = _safe_url(issuer.rstrip("/"), allow_loopback_http)
-    request = urllib.request.Request(base + "/.well-known/openid-configuration")
+    base = _safe_url(issuer, allow_loopback_http)  # exactly as configured (Auth0 ends in "/")
+    request = urllib.request.Request(base.rstrip("/") + "/.well-known/openid-configuration")
     status, document = _call(request, timeout_s)
     if status != 200 or not isinstance(document, dict) or document.get("issuer") != base:
         raise SignInError("idp_discovery_failed")
@@ -69,6 +69,9 @@ def discover(
 
 @dataclass
 class TokenSet:
+    """``id_token`` is kept as received and NOT verified: PackLab must not trust its claims
+    (identity comes from the access token, which the servers verify)."""
+
     access_token: str
     expires_at: float
     refresh_token: str | None = None
@@ -77,10 +80,12 @@ class TokenSet:
 
 class _Receiver(http.server.HTTPServer):
     answer: dict[str, str] | None = None
+    expected_state: bytes = b""
 
 
 class _Callback(http.server.BaseHTTPRequestHandler):
     server: _Receiver
+    timeout = 5  # an idle connection (browser preconnect, a local process) cannot hold it
 
     def log_message(self, *_args: object) -> None:
         pass  # the code is a secret: never logged
@@ -90,8 +95,13 @@ class _Callback(http.server.BaseHTTPRequestHandler):
         if url.path != "/callback" or self.server.answer is not None:
             self.send_error(404)
             return
-        query = urllib.parse.parse_qs(url.query)
-        self.server.answer = {k: v[0] for k, v in query.items() if v}
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items() if v}
+        state = query.get("state", "").encode("utf-8", "replace")
+        if not secrets.compare_digest(state, self.server.expected_state):
+            # not this sign-in's answer (another local process, a stale tab): keep waiting
+            self.send_error(400)
+            return
+        self.server.answer = query
         body = b"<html><body>PackLab sign-in finished. You can close this window.</body></html>"
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -102,7 +112,7 @@ class _Callback(http.server.BaseHTTPRequestHandler):
 
 def sign_in(
     endpoints: IdpEndpoints,
-    client_id: str,
+    app_client_id: str,
     scope: str = "openid offline_access",
     *,
     audience: str | None = None,
@@ -114,10 +124,11 @@ def sign_in(
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(32)
     receiver = _Receiver(("127.0.0.1", 0), _Callback)
+    receiver.expected_state = state.encode("ascii")
     redirect_uri = f"http://127.0.0.1:{receiver.server_address[1]}/callback"
     params = {
         "response_type": "code",
-        "client_id": client_id,
+        "client_id": app_client_id,
         "redirect_uri": redirect_uri,
         "scope": scope,
         "state": state,
@@ -126,7 +137,8 @@ def sign_in(
     }
     if audience:
         params["audience"] = audience
-    url = endpoints.authorization_endpoint + "?" + urllib.parse.urlencode(params)
+    joiner = "&" if "?" in endpoints.authorization_endpoint else "?"  # e.g. Azure B2C ?p=
+    url = endpoints.authorization_endpoint + joiner + urllib.parse.urlencode(params)
     thread = threading.Thread(target=_serve_until_answer, args=(receiver, timeout_s), daemon=True)
     thread.start()
     try:
@@ -137,8 +149,6 @@ def sign_in(
     answer = receiver.answer
     if answer is None:
         raise SignInError("signin_timed_out")
-    if not secrets.compare_digest(answer.get("state", ""), state):
-        raise SignInError("signin_state_mismatch")
     if "error" in answer:
         raise SignInError("idp_refused: " + answer["error"][:60])
     code = answer.get("code", "")
@@ -150,7 +160,7 @@ def sign_in(
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": redirect_uri,
-            "client_id": client_id,
+            "client_id": app_client_id,
             "code_verifier": verifier,
         },
         clock,
@@ -159,7 +169,7 @@ def sign_in(
 
 def refresh(
     endpoints: IdpEndpoints,
-    client_id: str,
+    app_client_id: str,
     tokens: TokenSet,
     clock: Callable[[], float] = time.time,
 ) -> TokenSet:
@@ -170,7 +180,7 @@ def refresh(
         {
             "grant_type": "refresh_token",
             "refresh_token": tokens.refresh_token,
-            "client_id": client_id,
+            "client_id": app_client_id,
         },
         clock,
     )
@@ -186,13 +196,13 @@ class TokenSource:
     def __init__(
         self,
         endpoints: IdpEndpoints,
-        client_id: str,
+        app_client_id: str,
         tokens: TokenSet,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self.endpoints, self.client_id, self.tokens, self.clock = (
+        self.endpoints, self.app_client_id, self.tokens, self.clock = (
             endpoints,
-            client_id,
+            app_client_id,
             tokens,
             clock,
         )
@@ -201,7 +211,7 @@ class TokenSource:
     def __call__(self) -> str:
         with self._lock:
             if self.clock() > self.tokens.expires_at - REFRESH_MARGIN_S:
-                self.tokens = refresh(self.endpoints, self.client_id, self.tokens, self.clock)
+                self.tokens = refresh(self.endpoints, self.app_client_id, self.tokens, self.clock)
             return self.tokens.access_token
 
 
@@ -231,10 +241,10 @@ def _token_request(
     refresh_token = answer.get("refresh_token")
     id_token = answer.get("id_token")
     return TokenSet(
-        access_token=token,
-        expires_at=clock() + float(lifetime),
-        refresh_token=refresh_token if isinstance(refresh_token, str) else None,
-        id_token=id_token if isinstance(id_token, str) else None,
+        token,
+        clock() + float(lifetime),
+        refresh_token if isinstance(refresh_token, str) else None,
+        id_token if isinstance(id_token, str) else None,
     )
 
 
