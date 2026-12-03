@@ -133,7 +133,9 @@ def read_state(root: Path) -> dict[str, str | None]:
         values = {key: state.get(key) for key in ("current", "previous")}
         for value in values.values():
             if value is not None:
-                _version(str(value))
+                if not isinstance(value, str):
+                    raise ValueError(f"version is not a string: {value!r}")
+                _version(value)
     except (OSError, ValueError, InstallError) as error:
         raise InstallError(f"corrupt {STATE}: {error}") from error
     return values

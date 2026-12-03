@@ -75,6 +75,16 @@ def test_links_in_payload_are_refused(tmp_path: Path) -> None:
     assert iu.main(["stage", str(tmp_path / "install"), str(payload)]) == 2
 
 
+def test_payload_root_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    from tests.ci.test_library_backup import _link
+
+    real = _payload(tmp_path, "4.1.0", "x")  # valid on its own
+    _link(tmp_path / "linked-payload", real)
+    with pytest.raises(iu.InstallError, match="link"):
+        iu.stage(tmp_path / "install", tmp_path / "linked-payload")
+    assert not (tmp_path / "install" / "releases" / "4.1.0").exists()
+
+
 def test_stage_fails_closed_when_the_copy_is_bad(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -103,7 +113,12 @@ def test_corrupt_state_and_renamed_release_are_refused(tmp_path: Path) -> None:
     with pytest.raises(iu.VerificationError, match="differs from directory"):
         iu.activate(root, "6.0.1")
     assert iu.read_state(root)["current"] == "6.0.0"
-    for corrupt in ("{not json", "[1]", '{"current": "../evil"}'):
+    for corrupt in (
+        "{not json",
+        "[1]",
+        '{"current": "../evil"}',
+        '{"current": "6.0.0", "previous": 7}',
+    ):
         (root / iu.STATE).write_text(corrupt, encoding="utf-8")
         with pytest.raises(iu.InstallError, match="corrupt"):
             iu.read_state(root)

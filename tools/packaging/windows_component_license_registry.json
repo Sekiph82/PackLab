@@ -8,6 +8,7 @@
       "reason": "The exact staged distribution includes its release license file; package metadata omits a normalized SPDX identifier."
     },
     "cadquery-ocp-novtk": {
+      "version": "7.9.3.1.1",
       "license_identifier": "Apache-2.0",
       "license_file": "tools/packaging/windows_licenses/OCP-7.9.3.1.1/LICENSE.txt",
       "license_sha256": "a13caea71627202ad33cc4cafafdd18e667e16716488f8d9c568127121fb89fd",
@@ -53,6 +54,7 @@
       ]
     },
     "cadquery-ocp-proxy": {
+      "version": "7.9.3.1.1",
       "license_identifier": "Apache-2.0",
       "license_file": "tools/packaging/windows_licenses/OCP-7.9.3.1.1/LICENSE.txt",
       "license_sha256": "a13caea71627202ad33cc4cafafdd18e667e16716488f8d9c568127121fb89fd",
@@ -100,6 +102,7 @@
       "reason": "Only exact pyi_rth_*.py files under the locked distribution rthooks directory are classified here; upstream marks runtime hooks Apache-2.0. Standard analysis hooks remain build-only."
     },
     "pyside6": {
+      "version": "6.11.2",
       "license_identifier": "LGPL-3.0-only",
       "license_file": "tools/packaging/windows_licenses/Qt-PySide6-6.11.2/LGPL-3.0-only.txt",
       "license_sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
@@ -110,6 +113,7 @@
       "provenance_class": "PROJECT_OFFICIAL_BINARY"
     },
     "pyside6-addons": {
+      "version": "6.11.2",
       "license_identifier": "LGPL-3.0-only",
       "license_file": "tools/packaging/windows_licenses/Qt-PySide6-6.11.2/LGPL-3.0-only.txt",
       "license_sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
@@ -200,6 +204,7 @@
       }
     },
     "pyside6-essentials": {
+      "version": "6.11.2",
       "license_identifier": "LGPL-3.0-only",
       "license_file": "tools/packaging/windows_licenses/Qt-PySide6-6.11.2/LGPL-3.0-only.txt",
       "license_sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
@@ -292,6 +297,7 @@
       }
     },
     "shiboken6": {
+      "version": "6.11.2",
       "license_identifier": "LGPL-3.0-only",
       "license_file": "tools/packaging/windows_licenses/Qt-PySide6-6.11.2/LGPL-3.0-only.txt",
       "license_sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",

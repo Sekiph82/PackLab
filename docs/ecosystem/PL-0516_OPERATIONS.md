@@ -139,7 +139,8 @@ CycloneDX 1.5 JSON with every `uv.lock` package: name, version, `pkg:pypi` purl,
 scope `required` (runtime closure of the project dependencies) or `excluded` (dev/workflow
 tools). A licence is stated only where the licence registry records one for the locked version
 (registry `version`, or a version in `upstream_reference` `.../tree/<version>`, must equal the
-lock; entries pinned only to a commit are accepted as recorded); all others carry
+lock; entries with neither, such as commit pins or tag refs, are not tied to a version and
+count as unreviewed); all others carry
 `packlab:licence_status=UNREVIEWED`. Output is byte-identical for the same lock and registry
 (no timestamp; serial number derived from the `uv.lock` SHA-256). Scope: Python packages only —
 native payloads (OCCT, Qt DLLs inside wheels, COLMAP/OpenMVS, MSVC runtime) are covered by the

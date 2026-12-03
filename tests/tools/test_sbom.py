@@ -81,4 +81,4 @@ def test_licence_claim_is_tied_to_the_locked_version(tmp_path: Path) -> None:
     )
     bom = sbom.generate(lock, registry)
     licensed = {c["name"] for c in bom["components"] if "licenses" in c}
-    assert licensed == {"exact", "tree-ok", "commit"}
+    assert licensed == {"exact", "tree-ok"}  # commit pins carry no version: UNREVIEWED

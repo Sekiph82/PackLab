@@ -36,11 +36,11 @@ def _purl(name: str, version: str) -> str:
 def _evidence_version_matches(entry: dict[str, Any], locked: str | None) -> bool:
     """A licence claim counts only for the version it was reviewed at: an explicit
     ``version``, else a version-like ``.../tree/<version>`` in ``upstream_reference``. Entries
-    pinned only to a commit carry no version to compare and are accepted."""
+    with neither (commit pins, tag refs) are not tied to a version: UNREVIEWED."""
     if "version" in entry:
         return str(entry["version"]) == locked
     match = _TREE_VERSION.search(str(entry.get("upstream_reference", "")))
-    return match is None or match.group(1) == locked
+    return match is not None and match.group(1) == locked
 
 
 def generate(lock_path: Path, registry_path: Path | None = DEFAULT_REGISTRY) -> dict[str, Any]:

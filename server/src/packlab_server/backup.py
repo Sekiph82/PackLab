@@ -94,8 +94,8 @@ def create(data_dir: Path, backup_dir: Path) -> str:
         files = {DB_NAME: _entry(stage / DB_NAME)}
         objects = data_dir / "objects"
         for path in sorted(objects.rglob("*")) if objects.is_dir() else []:
-            if path.is_symlink():
-                raise BackupError(f"refusing a link in the object store: {path}")
+            if path.is_symlink() or path.is_junction():
+                raise BackupError(f"refusing a link or junction in the object store: {path}")
             if not path.is_file() or not _OBJECT.match(path.name):
                 continue  # directories and put_object temp files
             rel = path.relative_to(data_dir).as_posix()
