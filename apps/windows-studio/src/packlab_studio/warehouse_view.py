@@ -39,7 +39,7 @@ from packlab_core.server_sync import PackLabServerClient, ServerError, SyncAgent
 from packlab_core.sync_loop import SyncLoop, SyncStatus
 
 from .i18n import tr
-from .warehouse_erp import ErpPanel
+from .warehouse_erp import ErpPanel, _emit
 
 OBSERVATION_KINDS = {  # server kind -> label ("Fit" alone is the 3D view's fit button)
     "inspection": "Inspection",
@@ -428,14 +428,6 @@ class WarehouseView(QWidget):
     def _selected_item(self) -> dict[str, Any] | None:
         chosen = self._selected_id()
         return next((i for i in self._items if i.get("id") == chosen), None)
-
-
-def _emit(signal: Any, value: object) -> None:
-    """Emit from a background thread; the page may already be gone (then nobody listens)."""
-    try:
-        signal.emit(value)
-    except RuntimeError:  # the bridge's Qt object was deleted with the page
-        pass
 
 
 def _subject(access_token: str) -> str:

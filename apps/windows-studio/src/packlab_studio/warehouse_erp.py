@@ -162,7 +162,7 @@ class ErpPanel(QGroupBox):
                 token = TokenSource(endpoints, key[2], tokens)
                 _register(bridge, erp, token, loopback, session, key)
             except Exception as error:  # noqa: BLE001 - shown to the person
-                bridge.failed.emit((session, str(error) or type(error).__name__))
+                _emit(bridge.failed, (session, str(error) or type(error).__name__))
 
         threading.Thread(target=work, name="packlab-erp-register", daemon=True).start()
 
@@ -220,9 +220,9 @@ class ErpPanel(QGroupBox):
                     signed = TokenSource(endpoints, key[2], tokens)
                 client = ErpClient(erp, signed, allow_loopback_http=loopback, device_id=device)
                 plan = client.solve_load_plan(request)
-                bridge.planned.emit((session, plan, signed, key))
+                _emit(bridge.planned, (session, plan, signed, key))
             except Exception as error:  # noqa: BLE001 - shown to the person
-                bridge.failed.emit((session, str(error) or type(error).__name__))
+                _emit(bridge.failed, (session, str(error) or type(error).__name__))
 
         threading.Thread(target=work, name="packlab-erp-plan", daemon=True).start()
 
@@ -327,7 +327,15 @@ def _register(
 ) -> None:
     client = ErpClient(erp, token, allow_loopback_http=loopback)
     device = client.register_device(platform.node() or "PackLab PC")
-    bridge.registered.emit((session, device, erp, token, key))
+    _emit(bridge.registered, (session, device, erp, token, key))
+
+
+def _emit(signal: Any, value: object) -> None:
+    """Emit from a background thread; the page may already be gone (then nobody listens)."""
+    try:
+        signal.emit(value)
+    except RuntimeError:  # the bridge's Qt object was deleted with the page
+        pass
 
 
 __all__ = ["ErpPanel"]
