@@ -11,6 +11,7 @@ import hmac
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "design": frozenset({"read", "read_drafts", "edit", "release", "observe", "upload"}),
@@ -31,9 +32,17 @@ class AuthError(Exception):
 class Principal:
     user: str
     role: str
+    roles: tuple[str, ...] = ()  # every department role (OIDC): permissions are their union
 
     def can(self, permission: str) -> bool:
-        return permission in ROLE_PERMISSIONS.get(self.role, frozenset())
+        return any(
+            permission in ROLE_PERMISSIONS.get(role, frozenset())
+            for role in (self.role, *self.roles)
+        )
+
+
+class Authenticator(Protocol):
+    def authenticate(self, authorization: str | None) -> Principal: ...
 
 
 class TokenRegistry:
@@ -66,4 +75,4 @@ class TokenRegistry:
         raise AuthError("invalid_token")
 
 
-__all__ = ["ROLE_PERMISSIONS", "AuthError", "Principal", "TokenRegistry"]
+__all__ = ["ROLE_PERMISSIONS", "AuthError", "Authenticator", "Principal", "TokenRegistry"]

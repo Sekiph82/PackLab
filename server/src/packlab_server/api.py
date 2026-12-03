@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .auth import AuthError, Principal, TokenRegistry
+from .auth import Authenticator, AuthError, Principal
 from .store import LibraryStore, StoreError
 
 SERVICE = "packlab-server"
@@ -30,7 +30,7 @@ class PackLabServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(
-        self, address: tuple[str, int], store: LibraryStore, tokens: TokenRegistry
+        self, address: tuple[str, int], store: LibraryStore, tokens: Authenticator
     ) -> None:
         super().__init__(address, _Handler)
         self.store = store

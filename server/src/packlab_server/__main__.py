@@ -1,13 +1,20 @@
-"""Run the PackLab Server: ``python -m packlab_server --data DIR --tokens FILE``."""
+"""Run the PackLab Server: ``python -m packlab_server --data DIR (--oidc FILE | --tokens FILE)``.
+
+``--oidc`` names a JSON file: ``{"issuer", "audience", "jwks_uri" | "jwks_file", "role_claim",
+"role_map": {"<IdP role>": "<PackLab role>"}, "service_accounts": {"<client id>": "<role>"}}``.
+With both, IdP tokens and the static token file are accepted side by side.
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 
 from .api import PackLabServer
-from .auth import TokenRegistry
+from .auth import Authenticator, TokenRegistry
+from .oidc import JwksCache, OidcAuthenticator, fetch_jwks
 from .store import LibraryStore
 
 
@@ -15,15 +22,20 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="packlab_server")
     parser.add_argument("--data", type=Path, default=os.environ.get("PACKLAB_SERVER_DATA"))
     parser.add_argument("--tokens", type=Path, default=os.environ.get("PACKLAB_SERVER_TOKENS"))
+    parser.add_argument("--oidc", type=Path, default=os.environ.get("PACKLAB_SERVER_OIDC"))
     parser.add_argument("--host", default=os.environ.get("PACKLAB_SERVER_HOST", "127.0.0.1"))
     parser.add_argument(
         "--port", type=int, default=int(os.environ.get("PACKLAB_SERVER_PORT", "8740"))
     )
     args = parser.parse_args(argv)
-    if args.data is None or args.tokens is None:
-        parser.error("--data and --tokens (or PACKLAB_SERVER_DATA/_TOKENS) are required")
+    if args.data is None or (args.tokens is None and args.oidc is None):
+        parser.error("--data and --oidc and/or --tokens (or PACKLAB_SERVER_*) are required")
+    registry = None if args.tokens is None else TokenRegistry.from_file(args.tokens)
+    authenticator: Authenticator = (
+        registry if args.oidc is None else oidc_from_file(args.oidc, registry)  # type: ignore[assignment]
+    )
     store = LibraryStore(args.data)
-    server = PackLabServer((args.host, args.port), store, TokenRegistry.from_file(args.tokens))
+    server = PackLabServer((args.host, args.port), store, authenticator)
     print(f"packlab-server listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
@@ -32,6 +44,24 @@ def main(argv: list[str] | None = None) -> None:
     finally:
         server.server_close()
         store.close()
+
+
+def oidc_from_file(path: Path, fallback: TokenRegistry | None) -> OidcAuthenticator:
+    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    if config.get("jwks_file"):
+        jwks = JwksCache.static(json.loads(Path(config["jwks_file"]).read_text(encoding="utf-8")))
+    else:
+        uri = str(config["jwks_uri"])
+        jwks = JwksCache(fetch=lambda: fetch_jwks(uri))
+    return OidcAuthenticator(
+        issuer=str(config["issuer"]),
+        audience=str(config["audience"]),
+        jwks=jwks,
+        role_map=dict(config.get("role_map", {})),
+        role_claim=str(config.get("role_claim", "roles")),
+        service_accounts=dict(config.get("service_accounts", {})),
+        fallback=fallback,
+    )
 
 
 if __name__ == "__main__":
