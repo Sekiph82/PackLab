@@ -88,8 +88,8 @@ Status 2026-12-04 (PL-0495; the table above is the audit's original text):
 
 | Item | Current status |
 |---|---|
-| Blender row | Corrected. The register row now records an optional owner-installed Blender found at run time and run as a separate process for Labels > Render mockup, never bundled; the licence of PackLab's own Blender runner script is recorded as an open owner/legal gate. `docs/architecture/DEPENDENCY_LICENSE_REGISTER.md` (Blender row and Blender section). |
-| `CLAUDE.md` backlog numbers | Corrected. `CLAUDE.md` now gives the recount of `TASKS.md` task lines (88 open, 439 checked on 2026-12-04) and says to count them in `TASKS.md`. |
+| Blender row | Corrected. The register row now records an optional owner-installed Blender found at run time and run as a separate process for Labels > Render mockup, never bundled; the licence of PackLab's own Blender-API scripts is recorded as an open owner/legal gate. `docs/architecture/DEPENDENCY_LICENSE_REGISTER.md` (Blender row and Blender section). |
+| `CLAUDE.md` backlog numbers | Corrected. `CLAUDE.md` now gives the recount of `TASKS.md` task lines (88 open / 439 checked checkbox lines, 83 open and 437 checked PL tasks, on 2026-12-04) and says to count them in `TASKS.md`. |
 | `supplier_comparison.py` / `shelf_lineup.py` reachability | Reachable since PL-0494 (PR #79, f8da6aeb): Packaging Library page (`navigation.py` `Route.LIBRARY` -> `PackagingLibraryBrowserView`) has "Compare suppliers…" and "Shelf lineup…" buttons (`packaging_library_browser.py`, Turkish strings in `i18n.py`). PL-0494 stays open in `TASKS.md`: the dialogs were not yet seen in the real app with real library assets. |
 | Brand Vault README | Not a PackLab change; not re-checked here (other repository). |
 

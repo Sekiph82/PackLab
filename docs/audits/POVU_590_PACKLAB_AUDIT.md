@@ -201,7 +201,7 @@ For internal use on the owner's machines the current set works. Before any insta
 
 Inconsistency found: the Blender row in the register contradicts the code (a render path and a button exist).
 
-Status 2026-12-04 (PL-0495): the register's Blender row was corrected (optional owner-installed executable, separate process, never bundled; runner-script licence recorded as an open gate). The PyTorch, SAM 2, VGGT, cryptography and segno rows were also brought in line with `uv.lock` and the source; no licence was cleared.
+Status 2026-12-04 (PL-0495): the register's Blender row was corrected (optional owner-installed executable, separate process, never bundled; licence of PackLab's Blender-API scripts recorded as an open gate). The PyTorch, SAM 2, VGGT, cryptography and segno rows were also brought in line with `uv.lock` and the source; no licence was cleared.
 
 ## 7. Technical integration
 
@@ -253,7 +253,7 @@ Synthetic-data tests in the repository (for example the 96-sample proxy of PL-03
 5. `supplier_comparison.py` and `shelf_lineup.py` are built and tested but not reachable from the window.
 6. The Brand Vault README and manifest publish a local Windows folder path of the owner. It is not a secret, but it is personal information in a public repository.
 
-Status 2026-12-04 (PL-0495), original items above unchanged: item 1 corrected in the register (see section 6 note). Item 2 corrected: `CLAUDE.md` now carries the 2026-12-04 recount (88 open, 439 checked task lines). Item 5: reachable since PL-0494 (PR #79) through the Packaging Library page's "Compare suppliers…" and "Shelf lineup…" buttons (`apps/windows-studio/src/packlab_studio/packaging_library_browser.py`, `navigation.py` `Route.LIBRARY`); PL-0494 stays open until the dialogs are seen in the real app with real assets. Items 3, 4 and 6 are outside this correction (other repositories or integration design) and were not re-checked.
+Status 2026-12-04 (PL-0495), original items above unchanged: item 1 corrected in the register (see section 6 note). Item 2 corrected: `CLAUDE.md` now carries the 2026-12-04 recount (88 open / 439 checked checkbox lines; 83 open, 437 checked PL tasks). Item 5: reachable since PL-0494 (PR #79) through the Packaging Library page's "Compare suppliers…" and "Shelf lineup…" buttons (`apps/windows-studio/src/packlab_studio/packaging_library_browser.py`, `navigation.py` `Route.LIBRARY`); PL-0494 stays open until the dialogs are seen in the real app with real assets. Items 3, 4 and 6 are outside this correction (other repositories or integration design) and were not re-checked.
 
 ## 10. Tests run in this audit
 
