@@ -387,6 +387,7 @@ class StudioMainWindow(QMainWindow):
         view_menu.setObjectName("packlab.menu.view")
         self.parts_action = view_menu.addAction("Scene / Objects", self.open_parts_screen)
         self.parts_action.setShortcut("Ctrl+Shift+O")
+        self.parts_action.setEnabled(self.project_manager.layout is not None)
         view_menu.addSeparator()
         for dock_id, dock in self.workspace.docks.items():
             if dock_id is not DockId.SCENE:  # Scene / Objects is its own screen now
@@ -751,6 +752,10 @@ class StudioMainWindow(QMainWindow):
         self.parts_viewer.setObjectName("packlab.parts.viewer")
         self.central_stack.addWidget(self._build_parts_screen())
         self.scene_panel.part_selected.connect(self._show_part)
+        # a page that opens itself (a build result, a recovered draft) closes the parts screen
+        self.navigation.route_changed.connect(lambda _value: self.close_parts_screen())
+        # the Scene dock is retired (its panel lives on the parts screen): no toggle anywhere
+        self.workspace.docks[DockId.SCENE].toggleViewAction().setVisible(False)
         self.build_model.build_finished.connect(lambda *_args: self.scene_panel.refresh())
         measure = self.route_stack.views[Route.MEASURE_DESIGN]
         if isinstance(measure, MeasureDesignView):
@@ -847,6 +852,7 @@ class StudioMainWindow(QMainWindow):
             if dock_id is not DockId.SCENE:
                 self.workspace.docks[dock_id].setVisible(visible)
         self._docks_before_parts = None
+        self.workspace.update_jobs_dock()  # a job started on the parts screen stays in view
 
     def _show_part(self, part: object, paths: tuple[Path, ...]) -> None:
         viewer = self.route_stack.views[Route.MODEL_VIEWER]
@@ -861,6 +867,8 @@ class StudioMainWindow(QMainWindow):
             labels.show_part(None if part is None else str(part))
         self._parts_shown = (part, paths)
         if self.parts_screen_open:
+            if self.scene_panel.owner_action and isinstance(viewer, ModelViewerView):
+                viewer.pinned = False  # the owner's pick replaces a pinned model on Back
             # only the parts screen reads now (one read of a multi-million-point file, not
             # two); the Model Viewer page takes the part from the cache on Back
             self._show_in_parts_viewer(paths)
@@ -991,6 +999,7 @@ class StudioMainWindow(QMainWindow):
             self.showFullScreen()
         if saved.dock_state:
             self.restoreState(QByteArray.fromBase64(saved.dock_state.encode("ascii")))
+            self.workspace.docks[DockId.SCENE].hide()  # an old layout had it visible
             self._redock_offscreen_docks()
             QTimer.singleShot(0, self._redock_offscreen_docks)  # geometry settles on show
         try:

@@ -43,10 +43,10 @@ class WorkspaceManager:
         self._create_docks()
         self.reset_to_default(WorkspaceName.LIBRARY)
         if job_manager is not None:
-            job_manager.job_added.connect(self._update_jobs_dock)
-            job_manager.job_changed.connect(self._update_jobs_dock)
-            job_manager.history_changed.connect(self._update_jobs_dock)
-        self._update_jobs_dock()
+            job_manager.job_added.connect(self.update_jobs_dock)
+            job_manager.job_changed.connect(self.update_jobs_dock)
+            job_manager.history_changed.connect(self.update_jobs_dock)
+        self.update_jobs_dock()
 
     @property
     def docks(self) -> dict[DockId, QDockWidget]:
@@ -86,7 +86,7 @@ class WorkspaceManager:
         for dock_id in (DockId.SCENE, DockId.PROPERTIES):
             self._docks[dock_id].setEnabled(available)
 
-    def _update_jobs_dock(self, _job_id: str | None = None) -> None:
+    def update_jobs_dock(self, _job_id: str | None = None) -> None:
         """Compact (about two rows) while idle; grows and shows itself when a job runs."""
         dock = self._docks[DockId.JOBS]
         panel = dock.widget()
