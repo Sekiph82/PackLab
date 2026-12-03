@@ -94,6 +94,8 @@ class SyncLoop:
         delay = self.interval_s
         while not self._stop.is_set():
             self._wake.clear()  # before the pass: a sync_now() during it is never lost
+            if self._stop.is_set():  # stop() sets _stop before _wake: never missed here
+                break
             status = self.run_once()
             if status.online or status.last_error == "sync_busy":
                 delay = self.interval_s
