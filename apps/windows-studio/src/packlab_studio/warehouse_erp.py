@@ -230,11 +230,17 @@ class ErpPanel(QGroupBox):
         """An already signed-in ERP token for the current ERP address and sign-in (tests)."""
         self._token, self._token_for = token, self._key()
 
-    def forget(self) -> None:
-        """Sign out / another person: drop the ERP token; late results are ignored."""
+    def forget(self, *, revoke: bool = True) -> Callable[[], str] | None:
+        """Sign out / another person: drop the ERP token (revoked at the IdP in the
+        background unless ``revoke`` is False: then the caller gets it to revoke in order);
+        late results are ignored."""
         self._session += 1
-        self._token, self._token_for = None, None
+        token, self._token, self._token_for = self._token, None, None
         self._end()
+        if revoke:
+            revoke_later(token)
+            return None
+        return token
 
     # --- results -------------------------------------------------------------------------------
     def _on_registered(self, payload: object) -> None:
@@ -338,4 +344,19 @@ def _emit(signal: Any, value: object) -> None:
         pass
 
 
-__all__ = ["ErpPanel"]
+def revoke_token(token: object) -> None:
+    """Revoke a signed-in refresh token at the IdP now (best effort, any thread)."""
+    if isinstance(token, TokenSource):
+        token.revoke()
+
+
+def revoke_later(token: object) -> None:
+    """Revoke on a background thread: signing out on this computer never waits for, or
+    depends on, the IdP. The thread holds the token source only, never a widget."""
+    if isinstance(token, TokenSource):
+        threading.Thread(
+            target=revoke_token, args=(token,), name="packlab-revoke", daemon=True
+        ).start()
+
+
+__all__ = ["ErpPanel", "revoke_later", "revoke_token"]

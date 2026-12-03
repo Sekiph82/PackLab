@@ -40,7 +40,7 @@ from packlab_core.sync_loop import SyncLoop, SyncStatus
 
 from .i18n import tr
 from .server_settings import load_settings, save_settings
-from .warehouse_erp import ErpPanel, _emit
+from .warehouse_erp import ErpPanel, _emit, revoke_later, revoke_token
 
 OBSERVATION_KINDS = {  # server kind -> label ("Fit" alone is the 3D view's fit button)
     "inspection": "Inspection",
@@ -148,6 +148,7 @@ class WarehouseView(QWidget):
         self._items: list[dict[str, Any]] = []
         self._closed = False
         self.allow_loopback_http = False  # tests only: a local http IdP and server
+        self._signed_token: object = None  # the current sign-in, revoked on Sign out
         self._session = 0  # a token source saves only while its session is the current one
         # check-and-save, bump-and-delete are each atomic: Sign out can never be undone
         self._session_lock = threading.Lock()
@@ -163,13 +164,19 @@ class WarehouseView(QWidget):
             self._show_failure(tr("Enter the server address, the company sign-in and the app id."))
             return
         self._save_settings({"server_url": server, "issuer": issuer, "app_client": app})
-        self.erp.forget()  # maybe another person: ERP signs in again for them
+        # maybe another person: the previous sign-ins are revoked first, in order, so a
+        # grant-wide revocation can never cancel the new sign-in
+        previous = [self.erp.forget(revoke=False), self._signed_token]
+        if self._signed_token is not None or self.loop is not None:
+            self._end_session()  # the current sign-in ends here, also if the new one fails
         self.sign_in_button.setEnabled(False)
         self.status_label.setText(tr("Signing in: finish in your browser."))
 
         me, bridge, loopback = self._me, self.bridge, self.allow_loopback_http
 
         def work() -> None:
+            for old in previous:
+                revoke_token(old)
             try:
                 endpoints = discover(issuer, allow_loopback_http=loopback)
                 tokens = sign_in(endpoints, app)
@@ -215,19 +222,26 @@ class WarehouseView(QWidget):
         threading.Thread(target=work, name="packlab-resume", daemon=True).start()
 
     def sign_out(self) -> None:
-        """Stop syncing and forget the saved sign-in on this computer."""
+        """Stop syncing and forget the saved sign-in on this computer and at the IdP."""
+        signed = self._signed_token
+        self._end_session()
+        revoke_later(signed)  # sign out at the IdP too (RFC 7009)
+        self.erp.forget()  # the ERP token was this person's too
+        self.sign_in_button.setEnabled(True)
+        self.status_label.setText(tr("Signed out."))
+
+    def _end_session(self) -> None:
+        """End the current sign-in on this computer (the IdP is the caller's part)."""
         with self._session_lock:  # a save in progress finishes first, then is deleted
             self._session += 1  # a sync pass still finishing can no longer save
             secure_store.delete(self._signin_path())
         self.close_sync()
         self.agent = None
-        self.erp.forget()  # the ERP token was this person's too
+        self._signed_token = None
         self.reload()
         self.sign_out_button.setEnabled(False)
         self.sync_button.setEnabled(False)
         self.record_button.setEnabled(False)
-        self.sign_in_button.setEnabled(True)
-        self.status_label.setText(tr("Signed out."))
 
     def _new_session(self) -> int:
         with self._session_lock:
@@ -289,6 +303,7 @@ class WarehouseView(QWidget):
             self._show_failure(str(error))
             return
         self.close_sync()
+        self._signed_token = token
         # One cache per server AND person: another person's cache, queue or role-visible
         # items are never shown to, or sent as, the next one.
         key = hashlib.sha256(f"{client.base_url}\n{identity}".encode()).hexdigest()[:24]

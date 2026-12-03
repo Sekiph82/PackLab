@@ -21,7 +21,7 @@ API_VERSION = "1"
 MAX_JSON_BYTES = 10 * 1024 * 1024
 # One-shot upload, held in memory: large files use the resumable /v1/uploads (PL-0503).
 MAX_OBJECT_BYTES = 256 * 1024 * 1024
-_PUBLIC_EVENTS = frozenset({"revision.released", "observation.added"})
+_PUBLIC_EVENTS = frozenset({"revision.released", "observation.added", "department_record.added"})
 _ITEM = re.compile(r"^/v1/items/([0-9a-f-]{36})(/[a-z]+)?$")
 _OBJECT = re.compile(r"^/v1/objects/([0-9a-f]{64})$")
 _UPLOAD = re.compile(r"^/v1/uploads/([0-9a-f-]{36})$")
@@ -175,6 +175,7 @@ class _Handler(BaseHTTPRequestHandler):
                         item_id,
                         _int(body, "expected_version"),
                         _str(body, "metric_status"),
+                        _str(body, "approver_name") if "approver_name" in body else "",
                     ),
                 ),
             )
@@ -203,6 +204,19 @@ class _Handler(BaseHTTPRequestHandler):
                         _int(body, "revision"),
                         _str(body, "kind"),
                         _str(body, "text"),
+                    ),
+                ),
+            )
+        elif action in ("/production", "/qc") and method == "POST":
+            department = action[1:]
+            self._need(who, f"record_{department}")
+            self._command(
+                who,
+                {"item": item_id, department: body},
+                lambda: (
+                    201,
+                    store.add_department_record(
+                        who.user, department, item_id, _int(body, "revision"), _obj(body, "record")
                     ),
                 ),
             )

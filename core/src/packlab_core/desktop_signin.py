@@ -47,6 +47,7 @@ class IdpEndpoints:
     issuer: str
     authorization_endpoint: str
     token_endpoint: str
+    revocation_endpoint: str | None = None  # RFC 7009, when the IdP announces one
 
 
 def discover(
@@ -64,6 +65,7 @@ def discover(
             str(document.get("authorization_endpoint", "")), allow_loopback_http
         ),
         token_endpoint=_safe_url(str(document.get("token_endpoint", "")), allow_loopback_http),
+        revocation_endpoint=_optional_url(document.get("revocation_endpoint"), allow_loopback_http),
     )
 
 
@@ -197,6 +199,28 @@ def refresh(
     return fresh
 
 
+def revoke(
+    endpoints: IdpEndpoints, app_client_id: str, refresh_token: str, timeout_s: float = 10.0
+) -> bool:
+    """Sign out at the IdP too (RFC 7009): revoke the refresh token so a copy left anywhere
+    can no longer be used. Best effort: False when the IdP has no revocation endpoint, is
+    unreachable or refuses; signing out on this computer never depends on it."""
+    if not endpoints.revocation_endpoint or not refresh_token:
+        return False
+    form = {"token": refresh_token, "token_type_hint": "refresh_token", "client_id": app_client_id}
+    request = urllib.request.Request(
+        endpoints.revocation_endpoint,
+        data=urllib.parse.urlencode(form).encode("ascii"),
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+    )
+    try:
+        status, _answer = _call(request, timeout_s)
+    except SignInError:
+        return False
+    return status == 200  # RFC 7009: 200 also for a token that was already invalid
+
+
 class TokenSource:
     """``token()`` for the server/ERP clients: the current access token, refreshed shortly
     before it expires; if refreshing fails the person must sign in again."""
@@ -217,6 +241,13 @@ class TokenSource:
         )
         self.on_refresh = on_refresh  # e.g. keep a rotated refresh token in the secure store
         self._lock = threading.Lock()
+
+    def revoke(self) -> bool:
+        """Revoke the current refresh token at the IdP (best effort). Under the same lock as
+        refreshing: a refresh in progress finishes first, so its rotated token is revoked."""
+        with self._lock:
+            token = self.tokens.refresh_token
+            return revoke(self.endpoints, self.app_client_id, token) if token else False
 
     def __call__(self) -> str:
         with self._lock:
@@ -267,6 +298,15 @@ def _call(request: urllib.request.Request, timeout_s: float) -> tuple[int, Any]:
         raise SignInError("idp_unreachable") from error
 
 
+def _optional_url(url: object, allow_loopback_http: bool) -> str | None:
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        return _safe_url(url, allow_loopback_http)
+    except SignInError:  # an unsafe revocation URL is ignored, never used
+        return None
+
+
 def _safe_url(url: str, allow_loopback_http: bool) -> str:
     try:
         return _check_url(url, allow_loopback_http=allow_loopback_http)
@@ -282,5 +322,6 @@ __all__ = [
     "discover",
     "pkce_pair",
     "refresh",
+    "revoke",
     "sign_in",
 ]
