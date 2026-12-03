@@ -30,9 +30,11 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .erp_contract import ErpContractError, artifact_ref, artifact_upload_request
 
 ERP_AUDIENCE = "povu-erp-api"
+CLIENT_VERSION = f"packlab/{__version__}"  # X-Client-Version for ERP sync health
 RELEASES_PATH = "/api/v1/ecosystem/packaging-releases"
 UPLOAD_REQUESTS_PATH = "/api/v1/ecosystem/artifacts/upload-requests"
 FEED_PATH = "/api/v1/sync/feed"
@@ -161,8 +163,10 @@ class ErpClient:
         timeout_s: float = 30.0,
         allow_loopback_http: bool = False,
         opener: Opener = _NO_REDIRECT_OPENER,
+        client_version: str = CLIENT_VERSION,
     ) -> None:
         self.base_url = _check_url(base_url.rstrip("/"), allow_loopback_http=allow_loopback_http)
+        self.client_version = client_version
         self._token = token
         self._timeout = timeout_s
         self._loopback = allow_loopback_http
@@ -250,6 +254,8 @@ class ErpClient:
             headers = {"Authorization": "Bearer " + self._token(), "Accept": "application/json"}
             if body is not None:
                 headers["Content-Type"] = body[1]
+            if _origin(url) == _origin(self.base_url):  # ERP's sync health; not signed URLs
+                headers["X-Client-Version"] = self.client_version
             request = urllib.request.Request(
                 url, data=None if body is None else body[0], method=method, headers=headers
             )
