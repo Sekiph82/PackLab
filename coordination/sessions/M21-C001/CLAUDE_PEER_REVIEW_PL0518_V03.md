@@ -172,3 +172,78 @@ updated.
 
 Synthetic projections only. CI Python quality was pending when this section was written. The
 ERP repo was not re-read; the contract is unchanged since `56b9aba2`.
+
+## V03-R2 (PR #136)
+
+Reviewer: Claude Code independent peer reviewer (did not write PR #136).
+Reviewed: branch `fix/pl-0518-default-level-conflict` at `e909285e`, base `75c1f05d`
+(`main`). Files: `core/src/packlab_core/gs1_placement.py`, `tests/core/test_gs1_placement.py`,
+`docs/implementation/PL-0518_GS1_PLACEMENT.md`.
+
+**Verdict: PASS** (CLAUDE_PEER_AUDITED_PASS for the V03-R1 LOW-1/LOW-2 follow-up).
+
+### Commands and results
+
+Separate worktree from `origin/fix/pl-0518-default-level-conflict`, project venv,
+`PYTHONPATH=".;core/src;server/src;apps/windows-studio/src"`, `QT_QPA_PLATFORM=offscreen`,
+`-p no:cacheprovider`, absolute `--basetemp` under `.claude/scratch/`.
+
+- `pytest tests/core/test_gs1_placement.py`: 91 passed.
+- `pytest tests/core/test_gs1_placement.py tests/core/test_erp_qc_evidence.py`: 125 passed.
+- `ruff check` on the two Python files: all checks passed.
+- `git show HEAD:<path> | ruff format --check --stdin-filename <path> -` on both: already
+  formatted (committed blobs, avoids worktree CRLF).
+- `mypy core/src/packlab_core/gs1_placement.py`: no issues.
+- `gtin_from_projection` has one non-test caller, the module CLI (`--level` default `None`).
+
+### Base vs head behaviour probe
+
+Both versions were called on the same synthetic records, with `level=None` and `level="CARTON"`.
+All `level="CARTON"` results are identical. Results with `level=None`:
+
+| record | base `75c1f05d` | head `e909285e` |
+|---|---|---|
+| UNIT, no level fields | UNIT, `data.gtin` | same |
+| UNIT with carton fields set | UNIT, `data.gtin` | same |
+| CARTON, `carton_barcode_type` null / absent (1.4.x) | CARTON, `data.gtin` | same |
+| PALLET record with carton fields set | PALLET, `data.gtin` | same |
+| CARTON, own == level fields | CARTON, source `data.gtin` | CARTON, same value, source `data.carton_gtin` |
+| CARTON, own GTIN != `carton_gtin` | returned own GTIN silently | `erp_level_gtin_conflict:CARTON` |
+| CARTON, own `gtin`/type null, level fields set | `barcode_type_invalid` | CARTON from `carton_gtin` |
+| CARTON, `carton_barcode_type` set, `carton_gtin` null | CARTON, `data.gtin` | `gtin_missing_in_erp_projection` |
+
+Every head result with `level=None` now equals the head (and base) result for the explicit own
+level. UNIT and 1.4.x (level type null/absent) paths are unchanged. So the default call is now
+exactly "ask for the record's own level", as the doc states.
+
+### Mutation probes (each reverted after the run)
+
+- M1 `asked = level` (the pre-PR default): 4 failed, both new tests x both levels.
+- M2 `asked == recorded` replaced by `True`: 15 failed (existing cross-level tests + CLI).
+- M3 `asked == recorded` replaced by `level == recorded`: 2 failed
+  (`test_contract_1_5_default_call_checks_own_level[CARTON|PALLET]`).
+- M4 drop the `own[0] is not None` guard (V03-R1 survivor X2): 2 failed
+  (`test_contract_1_5_null_own_gtin_uses_level_fields[CARTON|PALLET]`).
+
+LOW-1 and LOW-2 are closed. Both new tests are non-tautological: they fail on the pre-PR code.
+
+### Findings
+
+- **LOW-1 (new, not blocking): one default-path change has no test.** A CARTON/PALLET record
+  whose `carton_barcode_type`/`pallet_barcode_type` is set but whose `carton_gtin`/`pallet_gtin`
+  is null used to return `data.gtin` on a call without a level. It is now refused with
+  `gtin_missing_in_erp_projection`, the same as the explicit own-level call. This fails closed on
+  inconsistent ERP data and the doc's "treated as asking for the record's own level" sentence
+  covers it, but no test pins it.
+- **INFO-1: provenance shift.** When the own and level fields agree, a default call now reports
+  `gtin_source`/`barcode_type_source` as `data.carton_gtin`/`data.carton_barcode_type` (pallet
+  likewise) instead of `data.gtin`/`data.barcode_type`. The value is identical and the source is
+  still the real ERP field that was read. This is consistent with the explicit call.
+- **INFO-2: the `gtin_from_projection` docstring** still describes only the explicit `level`
+  case. It does not state that `level=None` means the record's own level. The implementation doc
+  does state it.
+
+### Limits
+
+Synthetic projections only. GitHub Actions results for `e909285e` were not inspected in this
+review. The ERP contract repo was not re-read.
