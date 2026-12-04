@@ -55,6 +55,15 @@ caught only by `--expect-manifest-sha256`, so keep that value outside the backup
 Encryption at rest, off-site/cloud copy and retention schedule belong to the deployment
 (POVU handoff: LAN primary + encrypted cloud DR); they are not implemented here.
 
+**Private object bucket (PL-0503).** With `PACKLAB_S3_ENDPOINT` (https), `PACKLAB_S3_BUCKET`,
+`PACKLAB_S3_REGION`, `PACKLAB_S3_ACCESS_KEY_ID` and `PACKLAB_S3_SECRET_ACCESS_KEY` set (optional
+`PACKLAB_S3_PREFIX`, default `objects/`), every object is also written to that S3-compatible
+bucket (AWS S3, MinIO, Ceph RGW; path-style, SigV4) before the server answers; an unreachable
+bucket answers `503 object_store_unavailable` and the client retries. An object missing locally
+(e.g. after restoring an older backup) is fetched back from the bucket and checked against its
+SHA-256. The bucket must be private (no public read) with versioning/object lock as the
+deployment requires; the secret comes from the environment only. Only a mock bucket is tested.
+
 ## 2. Studio update / rollback runbook
 
 Generalizes the OwnerDev `releases/` + `current`/`previous` pattern

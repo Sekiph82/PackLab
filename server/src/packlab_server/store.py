@@ -26,6 +26,8 @@ from typing import Any
 
 from packlab_core.erp_contract import UNITS
 
+from .object_store import ObjectStoreError, S3ObjectStore
+
 METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 # METRIC_VERIFIED needs calibration/scale/uncertainty evidence on the revision (PL-0510);
 # until that exists a release may not assert it.
@@ -125,8 +127,14 @@ class Revision:
 
 
 class LibraryStore:
-    def __init__(self, root: Path, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        root: Path,
+        clock: Callable[[], float] = time.time,
+        mirror: S3ObjectStore | None = None,
+    ) -> None:
         self.root = Path(root)
+        self.mirror = mirror  # PL-0503: private bucket every object is copied to
         self.objects = self.root / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
         self.uploads = self.root / "uploads"
@@ -195,13 +203,24 @@ class LibraryStore:
             finally:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
+        self._mirror(sha)
         return sha
+
+    def _mirror(self, sha: str) -> None:
+        """Copy the stored object to the bucket before answering; a failure is retryable."""
+        if self.mirror is None:
+            return
+        try:
+            self.mirror.put_file(sha, self._object_path(sha))
+        except (ObjectStoreError, OSError):
+            raise StoreError(503, "object_store_unavailable") from None
 
     # --- resumable uploads (PL-0503) --------------------------------------------------------
     def begin_upload(self, user: str, sha: str, size: int) -> dict[str, Any]:
         """Open an upload of ``size`` bytes promised to hash to ``sha``; content the server
         already holds needs no upload. Open uploads are capped per user and in total."""
         if self._object_path(sha).is_file():
+            self._mirror(sha)  # an earlier upload may have stopped before its bucket copy
             return {"upload_id": None, "already_stored": True, "sha256": sha}
         if type(size) is not int or not 0 < size <= MAX_UPLOAD_BYTES:
             raise StoreError(400, "upload_size_invalid")
@@ -274,6 +293,7 @@ class LibraryStore:
                     if not target.exists():  # same content may have arrived meanwhile
                         raise
             shutil.rmtree(folder, ignore_errors=True)
+            self._mirror(meta["sha256"])
         return {
             "upload_id": upload_id,
             "received": received,
@@ -332,6 +352,11 @@ class LibraryStore:
 
     def object_path(self, sha: str) -> Path:
         path = self._object_path(sha)
+        if not path.is_file() and self.mirror is not None:
+            try:  # lost locally (e.g. restored from an older backup): the bucket has it
+                self.mirror.fetch_to(sha, path)
+            except (ObjectStoreError, OSError):
+                raise StoreError(503, "object_store_unavailable") from None
         if not path.is_file():
             raise StoreError(404, "object_not_found")
         return path
@@ -768,6 +793,8 @@ class LibraryStore:
 
     # --- helpers -------------------------------------------------------------------------
     def _check_assets(self, assets: list[str]) -> None:
+        # ponytail: an asset lost locally is fetched here, possibly inside an idempotent
+        # transaction; rare (only after a restore), a background re-fetch if it ever matters
         for sha in assets:
             self.object_path(sha)
 
