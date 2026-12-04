@@ -547,6 +547,12 @@ def _build_revision() -> str:
     return value
 
 
+BLENDER_MISSING = (
+    "Blender 5.x was not found. Install Blender from blender.org (or put blender "
+    "on PATH) to render mockups; labels and dielines work without it."
+)
+
+
 def find_blender() -> Path | None:
     """Existing core discovery: PATH, then the standard Blender Foundation folders."""
     capability = discover_blender()
@@ -601,6 +607,8 @@ class MockupJob:
             creationflags=NO_WINDOW,
         )
         self._process = process
+        if self.cancelled:  # cancel() landed before the handle was stored
+            process.kill()
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -1116,10 +1124,7 @@ class DesignWorkbench(QObject):
         session = self.require_session()
         blender = executable or find_blender()
         if blender is None:
-            raise DesignWorkbenchError(
-                "Blender 5.x was not found. Install Blender from blender.org (or put blender "
-                "on PATH) to render mockups; labels and dielines work without it."
-            )
+            raise DesignWorkbenchError(BLENDER_MISSING)
         commit = _build_revision()
         root = _new_directory(Path(destination), f"{self._stem()}-mockup")
         assets = root / "assets"
