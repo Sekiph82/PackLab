@@ -1,0 +1,245 @@
+"""PL-0518 GS1 placement on synthetic ERP projections and dielines (no real GTINs or SKUs)."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+from tests.core.test_print_fit import BACK, _dieline
+
+from packlab_core.erp_contract import FeedProjection
+from packlab_core.erp_sync import save_projection
+from packlab_core.gs1_placement import (
+    Gs1Error,
+    Gtin,
+    gs1_check_digit,
+    gs1_symbol,
+    gtin_from_projection,
+    main,
+    place_gs1_symbol,
+    validate_gtin,
+)
+from packlab_core.print_fit import PrintElement, load_print_fit_rules
+
+COMPANY = "0b5c2f4e-7a1d-4e6b-9c3a-2f8e1d4c6a01"
+EAN13 = "4006381333931"  # widely published EAN-13 example
+RULES = load_print_fit_rules()  # the owner-confirmed standard defaults (PL-0519)
+
+
+def _projection(*products: tuple[str, dict[str, object], bool]) -> FeedProjection:
+    projection = FeedProjection(COMPANY)
+    for record_id, data, active in products:
+        projection.records[("product", record_id)] = {"version": 3, "active": active, "data": data}
+    return projection
+
+
+def _gtin(value: str = EAN13) -> Gtin:
+    return gtin_from_projection(
+        _projection(("p-1", {"sku": "SKU-1", "barcode": value}, True)), "SKU-1"
+    )
+
+
+def _results(placement: object) -> dict[str, tuple[bool, str | None]]:
+    checks = placement.gs1_checks  # type: ignore[attr-defined]
+    return {c.rule: (c.passed, c.reason) for c in checks}
+
+
+@pytest.mark.parametrize("valid", [EAN13, "036000291452", "96385074", "15400141288763"])
+def test_check_digit_valid(valid: str) -> None:
+    assert gs1_check_digit(valid[:-1]) == int(valid[-1])
+    assert validate_gtin(valid) == valid
+
+
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [
+        ("4006381333932", "gtin_check_digit_invalid"),
+        ("036000291453", "gtin_check_digit_invalid"),
+        ("4006381333", "gtin_length_invalid"),
+        ("40063813339310", "gtin_check_digit_invalid"),
+        ("400638133393 ", "gtin_characters_invalid"),
+        ("٤006381333931", "gtin_characters_invalid"),  # non-ASCII digit
+        (4006381333931, "gtin_characters_invalid"),  # an int has lost any leading zero
+        (None, "gtin_missing_in_erp_projection"),
+        ("", "gtin_missing_in_erp_projection"),
+    ],
+)
+def test_refusals(value: object, code: str) -> None:
+    with pytest.raises(Gs1Error, match=f"^{code}$"):
+        _gtin(value)  # type: ignore[arg-type]
+
+
+def test_projection_refusals_and_provenance() -> None:
+    gtin = _gtin()
+    assert (gtin.value, gtin.product_record_id, gtin.product_version) == (EAN13, "p-1", 3)
+    assert gtin.source == "erp_projection:product.data.barcode"
+    no_barcode = _projection(("p-1", {"sku": "SKU-1"}, True))
+    with pytest.raises(Gs1Error, match="^gtin_missing_in_erp_projection$"):
+        gtin_from_projection(no_barcode, "SKU-1")
+    inactive = _projection(("p-1", {"sku": "SKU-1", "barcode": EAN13}, False))
+    for projection, sku in ((inactive, "SKU-1"), (no_barcode, "SKU-2")):
+        with pytest.raises(Gs1Error, match="^erp_product_missing_in_projection$"):
+            gtin_from_projection(projection, sku)
+    twice = _projection(
+        ("p-1", {"sku": "SKU-1", "barcode": EAN13}, True),
+        ("p-2", {"sku": "SKU-1", "barcode": "96385074"}, True),
+    )
+    with pytest.raises(Gs1Error, match="^erp_product_ambiguous_in_projection$"):
+        gtin_from_projection(twice, "SKU-1")
+    # a typed-in string is not an ERP GTIN: placement refuses it
+    with pytest.raises(Gs1Error, match="^gtin_missing_in_erp_projection$"):
+        place_gs1_symbol(EAN13, _dieline("PLANAR_RECTANGULAR", BACK), x_mm=20, y_mm=10)  # type: ignore[arg-type]
+
+
+def test_ean13_module_pattern_reference() -> None:
+    # Hand-built from the EAN-13 tables: first digit 4 -> parity LGLLGG.
+    left = ["0001101", "0100111", "0101111", "0111101", "0001001", "0110011"]  # 0L 0G 6L 3L 8G 1G
+    right = ["1000010"] * 3 + ["1110100", "1000010", "1100110"]  # R: 3 3 3 9 3 1
+    expected = "101" + "".join(left) + "01010" + "".join(right) + "101"
+    symbol = gs1_symbol(EAN13)
+    assert symbol.pattern == expected and len(expected) == 95
+    assert symbol.pattern.count("01") + symbol.pattern.startswith("1") == 30  # 30 bars
+
+
+@pytest.mark.parametrize(
+    ("mag", "x_dim", "width_qz", "height"),
+    [(0.8, 0.264, 29.832, 18.28), (1.0, 0.33, 37.29, 22.85), (2.0, 0.66, 74.58, 45.7)],
+)
+def test_ean13_dimensions(mag: float, x_dim: float, width_qz: float, height: float) -> None:
+    symbol = gs1_symbol(EAN13, mag)
+    assert symbol.x_dim_mm == pytest.approx(x_dim)
+    assert symbol.modules == 95
+    assert (symbol.quiet_left_mm, symbol.quiet_right_mm) == pytest.approx((11 * x_dim, 7 * x_dim))
+    assert symbol.overall_mm == pytest.approx((width_qz, height))
+
+
+def test_other_symbologies_at_100_percent() -> None:
+    upc, ean8, itf = (
+        gs1_symbol("036000291452"),
+        gs1_symbol("96385074"),
+        gs1_symbol("15400141288763"),
+    )
+    assert (upc.symbology.name, upc.modules, upc.overall_mm) == (
+        "UPC-A",
+        95,
+        pytest.approx((37.29, 22.85)),
+    )
+    assert upc.pattern == gs1_symbol("0" + "036000291452").pattern  # UPC-A = EAN-13 with a 0
+    assert (ean8.symbology.name, ean8.modules) == ("EAN-8", 67)
+    assert ean8.overall_mm == pytest.approx((26.73, 18.23))
+    assert (itf.symbology.name, itf.modules) == ("ITF-14", 120.5)  # 48 + 29 * 2.5
+    assert itf.overall_mm == pytest.approx((152.408, 41.41))
+    with pytest.raises(Gs1Error, match="gs1_pattern_not_modular"):
+        _ = itf.pattern
+    for bad in (0.0, -1.0, math.nan, True):
+        with pytest.raises(Gs1Error, match="gs1_magnification_invalid"):
+            gs1_symbol(EAN13, bad)  # type: ignore[arg-type]
+
+
+def test_flat_placement_passes_and_emits_vector_geometry() -> None:
+    placement = place_gs1_symbol(
+        _gtin(), _dieline("PLANAR_RECTANGULAR", BACK), x_mm=20, y_mm=10, rules=RULES
+    )
+    assert placement.passed, placement.as_dict()
+    assert placement.element.x_dim_mm == 0.33 and placement.element.width_mm == pytest.approx(31.35)
+    assert {c.rule for c in placement.print_fit.checks} >= {
+        "barcode_quiet_zone",
+        "min_barcode_x_dim",
+    }
+    assert len(placement.bar_rects_mm) == 30
+    assert placement.bar_rects_mm[0][:2] == (-80.0, 10.0)  # dieline coordinates (origin -100)
+    svg = placement.svg_fragment()
+    assert svg.count("<rect ") == 30 and 'data-gtin="4006381333931"' in svg
+    record = placement.as_dict()
+    assert record["result"] == "PASS" and record["gs1_verified"] is False
+    assert record["erp_product_record_id"] == "p-1"
+
+
+def test_quiet_zone_and_min_x_failures() -> None:
+    dieline = _dieline("PLANAR_RECTANGULAR", BACK)
+    # text 2 mm right of the bars: below EAN-13's 7X right quiet zone (2.31 mm)
+    near = PrintElement("t", "TEXT", 20 + 31.35 + 2.0, 12, 10, 5, x_height_mm=1.5)
+    failing = place_gs1_symbol(
+        _gtin(), dieline, x_mm=20, y_mm=10, rules=RULES, other_elements=[near]
+    )
+    assert _results(failing)["gs1_quiet_zone_right"] == (False, None)
+    assert _results(failing)["gs1_quiet_zone_left"] == (True, None)
+    assert not failing.passed
+    # exactly 7X satisfies GS1 on the right but not PL-0519's conservative 11X on all sides
+    seven_x = PrintElement("t", "TEXT", 20 + 31.35 + 2.31, 12, 10, 5, x_height_mm=1.5)
+    edge = place_gs1_symbol(
+        _gtin(), dieline, x_mm=20, y_mm=10, rules=RULES, other_elements=[seven_x]
+    )
+    assert _results(edge)["gs1_quiet_zone_right"][0] is True
+    assert {c.rule for c in edge.print_fit.checks if not c.passed} == {"barcode_quiet_zone"}
+    # 75 % magnification: X 0.2475 mm is under the 0.264 mm minimum
+    small = place_gs1_symbol(_gtin(), dieline, x_mm=20, y_mm=10, magnification=0.75, rules=RULES)
+    assert _results(small)["gs1_min_x_dim"][0] is False
+    assert {c.rule for c in small.print_fit.checks if not c.passed} == {"min_barcode_x_dim"}
+    big = place_gs1_symbol(_gtin(), dieline, x_mm=5, y_mm=5, magnification=2.1, rules=RULES)
+    assert _results(big)["gs1_max_x_dim"][0] is False
+
+
+def test_wrap_orientation() -> None:
+    radius = 50.0
+    circ = 2 * math.pi * radius
+    wrap = _dieline(
+        "CYLINDRICAL_WRAP",
+        ((0.0, 0.0), (circ, 0.0), (circ, 60.0), (0.0, 60.0)),
+        radius_mm_unverified=radius,
+    )
+    picket = place_gs1_symbol(_gtin(), wrap, x_mm=100, y_mm=20, rules=RULES)
+    angle = math.degrees(37.29 / radius)  # symbol with quiet zones around the arc: 42.7 deg
+    (arc,) = [c for c in picket.gs1_checks if c.rule == "gs1_symbol_wrap_arc"]
+    assert (arc.passed, arc.reason, arc.measured) == (
+        False,
+        "use_ladder_orientation",
+        pytest.approx(angle),
+    )
+    assert not picket.passed
+    ladder = place_gs1_symbol(_gtin(), wrap, x_mm=100, y_mm=14, orientation="LADDER", rules=RULES)
+    assert ladder.element.width_mm == 22.85 and ladder.element.height_mm == pytest.approx(31.35)
+    assert _results(ladder)["gs1_symbol_wrap_arc"] == (True, None)  # 22.85 mm bars: 26.2 deg
+    assert ladder.passed, ladder.as_dict()
+    tight = _dieline(
+        "CYLINDRICAL_WRAP",
+        ((0.0, 0.0), (125.7, 0.0), (125.7, 60.0), (0.0, 60.0)),
+        radius_mm_unverified=20.0,
+    )
+    narrow = place_gs1_symbol(_gtin(), tight, x_mm=50, y_mm=14, orientation="LADDER", rules=RULES)
+    assert _results(narrow)["gs1_symbol_wrap_arc"] == (False, "bar_length_arc_exceeded")
+    with pytest.raises(Gs1Error, match="gs1_orientation_invalid"):
+        place_gs1_symbol(_gtin(), wrap, x_mm=1, y_mm=1, orientation="DIAGONAL", rules=RULES)  # type: ignore[arg-type]
+
+
+def test_itf14_bearer_frame_and_quiet_zone() -> None:
+    gtin = _gtin("15400141288763")
+    panel = _dieline("PLANAR_RECTANGULAR", ((0.0, 0.0), (200.0, 0.0), (200.0, 80.0), (0.0, 80.0)))
+    placement = place_gs1_symbol(gtin, panel, x_mm=20, y_mm=20, magnification=0.5, rules=RULES)
+    sym = placement.symbol
+    assert sym.x_dim_mm == 0.508 and sym.bar_height_mm == 31.75 and sym.bearer_mm == 2.415
+    assert (sym.quiet_left_mm, sym.quiet_right_mm) == pytest.approx((5.08, 5.08))  # 10X
+    assert placement.passed, placement.as_dict()
+    bars = sum(1 for i in range(len(sym.elements)) if i % 2 == 0)
+    assert len(placement.bar_rects_mm) == bars + 4  # plus the four bearer bars
+    cramped = place_gs1_symbol(gtin, panel, x_mm=6, y_mm=20, magnification=0.5, rules=RULES)
+    assert _results(cramped)["gs1_bearer_frame_safe_margin"][0] is False
+    too_small = place_gs1_symbol(gtin, panel, x_mm=20, y_mm=20, magnification=0.4, rules=RULES)
+    assert _results(too_small)["gs1_min_x_dim"][0] is False  # 0.406 mm < ITF-14's 0.495 mm
+
+
+def test_cli_reads_saved_projection(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "erp-projection.json"
+    save_projection(_projection(("p-1", {"sku": "SKU-1", "barcode": EAN13}, True)), path)
+    assert main(["--projection", str(path), "--company", COMPANY, "--sku", "SKU-1"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["gtin"], out["symbology"], out["overall_mm"]) == (EAN13, "EAN-13", [37.29, 22.85])
+    assert main(["--projection", str(path), "--company", COMPANY, "--sku", "NOPE"]) == 2
+    assert "erp_product_missing_in_projection" in capsys.readouterr().err
+    assert (
+        main(["--projection", str(tmp_path / "none.json"), "--company", COMPANY, "--sku", "SKU-1"])
+        == 2
+    )
+    assert "erp_projection_missing" in capsys.readouterr().err
