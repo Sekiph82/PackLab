@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import threading
+import urllib.parse
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +15,7 @@ import pytest
 
 from packlab_server.object_store import (
     EMPTY_SHA256,
+    ObjectStoreError,
     S3ObjectStore,
     from_env,
     sigv4_authorization,
@@ -69,7 +72,8 @@ def test_signature_matches_the_published_aws_put_example() -> None:
 
 
 class MockBucket(ThreadingHTTPServer):
-    """Path-style S3: checks every signature and that a PUT body hashes to its declared SHA-256."""
+    """Path-style S3: checks every signature and that a PUT body hashes to its declared SHA-256;
+    multipart uploads (start, parts, complete, abort) as AWS S3 answers them."""
 
     daemon_threads = True
 
@@ -80,6 +84,9 @@ class MockBucket(ThreadingHTTPServer):
         self.tamper = False  # answer GETs with other bytes
         self.no_list_right = False  # HEAD of a missing key answers 403, as AWS without ListBucket
         self.broken = False  # answer with bytes that are not HTTP
+        self.uploads: dict[str, dict[int, bytes]] = {}
+        self.fail_part = 0  # answer 500 to this part number
+        self.complete_error = False  # answer the completion 200 with an <Error> body, as S3 may
 
 
 class _BucketHandler(BaseHTTPRequestHandler):
@@ -98,8 +105,8 @@ class _BucketHandler(BaseHTTPRequestHandler):
         expected = sigv4_authorization(
             method=self.command,
             host=self.headers["Host"],
-            path=self.path,
-            query="",
+            path=self.path.partition("?")[0],
+            query=self.path.partition("?")[2],
             headers=extra,
             payload_sha256=payload,
             amz_date=self.headers["x-amz-date"],
@@ -109,8 +116,10 @@ class _BucketHandler(BaseHTTPRequestHandler):
         )
         return self.headers["Authorization"] == expected
 
-    def _answer(self, status: int, body: bytes = b"") -> None:
+    def _answer(self, status: int, body: bytes = b"", etag: str = "") -> None:
         self.send_response(status)
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if self.command != "HEAD":
@@ -125,7 +134,9 @@ class _BucketHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if not self._authorized(payload):
             return self._answer(403)
-        key = self.path
+        key, _, query = self.path.partition("?")
+        if query:
+            return self._multipart(key, query, body, payload)
         if self.command == "PUT":
             if hashlib.sha256(body).hexdigest() != payload:
                 return self._answer(400)  # XAmzContentSHA256Mismatch
@@ -136,7 +147,45 @@ class _BucketHandler(BaseHTTPRequestHandler):
         data = self.server.objects[key]
         return self._answer(200, b"x" + data[1:] if self.server.tamper else data)
 
-    do_GET = do_HEAD = do_PUT = _handle
+    def _multipart(self, key: str, query: str, body: bytes, payload: str) -> None:
+        fields = dict(part.split("=", 1) for part in query.split("&"))
+        if self.command == "POST" and query == "uploads=":
+            upload_id = f"up+{len(self.server.uploads)}/x="  # needs encoding, as real ids may
+            self.server.uploads[upload_id] = {}
+            return self._answer(
+                200,
+                b'<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                + f"<UploadId>{upload_id}</UploadId></InitiateMultipartUploadResult>".encode(),
+            )
+        upload_id = urllib.parse.unquote(fields["uploadId"])
+        if upload_id not in self.server.uploads:
+            return self._answer(404)
+        parts = self.server.uploads[upload_id]
+        if self.command == "PUT":
+            number = int(fields["partNumber"])
+            if hashlib.sha256(body).hexdigest() != payload:
+                return self._answer(400)
+            if number == self.server.fail_part:
+                return self._answer(500)
+            parts[number] = body
+            return self._answer(200, etag=f'"{hashlib.md5(body).hexdigest()}"')
+        if self.command == "DELETE":
+            del self.server.uploads[upload_id]
+            return self._answer(204)
+        listed = re.findall(rb"<PartNumber>(\d+)</PartNumber><ETag>([^<]+)</ETag>", body)
+        expected = [
+            (str(n).encode(), f'"{hashlib.md5(parts[n]).hexdigest()}"'.encode())
+            for n in sorted(parts)
+        ]
+        if [(n, e.replace(b"&quot;", b'"')) for n, e in listed] != expected:
+            return self._answer(400)  # InvalidPart
+        if self.server.complete_error:
+            return self._answer(200, b"<Error><Code>InternalError</Code></Error>")
+        self.server.objects[key] = b"".join(parts[n] for n in sorted(parts))
+        del self.server.uploads[upload_id]
+        return self._answer(200, b"<CompleteMultipartUploadResult/>")
+
+    do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = _handle
 
 
 @pytest.fixture()
@@ -148,7 +197,7 @@ def bucket() -> Iterator[MockBucket]:
     server.server_close()
 
 
-def _mirror(bucket: MockBucket) -> S3ObjectStore:
+def _mirror(bucket: MockBucket, **sizes: int) -> S3ObjectStore:
     host, port = bucket.server_address[:2]
     return S3ObjectStore(
         f"http://{host}:{port}",
@@ -157,6 +206,7 @@ def _mirror(bucket: MockBucket) -> S3ObjectStore:
         KEY,
         SECRET,
         allow_loopback_http=True,
+        **sizes,  # type: ignore[arg-type]
     )
 
 
@@ -295,9 +345,13 @@ def test_big_uploads_and_missing_list_right_and_broken_answers(
 ) -> None:
     """Review PL0503_S3_V01 M2, L2, L1."""
     store = LibraryStore(tmp_path / "data", mirror=_mirror(bucket))
-    with pytest.raises(StoreError) as too_big:  # one PUT cannot carry more than 5 GiB
-        store.begin_upload("design", SHA, 5 * 1024**3 + 1)
+    # above one PUT's 5 GiB the mirror goes multipart, so the server's own cap applies
+    assert store.begin_upload("design", SHA, 5 * 1024**3 + 1)["upload_id"]
+    small = LibraryStore(tmp_path / "small", mirror=_mirror(bucket, part_size=10))
+    with pytest.raises(StoreError) as too_big:  # more than 10 000 parts: never mirrorable
+        small.begin_upload("design", SHA, 100_001)
     assert too_big.value.status == 413
+    small.close()
     bucket.no_list_right = True  # HEAD says 403 for a missing key: written anyway
     store.put_object(DATA)
     assert bucket.objects[OBJECT_KEY] == DATA
@@ -369,3 +423,38 @@ def test_the_api_brings_lost_assets_back_for_create_and_draft_update(
         server.shutdown()
         server.server_close()
         store.close()
+
+
+def test_objects_above_one_put_go_up_in_signed_parts_and_come_back(
+    bucket: MockBucket, tmp_path: Path
+) -> None:
+    mirror = _mirror(bucket, single_put_limit=1_000, part_size=2_048)
+    source = tmp_path / "big.bin"
+    source.write_bytes(DATA)
+    mirror.put_file(SHA, source)
+    assert bucket.objects[OBJECT_KEY] == DATA
+    sent = [r.split("?")[1][:11] for r in bucket.requests if "?" in r]
+    assert sent == ["uploads=", "partNumber=", "partNumber=", "partNumber=", "uploadId=up"]
+    assert not bucket.uploads
+    assert mirror.fetch_to(SHA, tmp_path / "back.bin")
+    assert (tmp_path / "back.bin").read_bytes() == DATA
+    small = tmp_path / "small.bin"  # at or below the limit: still one PUT
+    small.write_bytes(DATA[:1_000])
+    mirror.put_file(hashlib.sha256(DATA[:1_000]).hexdigest(), small)
+    assert bucket.requests[-1].startswith("PUT ") and "?" not in bucket.requests[-1]
+
+
+@pytest.mark.parametrize("failure", ["part", "completion"])
+def test_a_failed_multipart_upload_is_aborted_and_stores_nothing(
+    bucket: MockBucket, tmp_path: Path, failure: str
+) -> None:
+    mirror = _mirror(bucket, single_put_limit=1_000, part_size=2_048)
+    source = tmp_path / "big.bin"
+    source.write_bytes(DATA)
+    bucket.fail_part = 2 if failure == "part" else 0
+    bucket.complete_error = failure == "completion"
+    with pytest.raises(ObjectStoreError):
+        mirror.put_file(SHA, source)
+    assert OBJECT_KEY not in bucket.objects
+    assert not bucket.uploads  # the abort removed the stored parts
+    assert bucket.requests[-1].startswith("DELETE ")

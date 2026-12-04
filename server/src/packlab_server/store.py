@@ -27,7 +27,7 @@ from typing import Any
 
 from packlab_core.erp_contract import UNITS
 
-from .object_store import MAX_SINGLE_PUT_BYTES, ObjectStoreError, S3ObjectStore
+from .object_store import ObjectStoreError, S3ObjectStore
 
 METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 # METRIC_VERIFIED needs calibration/scale/uncertainty evidence on the revision (PL-0510);
@@ -227,7 +227,7 @@ class LibraryStore:
             return {"upload_id": None, "already_stored": True, "sha256": sha}
         if type(size) is not int or not 0 < size <= MAX_UPLOAD_BYTES:
             raise StoreError(400, "upload_size_invalid")
-        if self.mirror is not None and size > MAX_SINGLE_PUT_BYTES:
+        if self.mirror is not None and size > self.mirror.max_object_bytes:
             raise StoreError(413, "upload_too_large_for_object_store")  # could never be mirrored
         with self._uploads_lock:  # sessions only: the library database is never held here
             open_sessions = self._sweep_uploads()

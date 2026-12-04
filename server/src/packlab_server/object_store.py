@@ -6,6 +6,9 @@ object is also written to the bucket before the store answers, and an object mis
 Requests are signed with AWS Signature Version 4 using the standard library only, path-style
 (``https://host/bucket/key``) so AWS S3, MinIO and Ceph RGW all accept them. The payload hash
 sent is the object's own SHA-256, so the bucket itself refuses a body that does not match.
+An object above 5 GiB (one PUT's limit) goes up as a multipart upload: each part is signed with
+its own SHA-256 (the bucket checks every part), a failed upload is aborted, and the whole object
+is checked against its digest when it is fetched back.
 
 Settings come from the environment only (the secret never from a file in Git):
 PACKLAB_S3_ENDPOINT (https URL), PACKLAB_S3_BUCKET, PACKLAB_S3_REGION, PACKLAB_S3_ACCESS_KEY_ID,
@@ -19,16 +22,38 @@ import datetime as dt
 import hashlib
 import hmac
 import http.client
+import io
 import os
 import tempfile
 import urllib.parse
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
+from xml.sax.saxutils import escape
 
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
-MAX_SINGLE_PUT_BYTES = 5 * 1024**3  # S3 refuses one PUT above 5 GiB (no multipart yet)
+MAX_SINGLE_PUT_BYTES = 5 * 1024**3  # S3 refuses one PUT above 5 GiB: multipart beyond
+MAX_OBJECT_BYTES = 5 * 1024**4  # S3's largest object
+MAX_PARTS = 10_000
+DEFAULT_PART_BYTES = 512 * 1024**2  # 10 000 parts of 512 MiB reach the 5 TiB object limit
 _TIMEOUT_S = 60.0
+
+
+class _Readable(Protocol):
+    def read(self, size: int, /) -> bytes: ...
+
+
+class _Slice:
+    """The next ``length`` bytes of an open file, read in blocks."""
+
+    def __init__(self, handle: BinaryIO, length: int) -> None:
+        self._handle, self._left = handle, length
+
+    def read(self, size: int, /) -> bytes:
+        data = self._handle.read(min(size, self._left))
+        self._left -= len(data)
+        return data
 
 
 class ObjectStoreError(Exception):
@@ -101,6 +126,8 @@ class S3ObjectStore:
         prefix: str = "objects/",
         allow_loopback_http: bool = False,
         clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
+        single_put_limit: int = MAX_SINGLE_PUT_BYTES,
+        part_size: int = DEFAULT_PART_BYTES,
     ) -> None:
         url = urllib.parse.urlsplit(endpoint.strip())
         loopback = url.hostname in ("127.0.0.1", "::1", "localhost")
@@ -116,6 +143,9 @@ class S3ObjectStore:
         self.bucket, self.region, self.prefix = bucket, region, prefix
         self._access_key, self._secret_key = access_key, secret_key
         self._clock = clock
+        # tests lower both; S3 itself wants parts of at least 5 MiB (all but the last)
+        self.single_put_limit, self.part_size = single_put_limit, part_size
+        self.max_object_bytes = min(MAX_OBJECT_BYTES, part_size * MAX_PARTS)
 
     def _key_path(self, sha: str) -> str:
         key = f"{self.prefix}{sha[:2]}/{sha[2:4]}/{sha}"
@@ -126,17 +156,19 @@ class S3ObjectStore:
         method: str,
         sha: str,
         payload_sha256: str,
-        body: BinaryIO | None = None,
+        body: _Readable | None = None,
         length: int = 0,
+        query: str = "",
     ) -> http.client.HTTPResponse:
+        """One signed request; ``query`` must already be canonical (sorted, encoded)."""
         path = self._key_path(sha)
         amz_date = self._clock().strftime("%Y%m%dT%H%M%SZ")
-        headers = {"content-length": str(length)} if method == "PUT" else {}
+        headers = {"content-length": str(length)} if method in ("PUT", "POST") else {}
         auth = sigv4_authorization(
             method=method,
             host=self.netloc,
             path=path,
-            query="",
+            query=query,
             headers=headers,
             payload_sha256=payload_sha256,
             amz_date=amz_date,
@@ -149,7 +181,8 @@ class S3ObjectStore:
         )
         connection = connection_type(self.netloc, timeout=_TIMEOUT_S)
         try:
-            connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            target = f"{path}?{query}" if query else path
+            connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
             connection.putheader("Host", self.netloc)
             connection.putheader("x-amz-content-sha256", payload_sha256)
             connection.putheader("x-amz-date", amz_date)
@@ -183,10 +216,72 @@ class S3ObjectStore:
             if error.status != 403:  # 403: no ListBucket right, so HEAD cannot say 404; PUT
                 raise
         with Path(path).open("rb") as handle:
-            response = self._request("PUT", sha, sha, handle, os.fstat(handle.fileno()).st_size)
+            size = os.fstat(handle.fileno()).st_size
+            if size > self.max_object_bytes:
+                raise ObjectStoreError(413, "object too large for the object store")
+            if size > self.single_put_limit:
+                return self._put_multipart(sha, handle, size)
+            response = self._request("PUT", sha, sha, handle, size)
         response.read()
         if response.status != 200:
             raise ObjectStoreError(response.status, f"object store PUT failed ({response.status})")
+
+    def _put_multipart(self, sha: str, handle: BinaryIO, size: int) -> None:
+        response = self._request("POST", sha, EMPTY_SHA256, query="uploads=")
+        answer = response.read()
+        if response.status != 200:
+            raise ObjectStoreError(response.status, f"multipart start failed ({response.status})")
+        upload_id = _xml_text(answer, "UploadId")
+        upload_query = "uploadId=" + urllib.parse.quote(upload_id, safe="-_.~")
+        try:
+            etags: list[str] = []
+            for number, offset in enumerate(range(0, size, self.part_size), start=1):
+                length = min(self.part_size, size - offset)
+                handle.seek(offset)
+                digest, part = hashlib.sha256(), _Slice(handle, length)
+                for block in iter(lambda: part.read(1024 * 1024), b""):
+                    digest.update(block)
+                handle.seek(offset)
+                response = self._request(
+                    "PUT",
+                    sha,
+                    digest.hexdigest(),
+                    _Slice(handle, length),
+                    length,
+                    f"partNumber={number}&{upload_query}",
+                )
+                response.read()
+                etag = response.getheader("ETag")
+                if response.status != 200 or not etag:
+                    raise ObjectStoreError(
+                        response.status, f"multipart part {number} failed ({response.status})"
+                    )
+                etags.append(etag)
+            parts = "".join(
+                f"<Part><PartNumber>{n}</PartNumber><ETag>{escape(e)}</ETag></Part>"
+                for n, e in enumerate(etags, start=1)
+            )
+            body = f"<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>".encode()
+            response = self._request(
+                "POST",
+                sha,
+                hashlib.sha256(body).hexdigest(),
+                io.BytesIO(body),
+                len(body),
+                upload_query,
+            )
+            answer = response.read()
+            if response.status != 200 or b"<Error>" in answer:  # S3 may report errors in a 200
+                raise ObjectStoreError(
+                    response.status if response.status != 200 else 502,
+                    "multipart completion failed",
+                )
+        except BaseException:
+            try:  # leave no stored parts behind (a lifecycle rule should also expire them)
+                self._request("DELETE", sha, EMPTY_SHA256, query=upload_query).read()
+            except (ObjectStoreError, OSError, http.client.HTTPException):
+                pass
+            raise
 
     def fetch_to(self, sha: str, target: Path) -> bool:
         """Download the object into ``target`` (atomically, digest checked); False if absent."""
@@ -223,6 +318,18 @@ class S3ObjectStore:
             raise ObjectStoreError(0, "object store answer broken off") from None
         finally:
             response.close()
+
+
+def _xml_text(document: bytes, name: str) -> str:
+    """The text of the first element called ``name`` (any namespace) in a bucket answer."""
+    try:
+        root = ET.fromstring(document)
+    except ET.ParseError:
+        raise ObjectStoreError(502, "object store answer is not XML") from None
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] == name and element.text:
+            return element.text
+    raise ObjectStoreError(502, f"object store answer has no {name}")
 
 
 def from_env(env: Mapping[str, str] = os.environ) -> S3ObjectStore | None:
