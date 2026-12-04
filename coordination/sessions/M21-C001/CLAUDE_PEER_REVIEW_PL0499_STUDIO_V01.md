@@ -70,3 +70,10 @@ Remaining:
 - Nit: `self._grid.setColumnStretch(0, 1)` now appears twice in `__init__` (one is redundant).
 
 PL-0499 acceptance limits are unchanged from V01 above (Studio declaration half only; material_code editing waits for PL-0508; chemical compatibility from FormuLab PL-0511; not checked by me in the real app).
+
+## V01-R2 (PR #146, head 4787c656)
+
+Verdict: PASS. Both V01-R1 items are closed.
+
+Diff vs base 39bb238f: view -1 line (duplicate `setColumnStretch(0, 1)` removed; one remains), test +2/-1 (colour set to `"  natural "`, asserts stored colour `"natural"`).
+Reviewer-run: `test_pack_sustainability_view.py` 24 passed. Mutations: colour `.strip()` removed -> now killed (1 failed); grade `.strip()` removed -> still killed. No findings remain from V01.
