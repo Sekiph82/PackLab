@@ -18,6 +18,7 @@ from pathlib import Path
 from .api import PackLabServer
 from .auth import Authenticator, TokenRegistry
 from .erp_publisher import from_env as erp_publisher_from_env
+from .object_store import from_env as object_store_from_env
 from .oidc import JwksCache, OidcAuthenticator, fetch_jwks
 from .store import LibraryStore
 
@@ -38,7 +39,11 @@ def main(argv: list[str] | None = None) -> None:
     authenticator: Authenticator = (
         registry if args.oidc is None else oidc_from_file(args.oidc, registry)  # type: ignore[assignment]
     )
-    store = LibraryStore(args.data)
+    try:  # PL-0503: only when PACKLAB_S3_ENDPOINT is set; checked before the socket binds
+        mirror = object_store_from_env()
+    except ValueError as error:
+        parser.error(str(error))  # setting names only, never values
+    store = LibraryStore(args.data, mirror=mirror)
     try:  # PL-0514: only when PACKLAB_ERP_BASE_URL is set; checked before the socket binds
         publisher = erp_publisher_from_env(store)
     except ValueError as error:

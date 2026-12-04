@@ -106,6 +106,7 @@ class _Handler(BaseHTTPRequestHandler):
                         _shas(body),
                     ),
                 ),
+                assets=_shas(body),
             )
         elif path == "/v1/feed" and method == "GET":
             self._need(who, "read")
@@ -162,6 +163,7 @@ class _Handler(BaseHTTPRequestHandler):
                         _shas(body),
                     ),
                 ),
+                assets=_shas(body),
             )
         elif action == "/release" and method == "POST":
             self._need(who, "release")
@@ -224,8 +226,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(404, "not_found")
 
     # --- helpers -------------------------------------------------------------------------
-    def _command(self, who: Principal, request: object, run: Any) -> None:
+    def _command(
+        self, who: Principal, request: object, run: Any, assets: list[str] | None = None
+    ) -> None:
         key = self.headers.get("Idempotency-Key", "")
+        if assets:  # bucket downloads happen outside the library lock
+            self.server.store.prefetch(assets)
         status, body = self.server.store.idempotent(who.user, key, request, run)
         self._send(status, body)
 
