@@ -192,6 +192,14 @@ TURKISH: dict[str, str] = {
     "Neck finish / closure…": "Boyun bitişi / kapak dişi…",
     "Neck finish / closure": "Boyun bitişi / kapak dişi",
     "Neck finish / closure attached": "Boyun bitişi / kapak dişi eklendi",
+    "No Design Model yet: fit one first (4. Fit Design Model).": (
+        "Henüz Tasarım Modeli yok: önce bir tane oturtun (4. Tasarım Modelini oturt)."
+    ),
+    "Only available for round (revolved) bodies; this Design Model is non-round "
+    "(lofted). Fit a round Design Model first.": (
+        "Yalnızca yuvarlak (dönel) gövdelerde kullanılabilir; bu Tasarım Modeli yuvarlak "
+        "değil (loft). Önce yuvarlak bir Tasarım Modeli oturtun."
+    ),
     "T - thread crest diameter": "T - diş tepe çapı",
     "E - thread root diameter": "E - diş dip çapı",
     "I - bore diameter": "I - ağız iç çapı",

@@ -234,6 +234,10 @@ class MeasureDesignView(QWidget):
         self._choose_directory: Callable[[str], str] = lambda title: (
             QFileDialog.getExistingDirectory(self, title)
         )
+        # Visible reason under the closure button: a disabled button's tooltip is easy to miss.
+        self.closure_hint = WrapLabel("")
+        self.closure_hint.setObjectName("packlab.measure.closure-hint")
+        self.closure_hint.setWordWrap(True)
         self.project_design = WrapLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
         self.project_design.setWordWrap(True)
@@ -270,6 +274,7 @@ class MeasureDesignView(QWidget):
         design_form.addRow(self.apply_button)
         design_form.addRow(self.save_button)
         design_form.addRow(self.closure_button)
+        design_form.addRow(self.closure_hint)
 
         controls = QWidget()
         column = QVBoxLayout(controls)
@@ -492,6 +497,20 @@ class MeasureDesignView(QWidget):
             widget.setEnabled(self.design is not None)
         self.depth_mm.setEnabled(isinstance(self.design, pf.FamilyDesign))
         self.closure_button.setEnabled(isinstance(self.design, md.DesignState))
+        # A disabled button says why, so the owner never meets a dead control.
+        if self.design is None:
+            reason = tr("No Design Model yet: fit one first (4. Fit Design Model).")
+        elif not isinstance(self.design, md.DesignState):
+            reason = tr(
+                "Only available for round (revolved) bodies; this Design Model is non-round "
+                "(lofted). Fit a round Design Model first."
+            )
+        else:
+            reason = ""
+        self.closure_button.setToolTip(reason)
+        self.closure_button.setAccessibleDescription(reason)
+        self.closure_hint.setText(reason)
+        self.closure_hint.setVisible(bool(reason))
         fitting = self._fit_job is not None or self._step is not None
         self.fit_button.setEnabled(not fitting)
         if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
