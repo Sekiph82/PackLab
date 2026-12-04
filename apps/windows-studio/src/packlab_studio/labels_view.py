@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from packlab_core.label_zone import LabelZoneBoundary, LabelZoneKind
 from packlab_core.sleeve_label import SleeveLabelError, SleeveSource
 
+from .batch_render_dialog import BatchRenderDialog
 from .design_workbench import (
     DESIGN_DOCUMENT_SUFFIX,
     DesignWorkbench,
@@ -339,6 +340,12 @@ class LabelsView(QWidget):
         self.cancel_render_button.setEnabled(False)
         render_form.addRow(self.render_button)
         render_form.addRow(self.cancel_render_button)
+        # PL-0523: N prepared scene folders x M presets; needs no open Design Model.
+        self.batch_button = self._button(
+            "Batch render SKUs (Blender)…", "batch-render", self.open_batch_render
+        )
+        self.batch_dialog: BatchRenderDialog | None = None
+        render_form.addRow(self.batch_button)
         render_form.addRow(self.mockup_preview)
 
         self.status = WrapLabel("Open a Design Model to place labels.", self)
@@ -849,6 +856,16 @@ class LabelsView(QWidget):
 
         self._render_thread = threading.Thread(target=work, name="packlab-mockup", daemon=True)
         self._render_thread.start()
+
+    def open_batch_render(self) -> None:
+        if self.batch_dialog is None:
+            self.batch_dialog = BatchRenderDialog(
+                lambda title: self.choose_directory(title),
+                job_manager=self.job_manager,
+                parent=self,
+            )
+        self.batch_dialog.show()
+        self.batch_dialog.raise_()
 
     def cancel_render(self) -> None:
         job = self._mockup_job
