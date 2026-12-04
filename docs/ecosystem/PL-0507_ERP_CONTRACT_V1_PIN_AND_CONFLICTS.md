@@ -3,7 +3,21 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Current pin: 1.3.0 (2026-12-04)
+## Current pin: 1.4.0 (2026-12-04)
+
+| Field | Value |
+|---|---|
+| Version | `1.4.0` |
+| content_sha256 | `867fd5833a9ec1d95014134ac3567fe19e3086394fcbd98617c55c0d3daf90b6` |
+| Source | `Sekiph82/fmcg-erp-system` 937b5925 |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.4.0/` (`RELEASE.json` and `v1/`, every blob identical to ERP 937b5925 `contracts/`; ERP's `release.py` is not vendored, as before; 1.3.0 stays in Git history) |
+
+1.4.0 is additive: feed entity `product_barcode` (ERP GS1 product configuration: `product_id`,
+`gtin`, `barcode_type`, `packaging_level`, `carton_gtin`, `pallet_gtin`, `is_active`), in the
+change feed and snapshots. PackLab reads the GS1 symbology from it (PL-0518, see
+`docs/implementation/PL-0518_GS1_PLACEMENT.md`). Every 1.3.x payload and digest stays valid.
+
+## Pin 1.3.0 (2026-12-04, superseded by 1.4.0)
 
 | Field | Value |
 |---|---|

@@ -9,9 +9,12 @@ from pathlib import Path
 import pytest
 from tests.core.test_print_fit import BACK, _dieline
 
+from packlab_core import erp_contract as ec
 from packlab_core.erp_contract import FeedProjection
-from packlab_core.erp_sync import save_projection
+from packlab_core.erp_sync import records_of, save_projection
 from packlab_core.gs1_placement import (
+    ERP_BARCODE_TYPES,
+    ERP_UNSUPPORTED_BARCODE_TYPES,
     Gs1Error,
     Gtin,
     gs1_check_digit,
@@ -26,20 +29,54 @@ from packlab_core.print_fit import PrintElement, load_print_fit_rules
 
 COMPANY = "0b5c2f4e-7a1d-4e6b-9c3a-2f8e1d4c6a01"
 EAN13 = "4006381333931"  # widely published EAN-13 example
+REPO = Path(__file__).resolve().parents[2]
 RULES = load_print_fit_rules()  # the owner-confirmed standard defaults (PL-0519)
 
 
-def _projection(*products: tuple[str, dict[str, object], bool]) -> FeedProjection:
+# Synthetic fixture only: picks a matching ERP barcode_type for a test GTIN.
+TYPE_BY_LENGTH = {13: "EAN13", 12: "UPC_A", 14: "ITF14"}
+
+
+def _projection(
+    *products: tuple[str, dict[str, object], bool],
+    barcodes: tuple[tuple[str, dict[str, object], bool], ...] = (),
+) -> FeedProjection:
     projection = FeedProjection(COMPANY)
     for record_id, data, active in products:
         projection.records[("product", record_id)] = {"version": 3, "active": active, "data": data}
+    for record_id, data, active in barcodes:
+        projection.records[("product_barcode", record_id)] = {
+            "version": 5,
+            "active": active,
+            "data": data,
+        }
     return projection
 
 
-def _gtin(value: str = EAN13) -> Gtin:
-    return gtin_from_projection(
-        _projection(("p-1", {"sku": "SKU-1", "barcode": value}, True)), "SKU-1"
-    )
+def _barcode(gtin: object = EAN13, **changes: object) -> dict[str, object]:
+    """A contract 1.4.0 product_barcode data payload for product p-1."""
+    default = TYPE_BY_LENGTH.get(len(gtin) if isinstance(gtin, str) else 13, "EAN13")
+    data: dict[str, object] = {
+        "product_id": "p-1",
+        "gtin": gtin,
+        "barcode_type": default,
+        "packaging_level": "UNIT",
+        "carton_gtin": None,
+        "pallet_gtin": None,
+        "is_active": True,
+    }
+    return {**data, **changes}
+
+
+def _with_barcode(*barcodes: dict[str, object]) -> FeedProjection:
+    product = ("p-1", {"sku": "SKU-1", "barcode": EAN13}, True)
+    return _projection(product, barcodes=tuple((f"b-{i}", b, True) for i, b in enumerate(barcodes)))
+
+
+def _gtin(value: object = EAN13, *, level: str | None = None, **changes: object) -> Gtin:
+    value = changes.pop("gtin", value)
+    projection = _with_barcode(_barcode(value, **changes))
+    return gtin_from_projection(projection, "SKU-1", level=level)
 
 
 def _results(placement: object) -> dict[str, tuple[bool, str | None]]:
@@ -77,12 +114,17 @@ def test_refusals(value: object, code: str) -> None:
 def test_projection_refusals_and_provenance() -> None:
     gtin = _gtin()
     assert (gtin.value, gtin.product_record_id, gtin.product_version) == (EAN13, "p-1", 3)
-    assert gtin.source == "erp_projection:product.data.barcode"
-    no_barcode = _projection(("p-1", {"sku": "SKU-1"}, True))
-    with pytest.raises(Gs1Error, match="^gtin_missing_in_erp_projection$"):
-        gtin_from_projection(no_barcode, "SKU-1")
+    assert (gtin.barcode_record_id, gtin.barcode_record_version) == ("b-0", 5)
+    assert (gtin.barcode_type, gtin.symbology.name, gtin.packaging_level) == (
+        "EAN13",
+        "EAN-13",
+        "UNIT",
+    )
+    assert gtin.source == "erp_projection:product_barcode.data.gtin"
+    assert gtin.barcode_type_source == "erp_projection:product_barcode.data.barcode_type"
+    no_record = _projection(("p-1", {"sku": "SKU-1", "barcode": EAN13}, True))
     inactive = _projection(("p-1", {"sku": "SKU-1", "barcode": EAN13}, False))
-    for projection, sku in ((inactive, "SKU-1"), (no_barcode, "SKU-2")):
+    for projection, sku in ((inactive, "SKU-1"), (no_record, "SKU-2")):
         with pytest.raises(Gs1Error, match="^erp_product_missing_in_projection$"):
             gtin_from_projection(projection, sku)
     twice = _projection(
@@ -96,12 +138,162 @@ def test_projection_refusals_and_provenance() -> None:
         place_gs1_symbol(EAN13, _dieline("PLANAR_RECTANGULAR", BACK), x_mm=20, y_mm=10)  # type: ignore[arg-type]
 
 
+def test_contract_1_3_product_without_barcode_record_is_refused() -> None:
+    """A 1.3.x product carries only data.barcode: no symbology is inferred from it."""
+    product = ("p-1", {"sku": "SKU-1", "barcode": EAN13}, True)
+    cases = (
+        _projection(product),
+        _projection(product, barcodes=(("b-0", _barcode(), False),)),  # tombstoned record
+        _projection(product, barcodes=(("b-0", _barcode(is_active=False), True),)),
+        _projection(product, barcodes=(("b-0", _barcode(product_id="p-9"), True),)),
+    )
+    for projection in cases:
+        with pytest.raises(Gs1Error, match="^erp_barcode_record_missing$"):
+            gtin_from_projection(projection, "SKU-1")
+    with pytest.raises(Gs1Error, match="^erp_barcode_record_ambiguous$"):
+        gtin_from_projection(_with_barcode(_barcode(), _barcode()), "SKU-1")
+
+
+@pytest.mark.parametrize("kind", ["GS1_128", "GS1_DATAMATRIX", "CODE128", "QR_CODE"])
+def test_unsupported_erp_barcode_types_are_refused(kind: str) -> None:
+    with pytest.raises(Gs1Error, match=f"^symbology_not_supported:{kind}$"):
+        _gtin(barcode_type=kind)
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"gtin": None}, "gtin_missing_in_erp_projection"),
+        ({"barcode_type": None}, "barcode_type_invalid"),
+        ({"barcode_type": "EAN8"}, "barcode_type_invalid"),
+        ({"packaging_level": None}, "packaging_level_invalid"),
+        ({"packaging_level": "CASE"}, "packaging_level_invalid"),
+        # the recorded type decides; a GTIN of another length is refused, not re-typed
+        ({"barcode_type": "UPC_A"}, "gtin_does_not_match_barcode_type"),
+        ({"barcode_type": "ITF14"}, "gtin_does_not_match_barcode_type"),
+        ({"gtin": "036000291452", "barcode_type": "EAN13"}, "gtin_does_not_match_barcode_type"),
+        ({"gtin": "96385074", "barcode_type": "EAN13"}, "gtin_does_not_match_barcode_type"),
+        # carton/pallet GTINs carry no symbology in 1.4.0: never a fallback for a null gtin
+        (
+            {"gtin": None, "packaging_level": "CARTON", "carton_gtin": "15400141288763"},
+            "gtin_missing_in_erp_projection",
+        ),
+        (
+            {"gtin": None, "packaging_level": "PALLET", "pallet_gtin": "09590000000007"},
+            "gtin_missing_in_erp_projection",
+        ),
+    ],
+)
+def test_barcode_record_refusals(changes: dict[str, object], code: str) -> None:
+    with pytest.raises(Gs1Error, match=f"^{code}$"):
+        _gtin(**changes)
+
+
+@pytest.mark.parametrize(
+    ("changes", "value", "symbology", "level"),
+    [
+        ({}, EAN13, "EAN-13", "UNIT"),
+        ({"gtin": "036000291452"}, "036000291452", "UPC-A", "UNIT"),
+        ({"gtin": "15400141288763"}, "15400141288763", "ITF-14", "UNIT"),
+        ({"packaging_level": "INNER_PACK"}, EAN13, "EAN-13", "INNER_PACK"),
+        # data.gtin is the record's own item at its level; the carton column is never read
+        (
+            {"gtin": "15400141288763", "packaging_level": "CARTON", "carton_gtin": "1234567890128"},
+            "15400141288763",
+            "ITF-14",
+            "CARTON",
+        ),
+        (
+            {
+                "gtin": "09590000000007",
+                "packaging_level": "PALLET",
+                "pallet_gtin": "15400141288763",
+            },
+            "09590000000007",
+            "ITF-14",
+            "PALLET",
+        ),
+    ],
+)
+def test_symbol_is_data_gtin_with_its_barcode_type(
+    changes: dict[str, object], value: str, symbology: str, level: str
+) -> None:
+    gtin = _gtin(**changes)
+    assert (gtin.value, gtin.symbology.name, gtin.packaging_level) == (value, symbology, level)
+    assert gtin.source == "erp_projection:product_barcode.data.gtin"
+    assert gs1_symbol(gtin).symbology.name == symbology
+    assert _gtin(level=level, **changes).value == value  # asking for the recorded level is fine
+
+
+@pytest.mark.parametrize("asked", ["CARTON", "PALLET", "INNER_PACK"])
+def test_symbol_of_another_level_is_refused(asked: str) -> None:
+    """A UNIT record with carton/pallet GTINs: ERP records no symbology for them."""
+    changes = {"carton_gtin": "15400141288763", "pallet_gtin": "09590000000007"}
+    with pytest.raises(Gs1Error, match=f"^symbology_not_recorded_for_level:{asked}$"):
+        _gtin(level=asked, **changes)
+    assert _gtin(level="UNIT", **changes).value == EAN13
+
+
+def test_erp_data_keys_do_not_overwrite_record_ids() -> None:
+    """Review LOW-5: record id and version come from the projection key, not from data."""
+    spoof = {"feed_record_id": "spoof", "feed_version": 99, "record_id": "x", "version": 7}
+    projection = _projection(
+        ("p-1", {"sku": "SKU-1", **spoof}, True),
+        barcodes=(("b-0", {**_barcode(), **spoof}, True),),
+    )
+    gtin = gtin_from_projection(projection, "SKU-1")
+    assert (gtin.product_record_id, gtin.product_version) == ("p-1", 3)
+    assert (gtin.barcode_record_id, gtin.barcode_record_version) == ("b-0", 5)
+    for sku in ("spoof", "x"):
+        with pytest.raises(Gs1Error, match="^erp_product_missing_in_projection$"):
+            gtin_from_projection(projection, sku)
+
+
+def test_records_of_keeps_a_payload_version() -> None:
+    """Review V02 LOW-1: a payload field named version (supplier_price) is not hidden."""
+    projection = FeedProjection(COMPANY)
+    projection.records[("supplier_price", "sp-1")] = {
+        "version": 4,
+        "active": True,
+        "data": {"version": 2, "record_id": "own"},
+    }
+    (row,) = records_of(projection, "supplier_price")
+    assert (row["version"], row["record_id"]) == (2, "own")
+    assert (row["feed_version"], row["feed_record_id"]) == (4, "sp-1")
+
+
+def test_raw_gtin_needs_an_explicit_symbology() -> None:
+    with pytest.raises(Gs1Error, match="^symbology_missing$"):
+        gs1_symbol(EAN13)
+    with pytest.raises(Gs1Error, match="^gtin_does_not_match_barcode_type$"):
+        gs1_symbol(EAN13, symbology="UPC-A")
+    with pytest.raises(Gs1Error, match="^symbology_invalid$"):
+        gs1_symbol(EAN13, symbology="EAN13")
+
+
+def test_pinned_contract_is_1_4_0_with_product_barcode() -> None:
+    root = ec.contract_root(REPO)
+    ec.verify_vendored_contract(REPO)  # PackLab's own recomputation of the release hash
+    assert (ec.CONTRACT_VERSION, root.name) == ("1.4.0", "povu-ecosystem-1.4.0")
+    assert ec.CONTRACT_CONTENT_SHA256 == (
+        "867fd5833a9ec1d95014134ac3567fe19e3086394fcbd98617c55c0d3daf90b6"
+    )
+    assert ec.release_hash(root / "v1") == ec.CONTRACT_CONTENT_SHA256
+    schema = json.loads((root / "v1" / "povu-contract.schema.json").read_text("utf-8"))
+    entity = schema["$defs"]["entity"]
+    assert "product_barcode" in entity["enum"]
+    for kind in (*ERP_BARCODE_TYPES, *ERP_UNSUPPORTED_BARCODE_TYPES):
+        assert kind in entity["description"]  # every ERP barcode_type is handled or refused
+    for level in ("UNIT", "INNER_PACK", "CARTON", "PALLET"):
+        assert level in entity["description"]
+
+
 def test_ean13_module_pattern_reference() -> None:
     # Hand-built from the EAN-13 tables: first digit 4 -> parity LGLLGG.
     left = ["0001101", "0100111", "0101111", "0111101", "0001001", "0110011"]  # 0L 0G 6L 3L 8G 1G
     right = ["1000010"] * 3 + ["1110100", "1000010", "1100110"]  # R: 3 3 3 9 3 1
     expected = "101" + "".join(left) + "01010" + "".join(right) + "101"
-    symbol = gs1_symbol(EAN13)
+    symbol = gs1_symbol(EAN13, symbology="EAN-13")
     assert symbol.pattern == expected and len(expected) == 95
     assert symbol.pattern.count("01") + symbol.pattern.startswith("1") == 30  # 30 bars
 
@@ -133,7 +325,9 @@ def test_ean13_every_table_entry_against_reference() -> None:
             (REF_L if p == "L" else REF_G)[int(d)] for d, p in zip(gtin[1:7], parity, strict=True)
         )
         right = "".join(REF_R[int(d)] for d in gtin[7:])
-        assert gs1_symbol(gtin).pattern == "101" + left + "01010" + right + "101", gtin
+        assert (
+            gs1_symbol(gtin, symbology="EAN-13").pattern == "101" + left + "01010" + right + "101"
+        ), gtin
         used |= {(p, d) for d, p in zip(gtin[1:7], parity, strict=True)}
         used |= {("R", d) for d in gtin[7:]}
     assert {gtin[0] for gtin in EAN13_ALL_TABLES} == set("0123456789")  # all parity rows
@@ -144,21 +338,21 @@ def test_upca_ean8_itf14_reference_patterns() -> None:
     # UPC-A 036000291452: left 0 3 6 0 0 0 in set A, right 2 9 1 4 5 2 in set C
     upc = ("101" "0001101" "0111101" "0101111" "0001101" "0001101" "0001101" "01010"
            "1101100" "1110100" "1100110" "1011100" "1001110" "1101100" "101")  # fmt: skip
-    assert gs1_symbol("036000291452").pattern == upc
+    assert gs1_symbol("036000291452", symbology="UPC-A").pattern == upc
     # EAN-8 96385074: left 9 6 3 8 in set A, right 5 0 7 4 in set C
     ean8 = ("101" "0001011" "0101111" "0111101" "0110111" "01010"
             "1001110" "1110010" "1000100" "1011100" "101")  # fmt: skip
-    assert gs1_symbol("96385074").pattern == ean8
+    assert gs1_symbol("96385074", symbology="EAN-8").pattern == ean8
     # ITF-14 15400141288763: start nnnn, pairs (1,5) (4,0) (0,1) (4,1) (2,8) (8,7) (6,3) with
     # bars from the first and spaces from the second digit interleaved, stop wnn
     itf = ("nnnn" "wwnnnwnnwn" "nnnnwwnwwn" "nwnnwnwnnw" "nwnnwnnnww" "nwwnnnnwwn"
            "wnnnnnwwnw" "nwwwwnnnnn" "wnn")  # fmt: skip
     expected = tuple(2.5 if c == "w" else 1.0 for c in itf)
-    assert gs1_symbol("15400141288763").elements == expected
+    assert gs1_symbol("15400141288763", symbology="ITF-14").elements == expected
     # ITF-14 09590000000007 adds digit 9: pairs (0,9) (5,9) (0,0) x4 (0,7)
     itf9 = "nnnnnnnwwnwwnnwnnwwnnwnn" + "nnnnwwwwnn" * 4 + "nnnnwnwwnwwnn"
     expected9 = tuple(2.5 if c == "w" else 1.0 for c in itf9)
-    assert gs1_symbol("09590000000007").elements == expected9
+    assert gs1_symbol("09590000000007", symbology="ITF-14").elements == expected9
 
 
 @pytest.mark.parametrize(
@@ -166,7 +360,7 @@ def test_upca_ean8_itf14_reference_patterns() -> None:
     [(0.8, 0.264, 29.832, 18.28), (1.0, 0.33, 37.29, 22.85), (2.0, 0.66, 74.58, 45.7)],
 )
 def test_ean13_dimensions(mag: float, x_dim: float, width_qz: float, height: float) -> None:
-    symbol = gs1_symbol(EAN13, mag)
+    symbol = gs1_symbol(EAN13, mag, symbology="EAN-13")
     assert symbol.x_dim_mm == pytest.approx(x_dim)
     assert symbol.modules == 95
     assert (symbol.quiet_left_mm, symbol.quiet_right_mm) == pytest.approx((11 * x_dim, 7 * x_dim))
@@ -175,16 +369,18 @@ def test_ean13_dimensions(mag: float, x_dim: float, width_qz: float, height: flo
 
 def test_other_symbologies_at_100_percent() -> None:
     upc, ean8, itf = (
-        gs1_symbol("036000291452"),
-        gs1_symbol("96385074"),
-        gs1_symbol("15400141288763"),
+        gs1_symbol("036000291452", symbology="UPC-A"),
+        gs1_symbol("96385074", symbology="EAN-8"),
+        gs1_symbol("15400141288763", symbology="ITF-14"),
     )
     assert (upc.symbology.name, upc.modules, upc.overall_mm) == (
         "UPC-A",
         95,
         pytest.approx((37.29, 22.85)),
     )
-    assert upc.pattern == gs1_symbol("0" + "036000291452").pattern  # UPC-A = EAN-13 with a 0
+    assert (
+        upc.pattern == gs1_symbol("0036000291452", symbology="EAN-13").pattern
+    )  # UPC-A = EAN-13 with a 0
     assert (ean8.symbology.name, ean8.modules) == ("EAN-8", 67)
     assert ean8.overall_mm == pytest.approx((26.73, 18.23))
     assert (itf.symbology.name, itf.modules) == ("ITF-14", 120.5)  # 48 + 29 * 2.5
@@ -193,7 +389,7 @@ def test_other_symbologies_at_100_percent() -> None:
         _ = itf.pattern
     for bad in (0.0, -1.0, math.nan, True):
         with pytest.raises(Gs1Error, match="gs1_magnification_invalid"):
-            gs1_symbol(EAN13, bad)  # type: ignore[arg-type]
+            gs1_symbol(EAN13, bad, symbology="EAN-13")  # type: ignore[arg-type]
 
 
 def test_flat_placement_passes_and_emits_vector_geometry() -> None:
@@ -213,6 +409,9 @@ def test_flat_placement_passes_and_emits_vector_geometry() -> None:
     record = placement.as_dict()
     assert record["result"] == "PASS" and record["gs1_verified"] is False
     assert record["erp_product_record_id"] == "p-1"
+    assert (record["erp_barcode_record_id"], record["erp_barcode_record_version"]) == ("b-0", 5)
+    assert (record["erp_barcode_type"], record["packaging_level"]) == ("EAN13", "UNIT")
+    assert record["barcode_type_source"] == "erp_projection:product_barcode.data.barcode_type"
 
 
 def test_quiet_zone_and_min_x_failures() -> None:
@@ -290,10 +489,14 @@ def test_itf14_bearer_frame_and_quiet_zone() -> None:
 
 def test_cli_reads_saved_projection(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "erp-projection.json"
-    save_projection(_projection(("p-1", {"sku": "SKU-1", "barcode": EAN13}, True)), path)
+    save_projection(_with_barcode(_barcode()), path)
     assert main(["--projection", str(path), "--company", COMPANY, "--sku", "SKU-1"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert (out["gtin"], out["symbology"], out["overall_mm"]) == (EAN13, "EAN-13", [37.29, 22.85])
+    assert (out["erp_barcode_record_id"], out["erp_barcode_type"]) == ("b-0", "EAN13")
+    save_projection(_projection(("p-1", {"sku": "SKU-1", "barcode": EAN13}, True)), path)
+    assert main(["--projection", str(path), "--company", COMPANY, "--sku", "SKU-1"]) == 2
+    assert "erp_barcode_record_missing" in capsys.readouterr().err
     assert main(["--projection", str(path), "--company", COMPANY, "--sku", "NOPE"]) == 2
     assert "erp_product_missing_in_projection" in capsys.readouterr().err
     assert (

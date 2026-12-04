@@ -85,14 +85,14 @@ def _evidence(**kw: Any) -> dict[str, Any]:
     return ec.revision_evidence_payload(**values)
 
 
-# --- contract 1.3.0 vendoring -------------------------------------------------------------
+# --- contract 1.3.0 defs (still in the 1.4.0 pin, see test_gs1_placement) -----------------
 
 
-def test_pinned_contract_is_1_3_0_with_the_new_defs() -> None:
-    assert ec.CONTRACT_VERSION == "1.3.0"
-    assert ec.CONTRACT_CONTENT_SHA256 == (
-        "683ff8641514866e5267cd0c96d90e1c7f3657f06f07dafda56eea1987ab48a5"
-    )
+def test_pinned_contract_keeps_the_1_3_0_defs() -> None:
+    release = json.loads((V1.parent / "RELEASE.json").read_text("utf-8"))
+    assert {"version": "1.3.0", "released_at": "2026-12-04", "erp_commit": "6b0dff2d",
+            "content_sha256": "683ff8641514866e5267cd0c96d90e1c7f3657f06f07dafda56eea1987ab48a5",
+            } in release["previous"]  # fmt: skip
     schema = json.loads((V1 / "povu-contract.schema.json").read_text("utf-8"))
     assert {"packaging_qc_result_payload", "packaging_revision_evidence_payload"} <= set(
         schema["$defs"]

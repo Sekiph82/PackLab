@@ -21,11 +21,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 CONTRACT_NAME = "povu-ecosystem"
-CONTRACT_VERSION = "1.3.0"
-CONTRACT_CONTENT_SHA256 = "683ff8641514866e5267cd0c96d90e1c7f3657f06f07dafda56eea1987ab48a5"
-CONTRACT_SOURCE = (
-    "Sekiph82/fmcg-erp-system contracts/ (release 1.3.0 at fa16a930, unchanged in 6b0dff2d)"
-)
+CONTRACT_VERSION = "1.4.0"
+CONTRACT_CONTENT_SHA256 = "867fd5833a9ec1d95014134ac3567fe19e3086394fcbd98617c55c0d3daf90b6"
+CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release 1.4.0 at 937b5925)"
 CONTRACT_DIRNAME = f"{CONTRACT_NAME}-{CONTRACT_VERSION}"
 
 UNITS = frozenset(
