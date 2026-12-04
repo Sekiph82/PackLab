@@ -1,13 +1,16 @@
 """GS1 symbol from the ERP projection, placed on a Design Model label panel (PL-0518).
 
-1. GTIN source: the ERP product record's ``data.barcode`` in the local ERP projection
-   (``erp_sync``); ERP owns the GTIN (the owner's GS1 allocation). The field path is an
-   assumption pending the ERP product-GS1 contract (``ProductGS1Config``); ERP
-   ``barcode_type`` is not read, the symbology follows the GTIN length. A missing product or
-   barcode, a non-digit value, a wrong length, an all-zero GTIN or a wrong GS1 mod-10 check
-   digit is refused; no GTIN is ever invented or defaulted.
-2. Symbol: GTIN-13 -> EAN-13, GTIN-12 -> UPC-A, GTIN-8 -> EAN-8, GTIN-14 -> ITF-14 (with a
-   bearer frame). Module pattern and size at a magnification (see ``SYMBOLOGIES``).
+1. GTIN and symbology source: the active ERP ``product_barcode`` record of the product
+   (contract 1.4.0, ERP 937b5925) in the local ERP projection (``erp_sync``); ERP owns both
+   (the owner's GS1 allocation). The GTIN follows ``packaging_level`` (UNIT -> ``gtin``,
+   CARTON -> ``carton_gtin``, PALLET -> ``pallet_gtin``) and the symbol is the recorded
+   ``barcode_type``; the GTIN length is only a consistency check. A missing product or
+   barcode record, an unsupported type or level, a missing GTIN, a non-digit value, a wrong
+   length, an all-zero GTIN or a wrong GS1 mod-10 check digit is refused; no GTIN or symbology
+   is ever invented, defaulted or taken from ``product.data.barcode``.
+2. Symbol: ERP EAN13 -> EAN-13, UPC_A -> UPC-A, ITF14 -> ITF-14 (with a bearer frame).
+   Module pattern and size at a magnification (see ``SYMBOLOGIES``; EAN-8 has no ERP type
+   and is only reachable for a raw GTIN with an explicit symbology).
 3. Placement on the lay-flat panel of a label dieline (``print_fit.panel_from_label_dieline``):
    the bar area becomes a ``print_fit`` BARCODE element so the PL-0519 checks run unchanged,
    plus symbology-exact GS1 checks (per-side quiet zone, X range, wrap arc, ITF-14 frame).
@@ -47,7 +50,13 @@ from .print_fit import (
 )
 
 GS1_PLACEMENT_CONTRACT = "packlab.gs1-placement.v1"
-GTIN_SOURCE_FIELD = "erp_projection:product.data.barcode"
+BARCODE_ENTITY = "product_barcode"  # contract 1.4.0
+BARCODE_TYPE_SOURCE = "erp_projection:product_barcode.data.barcode_type"
+# ERP barcode_type -> PackLab symbology; the other contract types are refused (not drawn here).
+ERP_BARCODE_TYPES = {"EAN13": "EAN-13", "UPC_A": "UPC-A", "ITF14": "ITF-14"}
+ERP_UNSUPPORTED_BARCODE_TYPES = frozenset({"GS1_128", "GS1_DATAMATRIX", "CODE128", "QR_CODE"})
+# packaging_level -> the record field holding that level's GTIN; INNER_PACK has none.
+GTIN_FIELD_BY_LEVEL = {"UNIT": "gtin", "CARTON": "carton_gtin", "PALLET": "pallet_gtin"}
 Orientation = Literal["PICKET_FENCE", "LADDER"]
 
 
@@ -80,7 +89,7 @@ SYMBOLOGIES = {
     "EAN-8": Symbology("EAN-8", 8, 0.330, 0.264, 0.660, 7, 7, 18.23, True),
     "ITF-14": Symbology("ITF-14", 14, 1.016, 0.495, 1.016, 10, 10, 31.75, False),
 }
-_BY_LENGTH = {s.gtin_length: s for s in SYMBOLOGIES.values()}
+_GTIN_LENGTHS = frozenset(s.gtin_length for s in SYMBOLOGIES.values())
 ITF14_WIDE_RATIO = 2.5  # PackLab choice inside GS1's 2.25-3.0 wide:narrow range
 ITF14_BEARER_100_MM = 4.83  # scaled with X (PackLab choice)
 
@@ -99,14 +108,22 @@ _ITF = ("nnwwn", "wnnnw", "nwnnw", "wwnnn", "nnwnw",
 
 @dataclass(frozen=True, slots=True)
 class Gtin:
+    """A GTIN with its symbology, both read from one ERP ``product_barcode`` record."""
+
     value: str
+    symbology_name: str  # key of SYMBOLOGIES
     product_record_id: str
     product_version: int
-    source: str = GTIN_SOURCE_FIELD
+    barcode_record_id: str
+    barcode_record_version: int
+    barcode_type: str  # the ERP value, e.g. EAN13
+    packaging_level: str
+    source: str  # e.g. erp_projection:product_barcode.data.gtin
+    barcode_type_source: str = BARCODE_TYPE_SOURCE
 
     @property
     def symbology(self) -> Symbology:
-        return _BY_LENGTH[len(self.value)]
+        return SYMBOLOGIES[self.symbology_name]
 
 
 def gs1_check_digit(body: str) -> int:
@@ -120,7 +137,7 @@ def validate_gtin(value: object) -> str:
         raise Gs1Error("gtin_missing_in_erp_projection")
     if not isinstance(value, str) or not value.isascii() or not value.isdigit():
         raise Gs1Error("gtin_characters_invalid")  # an int would have lost leading zeros
-    if len(value) not in _BY_LENGTH:
+    if len(value) not in _GTIN_LENGTHS:
         raise Gs1Error("gtin_length_invalid")
     if not value.strip("0"):
         raise Gs1Error("gtin_reserved")  # all zeros passes mod-10 but GS1 never allocates it
@@ -129,8 +146,19 @@ def validate_gtin(value: object) -> str:
     return value
 
 
+def _symbology_for(value: str, symbology_name: str) -> Symbology:
+    """The recorded symbology; the GTIN length only has to agree with it."""
+    sym = SYMBOLOGIES.get(symbology_name)
+    if sym is None:
+        raise Gs1Error("symbology_invalid")
+    if len(value) != sym.gtin_length:
+        raise Gs1Error("gtin_does_not_match_barcode_type")
+    return sym
+
+
 def gtin_from_projection(projection: FeedProjection, sku: str) -> Gtin:
-    """GTIN of the active ERP product whose ``sku`` (or record id) is ``sku``."""
+    """GTIN and symbology of the active ERP product whose ``sku`` (or record id) is ``sku``,
+    from its active ``product_barcode`` record."""
     matches = [
         r for r in records_of(projection, "product") if sku in (r.get("sku"), r["record_id"])
     ]
@@ -138,8 +166,40 @@ def gtin_from_projection(projection: FeedProjection, sku: str) -> Gtin:
         raise Gs1Error("erp_product_missing_in_projection")
     if len(matches) > 1:
         raise Gs1Error("erp_product_ambiguous_in_projection")
-    (record,) = matches
-    return Gtin(validate_gtin(record.get("barcode")), record["record_id"], record["version"])
+    (product,) = matches
+    barcodes = [
+        r
+        for r in records_of(projection, BARCODE_ENTITY)
+        if r.get("product_id") == product["record_id"] and r.get("is_active") is True
+    ]
+    if not barcodes:
+        raise Gs1Error("erp_barcode_record_missing")  # 1.3.x data: no symbology to read
+    if len(barcodes) > 1:
+        raise Gs1Error("erp_barcode_record_ambiguous")
+    (record,) = barcodes
+    barcode_type = record.get("barcode_type")
+    if barcode_type in ERP_UNSUPPORTED_BARCODE_TYPES:
+        raise Gs1Error(f"symbology_not_supported:{barcode_type}")
+    if barcode_type not in ERP_BARCODE_TYPES:
+        raise Gs1Error("barcode_type_invalid")
+    level = record.get("packaging_level")
+    if not isinstance(level, str) or level not in GTIN_FIELD_BY_LEVEL:
+        raise Gs1Error(f"packaging_level_not_supported:{level}")
+    field = GTIN_FIELD_BY_LEVEL[level]
+    value = validate_gtin(record.get(field))
+    symbology_name = ERP_BARCODE_TYPES[barcode_type]
+    _symbology_for(value, symbology_name)
+    return Gtin(
+        value,
+        symbology_name,
+        product["record_id"],
+        product["version"],
+        record["record_id"],
+        record["version"],
+        barcode_type,
+        level,
+        f"erp_projection:{BARCODE_ENTITY}.data.{field}",
+    )
 
 
 # --- 2. Symbol data -----------------------------------------------------------------------
@@ -219,8 +279,19 @@ def itf14_elements(gtin: str, wide: float = ITF14_WIDE_RATIO) -> tuple[float, ..
     return (*out, wide, 1.0, 1.0)  # stop: wide bar, narrow space, narrow bar
 
 
-def gs1_symbol(gtin: Gtin | str, magnification: float = 1.0) -> Gs1Symbol:
-    value = validate_gtin(gtin.value if isinstance(gtin, Gtin) else gtin)
+def gs1_symbol(
+    gtin: Gtin | str, magnification: float = 1.0, *, symbology: str | None = None
+) -> Gs1Symbol:
+    """Symbol of an ERP ``Gtin`` (its recorded symbology), or of a raw GTIN string with an
+    explicit ``symbology`` (a SYMBOLOGIES key); the GTIN length is never the decision."""
+    name: str | None
+    if isinstance(gtin, Gtin):
+        value, name = validate_gtin(gtin.value), gtin.symbology_name
+    else:
+        value, name = validate_gtin(gtin), symbology
+    if name is None:
+        raise Gs1Error("symbology_missing")
+    sym = _symbology_for(value, name)
     if (
         isinstance(magnification, bool)
         or not isinstance(magnification, int | float)
@@ -228,7 +299,6 @@ def gs1_symbol(gtin: Gtin | str, magnification: float = 1.0) -> Gs1Symbol:
         or magnification <= 0.0
     ):
         raise Gs1Error("gs1_magnification_invalid")
-    sym = _BY_LENGTH[len(value)]
     x_dim = round(sym.nominal_x_mm * magnification, 6)
     if sym.name == "ITF-14":
         elements = itf14_elements(value)
@@ -276,6 +346,11 @@ class Gs1Placement:
             "gtin_source": self.gtin.source,
             "erp_product_record_id": self.gtin.product_record_id,
             "erp_product_version": self.gtin.product_version,
+            "erp_barcode_record_id": self.gtin.barcode_record_id,
+            "erp_barcode_record_version": self.gtin.barcode_record_version,
+            "erp_barcode_type": self.gtin.barcode_type,
+            "barcode_type_source": self.gtin.barcode_type_source,
+            "packaging_level": self.gtin.packaging_level,
             "symbology": self.symbol.symbology.name,
             "magnification": self.symbol.magnification,
             "x_dim_mm": self.symbol.x_dim_mm,
@@ -428,7 +503,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     width, height = symbol.overall_mm
     print(json.dumps({
         "gtin": gtin.value, "gtin_source": gtin.source,
-        "erp_product_record_id": gtin.product_record_id, "symbology": symbol.symbology.name,
+        "erp_product_record_id": gtin.product_record_id,
+        "erp_barcode_record_id": gtin.barcode_record_id,
+        "erp_barcode_record_version": gtin.barcode_record_version,
+        "erp_barcode_type": gtin.barcode_type, "packaging_level": gtin.packaging_level,
+        "symbology": symbol.symbology.name,
         "x_dim_mm": symbol.x_dim_mm, "bars_width_mm": round(symbol.bars_width_mm, 4),
         "bar_height_mm": round(symbol.bar_height_mm, 4),
         "overall_mm": [round(width, 4), round(height, 4)],

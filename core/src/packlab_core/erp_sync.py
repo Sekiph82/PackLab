@@ -211,7 +211,7 @@ def records_of(
     With ``active_only=False`` deactivated records appear only if PackLab saw them before their
     tombstone through the feed; a snapshot carries only records that are active."""
     return [
-        {"record_id": record_id, "version": value["version"], **value["data"]}
+        {**value["data"], "record_id": record_id, "version": value["version"]}  # key wins
         for (kind, record_id), value in sorted(projection.records.items())
         if kind == entity and (value["active"] or not active_only)
     ]
