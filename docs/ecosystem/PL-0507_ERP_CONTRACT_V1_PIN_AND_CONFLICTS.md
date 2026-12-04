@@ -3,7 +3,20 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Current pin: 1.2.1 (2026-12-01)
+## Current pin: 1.3.0 (2026-12-04)
+
+| Field | Value |
+|---|---|
+| Version | `1.3.0` |
+| content_sha256 | `683ff8641514866e5267cd0c96d90e1c7f3657f06f07dafda56eea1987ab48a5` |
+| Source | `Sekiph82/fmcg-erp-system` fa16a930 (contracts unchanged in 6b0dff2d) |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.3.0/` (Git tree identical to ERP `contracts/v1`; 1.2.1 stays in Git history) |
+
+1.3.0 is additive: commands `packaging_spec.qc_result` and `packaging_spec.revision_evidence`
+(see `docs/implementation/PL-0520_0521_ERP_QC_AND_REVISION_EVIDENCE.md`). Every 1.2.x payload
+and digest stays valid.
+
+## Pin 1.2.1 (2026-12-01, superseded by 1.3.0)
 
 | Field | Value |
 |---|---|

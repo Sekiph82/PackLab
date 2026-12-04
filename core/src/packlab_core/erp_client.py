@@ -32,7 +32,12 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .erp_contract import ErpContractError, artifact_ref, artifact_upload_request
+from .erp_contract import (
+    ErpContractError,
+    artifact_ref,
+    artifact_upload_request,
+    command_refusal,
+)
 from .load_plan import LOAD_PLAN_PATH, LoadPlan, parse_load_plan
 
 ERP_AUDIENCE = "povu-erp-api"
@@ -45,6 +50,7 @@ STEP_UP_MAX_AGE_S = 300
 RELEASES_PATH = "/api/v1/ecosystem/packaging-releases"
 UPLOAD_REQUESTS_PATH = "/api/v1/ecosystem/artifacts/upload-requests"
 FEED_PATH = "/api/v1/sync/feed"
+COMMANDS_PATH = "/api/v1/sync/commands"  # service scope commands.write
 SNAPSHOTS_PATH = "/api/v1/sync/snapshots"
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _SUCCESS = (200, 201)
@@ -64,6 +70,30 @@ class ErpRequestError(ErpContractError):
         self.detail = detail
         self.retryable = retryable
         self.correlation_id = correlation_id
+
+
+class ErpCommandRejected(ErpRequestError):
+    """ERP accepted and stored a command but answered ``status: rejected``. ``code`` is the
+    contract code (409-type refusals -> version_conflict, 422-type -> validation_failed,
+    forbidden); ``reason`` the PackLab reason (e.g. digest_mismatch, inspection_conflict,
+    unknown_dimension) and ``result`` the stored command_result. A replay returns the same.
+
+    ``status`` is a code mapped from the contract code (409/422/403), not the wire status: the
+    ERP answered this stored ``rejected`` result with HTTP 200."""
+
+    _STATUS = {"version_conflict": 409, "validation_failed": 422, "forbidden": 403}
+
+    def __init__(self, result: Mapping[str, Any], code: str, reason: str) -> None:
+        error = result.get("error") or {}
+        super().__init__(
+            self._STATUS.get(code, 500 if code == "internal_error" else 400),
+            code,
+            str(error.get("detail", "")),
+            error.get("retryable") is True,
+            str(error.get("correlation_id", "")),
+        )
+        self.reason = reason
+        self.result = dict(result)
 
 
 class TokenRequestError(ErpRequestError):
@@ -108,7 +138,7 @@ class ClientCredentials:
         service_account_secret: str,
         *,
         audience: str | None = ERP_AUDIENCE,
-        scope: str = "packaging_release.import artifacts.write",  # add feed.read for sync
+        scope: str = "packaging_release.import artifacts.write",  # add feed.read for sync, commands.write for QC/evidence
         timeout_s: float = 30.0,
         allow_loopback_http: bool = False,
         opener: Opener = _NO_REDIRECT_OPENER,
@@ -291,6 +321,34 @@ class ErpClient:
             raise ErpRequestError(201, "device_answer_invalid", "no device id", False)
         return device.lower()
 
+    def submit_command(self, command: Mapping[str, Any]) -> dict[str, Any]:
+        """POST one contract ``command``; returns its ``command_result`` (applied or
+        pending_approval). Retrying with the same command is safe: ERP replays the stored
+        result for its idempotency_key. ``rejected`` raises ErpCommandRejected; refusals
+        before acceptance (422, 403, 409 idempotency/version conflict) raise ErpRequestError."""
+        payload = command.get("payload")
+        if command.get("type") == "packaging_spec.import_release" and not (
+            isinstance(payload, Mapping) and isinstance(payload.get("release"), Mapping)
+        ):  # ERP 6b0dff2d: the command form is {"release": ...}; use spec_import_command
+            raise ErpContractError("import_release_command_needs_release_wrapper")
+        _status, result = self._call("POST", self.base_url + COMMANDS_PATH, _json(dict(command)))
+        if not isinstance(result, dict) or result.get("command_id") != command.get("command_id"):
+            raise ErpRequestError(200, "command_result_invalid", "not this command's result", False)
+        refusal = command_refusal(result)
+        if refusal is not None:
+            raise ErpCommandRejected(result, *refusal)
+        return result
+
+    def send_qc_result(self, command: Mapping[str, Any]) -> dict[str, Any]:
+        """PL-0520: ``packaging_spec.qc_result``. The answer names the ERP's
+        packaging_qc_result record; its verdict is the ERP's (GET packaging-specs/{id})."""
+        return self.submit_command(_typed(command, "packaging_spec.qc_result"))
+
+    def send_revision_evidence(self, command: Mapping[str, Any]) -> dict[str, Any]:
+        """PL-0521: ``packaging_spec.revision_evidence``, recorded in the ERP audit log as
+        source evidence. ``applied`` means logged, never approved."""
+        return self.submit_command(_typed(command, "packaging_spec.revision_evidence"))
+
     def _grant(self, artifact: Mapping[str, Any]) -> dict[str, Any]:
         status, grant = self._call(
             "POST", self.base_url + UPLOAD_REQUESTS_PATH, _json(artifact_upload_request(artifact))
@@ -327,6 +385,12 @@ class ErpClient:
                 continue
             raise _error(status, answer)
         raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _typed(command: Mapping[str, Any], command_type: str) -> Mapping[str, Any]:
+    if command.get("type") != command_type:
+        raise ErpContractError(f"command_type_must_be_{command_type}")
+    return command
 
 
 def _is_uuid(value: str) -> bool:
@@ -382,10 +446,12 @@ def _error(status: int, answer: Any) -> ErpRequestError:
 
 
 __all__ = [
+    "COMMANDS_PATH",
     "ClientCredentials",
     "DEVICES_PATH",
     "ERP_AUDIENCE",
     "ErpClient",
+    "ErpCommandRejected",
     "ErpRequestError",
     "FEED_PATH",
     "MFA_ACR",
