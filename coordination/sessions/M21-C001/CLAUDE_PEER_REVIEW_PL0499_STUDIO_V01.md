@@ -54,3 +54,19 @@ With this PR the Studio can declare, per component, product contact (checkbox, s
 - Chemical compatibility is intentionally absent; it must come from FormuLab (PL-0511), not implemented or claimed here.
 - Not checked in the real app window (offscreen only); layout finding above needs a real-app look at 1280 px TR/EN.
 - Server/ERP export of the new fields beyond the sustainability JSON not reviewed here.
+
+## V01-R1 (head 416f7f84)
+
+Verdict: PASS (one LOW remaining, one cosmetic nit).
+
+Reviewer-run, same env: `test_pack_sustainability_view.py` 24 passed; mypy on the view: no issues.
+- MEDIUM-1 fixed: offscreen layout minimum width at 1280 px is now 1188 px in TR and 1182 px in EN (was 1694 / base 1562); all 10 columns get real widths (TR: name 90, grade/colour 88, Remove 86). Consistent with the coordinator's real-app check (no scrollbar). The 8-character combo minimum shows truncated family/source text at minimum width; acceptable, the popup lists the full choice.
+- LOW-1 fixed for grade: re-run mutations: grade `.strip()` removed -> killed; grade/colour `textChanged -> recompute` removed -> killed; max length 80 -> 800 -> killed (81-char colour case). 
+- LOW-2 fixed: the refusal parametrize now covers material_code, padded grade, empty grade, non-text colour, 81-char colour; passing.
+- mypy loop-variable clash fixed (`field`).
+
+Remaining:
+- LOW (new): removing `.strip()` on the COLOUR only (`cell(row, 8)`) survives all 24 tests; the new test trims only the grade value. Add `"  natural "` -> `"natural"` to `test_grade_and_colour_edits_recompute_and_are_trimmed`.
+- Nit: `self._grid.setColumnStretch(0, 1)` now appears twice in `__init__` (one is redundant).
+
+PL-0499 acceptance limits are unchanged from V01 above (Studio declaration half only; material_code editing waits for PL-0508; chemical compatibility from FormuLab PL-0511; not checked by me in the real app).
