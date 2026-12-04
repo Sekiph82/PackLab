@@ -85,7 +85,7 @@ def _evidence(**kw: Any) -> dict[str, Any]:
     return ec.revision_evidence_payload(**values)
 
 
-# --- contract 1.3.0 defs (still in the 1.4.0 pin, see test_gs1_placement) -----------------
+# --- contract 1.3.0 defs (still in the 1.5.0 pin, see test_gs1_placement) -----------------
 
 
 def test_pinned_contract_keeps_the_1_3_0_defs() -> None:

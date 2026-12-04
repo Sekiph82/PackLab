@@ -1,15 +1,17 @@
 """GS1 symbol from the ERP projection, placed on a Design Model label panel (PL-0518).
 
 1. GTIN and symbology source: the active ERP ``product_barcode`` record of the product
-   (contract 1.4.0, ERP 937b5925) in the local ERP projection (``erp_sync``); ERP owns both
-   (the owner's GS1 allocation). The GTIN is always ``data.gtin`` and the symbol its recorded
-   ``barcode_type`` ("symbology of that GTIN"); ``packaging_level`` only says which level that
-   GTIN is and is reported. ``carton_gtin``/``pallet_gtin`` have no symbology in 1.4.0 and are
-   never read; asking for another level's symbol is refused. The GTIN length is only a
-   consistency check. A missing product or barcode record, an unsupported type, a missing
-   GTIN, a non-digit value, a wrong length, an all-zero GTIN or a wrong GS1 mod-10 check digit
-   is refused; no GTIN or symbology is ever invented, defaulted or taken from
-   ``product.data.barcode``.
+   (contract 1.5.0, ERP 56b9aba2) in the local ERP projection (``erp_sync``); ERP owns both
+   (the owner's GS1 allocation). By default the GTIN is ``data.gtin`` and the symbol its
+   recorded ``barcode_type`` ("symbology of that GTIN"); ``packaging_level`` only says which
+   level that GTIN is and is reported. Asking for CARTON or PALLET reads ``carton_gtin`` /
+   ``pallet_gtin`` (GTIN-14) with ``carton_barcode_type`` / ``pallet_barcode_type`` (1.5.0)
+   when that type is set; if it is unset (null or absent, e.g. a 1.4.x record) only the
+   record's own ``packaging_level`` can be asked for, any other level is refused. The GTIN
+   length is only a consistency check. A missing product or barcode record, an unsupported
+   type, a missing GTIN, a non-digit value, a wrong length, an all-zero GTIN or a wrong GS1
+   mod-10 check digit is refused; no GTIN or symbology is ever invented, defaulted or taken
+   from ``product.data.barcode``.
 2. Symbol: ERP EAN13 -> EAN-13, UPC_A -> UPC-A, ITF14 -> ITF-14 (with a bearer frame).
    Module pattern and size at a magnification (see ``SYMBOLOGIES``; EAN-8 has no ERP type
    and is only reachable for a raw GTIN with an explicit symbology).
@@ -52,13 +54,18 @@ from .print_fit import (
 )
 
 GS1_PLACEMENT_CONTRACT = "packlab.gs1-placement.v1"
-BARCODE_ENTITY = "product_barcode"  # contract 1.4.0
+BARCODE_ENTITY = "product_barcode"  # contract 1.4.0 (carton/pallet types 1.5.0)
 BARCODE_TYPE_SOURCE = "erp_projection:product_barcode.data.barcode_type"
 # ERP barcode_type -> PackLab symbology; the other contract types are refused (not drawn here).
 ERP_BARCODE_TYPES = {"EAN13": "EAN-13", "UPC_A": "UPC-A", "ITF14": "ITF-14"}
 ERP_UNSUPPORTED_BARCODE_TYPES = frozenset({"GS1_128", "GS1_DATAMATRIX", "CODE128", "QR_CODE"})
 # Contract 1.4.0 packaging_level: which trade-item level the record's own data.gtin is.
 PACKAGING_LEVELS = frozenset({"UNIT", "INNER_PACK", "CARTON", "PALLET"})
+# Contract 1.5.0: level -> (its GTIN-14 field, that GTIN's symbology field) in the record data.
+LEVEL_FIELDS = {
+    "CARTON": ("carton_gtin", "carton_barcode_type"),
+    "PALLET": ("pallet_gtin", "pallet_barcode_type"),
+}
 GTIN_SOURCE_FIELD = f"erp_projection:{BARCODE_ENTITY}.data.gtin"
 Orientation = Literal["PICKET_FENCE", "LADDER"]
 
@@ -163,8 +170,9 @@ def gtin_from_projection(projection: FeedProjection, sku: str, *, level: str | N
     """GTIN and symbology of the active ERP product whose ``sku`` (or record id) is ``sku``,
     from its active ``product_barcode`` record (``data.gtin`` with ``data.barcode_type``).
 
-    ``level`` asks for the symbol of one packaging level; it must be the record's own
-    ``packaging_level``, since ERP records no symbology for ``carton_gtin``/``pallet_gtin``."""
+    ``level`` asks for the symbol of one packaging level: CARTON/PALLET with a recorded
+    ``carton_barcode_type``/``pallet_barcode_type`` read ``carton_gtin``/``pallet_gtin``
+    (GTIN-14); otherwise it must be the record's own ``packaging_level``."""
     matches = [
         r for r in records_of(projection, "product") if sku in (r.get("sku"), r["feed_record_id"])
     ]
@@ -183,17 +191,24 @@ def gtin_from_projection(projection: FeedProjection, sku: str, *, level: str | N
     if len(barcodes) > 1:
         raise Gs1Error("erp_barcode_record_ambiguous")
     (record,) = barcodes
-    barcode_type = record.get("barcode_type")
+    recorded = record.get("packaging_level")
+    if recorded not in PACKAGING_LEVELS:
+        raise Gs1Error("packaging_level_invalid")
+    gtin_field, type_field = "gtin", "barcode_type"
+    level_fields = LEVEL_FIELDS.get(level or "")
+    if level and level_fields and record.get(level_fields[1]) is not None:  # 1.5.0: null or
+        gtin_field, type_field = level_fields  # absent = not set in the ERP
+        recorded = level  # carton_gtin/pallet_gtin is the item of the asked level
+    elif level is not None and level != recorded:
+        raise Gs1Error(f"symbology_not_recorded_for_level:{level}")
+    barcode_type = record.get(type_field)
     if barcode_type in ERP_UNSUPPORTED_BARCODE_TYPES:
         raise Gs1Error(f"symbology_not_supported:{barcode_type}")
     if barcode_type not in ERP_BARCODE_TYPES:
         raise Gs1Error("barcode_type_invalid")
-    recorded = record.get("packaging_level")
-    if recorded not in PACKAGING_LEVELS:
-        raise Gs1Error("packaging_level_invalid")
-    if level is not None and level != recorded:
-        raise Gs1Error(f"symbology_not_recorded_for_level:{level}")
-    value = validate_gtin(record.get("gtin"))
+    value = validate_gtin(record.get(gtin_field))
+    if gtin_field != "gtin" and len(value) != 14:
+        raise Gs1Error("gtin_length_invalid")  # contract: carton_gtin/pallet_gtin are GTIN-14
     symbology_name = ERP_BARCODE_TYPES[barcode_type]
     _symbology_for(value, symbology_name)
     return Gtin(
@@ -205,6 +220,8 @@ def gtin_from_projection(projection: FeedProjection, sku: str, *, level: str | N
         record["feed_version"],
         barcode_type,
         recorded,
+        f"erp_projection:{BARCODE_ENTITY}.data.{gtin_field}",
+        f"erp_projection:{BARCODE_ENTITY}.data.{type_field}",
     )
 
 
@@ -514,7 +531,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "erp_product_record_id": gtin.product_record_id,
         "erp_barcode_record_id": gtin.barcode_record_id,
         "erp_barcode_record_version": gtin.barcode_record_version,
-        "erp_barcode_type": gtin.barcode_type, "packaging_level": gtin.packaging_level,
+        "erp_barcode_type": gtin.barcode_type, "barcode_type_source": gtin.barcode_type_source,
+        "packaging_level": gtin.packaging_level,
         "symbology": symbol.symbology.name,
         "x_dim_mm": symbol.x_dim_mm, "bars_width_mm": round(symbol.bars_width_mm, 4),
         "bar_height_mm": round(symbol.bar_height_mm, 4),
