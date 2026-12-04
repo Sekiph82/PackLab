@@ -227,3 +227,23 @@ def test_every_row_input_is_a_named_widget_reachable_by_accessibility(
             assert parent is view.components  # a plain child of the group, not a table cell
     assert view.cell(0, 0).text() == "Cap"
     assert isinstance(view.cell(0, 7), QWidget)
+
+
+def test_removed_rows_vanish_at_once_and_tab_follows_the_rows(
+    app: QApplication, tmp_path: Path
+) -> None:
+    """Review PL0500_0522_STUDIO_V02 LOW-1/LOW-2."""
+    view = _view(tmp_path)
+    for row in (BOTTLE, CAP, BOTTLE):
+        view.add_component(row)
+    removed = view.cell(0, 0)
+    view.remove_component(0)
+    assert removed.isHidden()  # before the deferred delete runs
+    expected = [view.cell(r, c) for r in range(view.row_count()) for c in range(8)]
+    wanted = set(map(id, expected))
+    chain, widget = [], view.recyclability.nextInFocusChain()
+    while widget is not view.add_button:
+        if id(widget) in wanted:
+            chain.append(widget)
+        widget = widget.nextInFocusChain()
+    assert chain == expected

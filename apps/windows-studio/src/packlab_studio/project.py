@@ -1323,7 +1323,11 @@ class ProjectManager:
             raise ProjectError("project creation failed") from error
         lock = self._acquire_writer_lock(target)  # refused before closing the current one
         if self.metadata is not None:
-            self.close(allow_active_jobs=True)
+            try:
+                self.close(allow_active_jobs=True)
+            except BaseException:
+                lock.release()
+                raise
         self._writer_lock = lock
         self.layout = ProjectLayout.open(target)
         self.metadata, _ = self._read_authority(self.layout)

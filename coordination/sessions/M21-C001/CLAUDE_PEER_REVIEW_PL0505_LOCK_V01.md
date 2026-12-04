@@ -103,3 +103,15 @@ on committed blobs of both files clean; `mypy project.py` no issues. Mutation (o
 restored): `test_refused_new_project_keeps_the_current_project` FAILED as required;
 `test_lock_is_dropped_when_the_holder_process_dies` also failed once in that run and passed in
 all clean runs (subprocess timing, not related to the mutation; noted as a possible flake).
+
+
+## V01-R2 (PR #141)
+
+Reviewer: CLAUDE_PEER_REVIEW (independent; own findings). Head 394ba1b0, base 12c919ce.
+
+Verdict: PASS
+
+- R1 LOW-1 closed: `new_project` wraps `self.close(allow_active_jobs=True)` in `try/except BaseException: lock.release(); raise`. The new test raises OSError from a patched `close` and checks that the `_HELD_WRITER_LOCKS` key is gone while the traceback is still alive (`failure` is held), so the release is explicit and does not rely on garbage collection.
+- Mutation: replacing `lock.release()` with `pass` makes `test_failed_close_during_new_project_releases_the_new_lock` fail (1 failed, 6 passed). The test is not tautological.
+- Checks: test_project_writer_lock.py and test_project.py pass (43 passed in the focused set). ruff format, ruff check and mypy are clean.
+- No change to the success path or to the refused-lock path. The current project stays open and keeps its own lock when close fails (the old lock is released only by the real `close`).

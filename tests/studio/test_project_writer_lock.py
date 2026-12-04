@@ -130,3 +130,25 @@ def test_refused_new_project_keeps_the_current_project(
     assert manager.layout is not None and manager.layout.root == current
     monkeypatch.undo()
     manager.close()
+
+
+def test_failed_close_during_new_project_releases_the_new_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review PL0505_LOCK_V01-R1 LOW-1: a failing close must not keep the new folder locked."""
+    from packlab_studio import project as project_module
+
+    manager = ProjectManager()
+    manager.open_project(_project(tmp_path, "current"))
+
+    def broken_close(self: ProjectManager, *, allow_active_jobs: bool = False) -> None:
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(ProjectManager, "close", broken_close)
+    with pytest.raises(OSError) as failure:
+        manager.new_project(tmp_path / "fresh", "fresh")
+    key = Path(project_module.os.path.normcase((tmp_path / "fresh").resolve()))
+    assert key not in project_module._HELD_WRITER_LOCKS  # while the traceback is alive
+    del failure
+    monkeypatch.undo()
+    manager.close()
