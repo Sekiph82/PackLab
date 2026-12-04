@@ -808,8 +808,9 @@ class LibraryStore:
             if isinstance(sha, str):
                 try:
                     self.object_path(sha)
-                except StoreError:
-                    pass
+                except StoreError as error:
+                    if error.status == 503:  # bucket down: retryable, not "not found"
+                        raise
 
     def _check_assets(self, assets: list[str]) -> None:
         for sha in assets:  # local only: may run under the library lock (see prefetch)

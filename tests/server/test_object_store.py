@@ -324,3 +324,48 @@ def test_an_asset_lost_locally_is_fetched_before_the_library_lock(
     item = store.create_item("design", "bottle", "B", {}, [SHA])
     assert item["id"] and local.read_bytes() == DATA
     store.close()
+
+
+def test_the_api_brings_lost_assets_back_for_create_and_draft_update(
+    bucket: MockBucket, tmp_path: Path
+) -> None:
+    """Review PL0503_S3_V01-R1 M1: both commands that name assets prefetch them."""
+    from packlab_server.api import PackLabServer
+    from packlab_server.auth import TokenRegistry
+    from tests.server.test_server_api import TOKENS, Client
+
+    registry = TokenRegistry(
+        {TokenRegistry.hash_token(t): {"user": u, "role": r} for t, (u, r) in TOKENS.items()}
+    )
+    store = LibraryStore(tmp_path / "data", mirror=_mirror(bucket))
+    server = PackLabServer(("127.0.0.1", 0), store, registry)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        design = Client(f"http://127.0.0.1:{server.server_address[1]}", "design-token")
+        assert design.call("POST", "/v1/objects", raw=DATA)[1]["sha256"] == SHA
+        local = store.objects / SHA[:2] / SHA[2:4] / SHA
+        local.unlink()  # restored from an older backup
+        status, item = design.call(
+            "POST", "/v1/items", {"kind": "bottle", "name": "B", "payload": {}, "assets": [SHA]}
+        )
+        assert status == 201, item
+        local.unlink()
+        status, draft = design.call(
+            "PUT",
+            f"/v1/items/{item['id']}/draft",
+            {"expected_version": item["version"], "payload": {"h": 1}, "assets": [SHA]},
+        )
+        assert status == 200, draft
+        assert local.read_bytes() == DATA
+        local.unlink()
+        bucket.broken = True  # bucket down: retryable 503, never a final "not found"
+        status, refused = design.call(
+            "PUT",
+            f"/v1/items/{item['id']}/draft",
+            {"expected_version": draft["version"], "payload": {"h": 2}, "assets": [SHA]},
+        )
+        assert status == 503, refused
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
