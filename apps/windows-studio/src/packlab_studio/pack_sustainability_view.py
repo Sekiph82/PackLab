@@ -97,7 +97,9 @@ class PackSustainabilityView(QWidget):
         self.components.setObjectName("packlab.sustainability.components")
         self._grid = QGridLayout(self.components)
         for col, text in enumerate(_COLUMNS):
-            self._grid.addWidget(QLabel(tr(text)), 0, col)
+            header = QLabel(tr(text))
+            header.setWordWrap(True)  # long Turkish headers take two lines, not a scrollbar
+            self._grid.addWidget(header, 0, col)
         self._grid.setColumnStretch(0, 1)
         self._cells: list[tuple[QWidget, ...]] = []
         self.add_button = QPushButton(tr("Add component"))

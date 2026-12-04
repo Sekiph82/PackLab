@@ -183,6 +183,12 @@ def test_open_refuses_a_non_text_recyclability_class(app: QApplication, tmp_path
     [
         (PackComponent("bottle", "Bottle", "HDPE", 30.125, "WEIGHED", True), None),
         (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, units_per_pack=2**31), None),
+        # PL-0499 (review PL0499_STUDIO_V01 LOW-2): what the page cannot show is refused
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, material_code="M-1"), None),
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, material_grade=" x "), None),
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, material_grade=""), None),
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, colour=5), None),  # type: ignore[arg-type]
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, colour="x" * 81), None),
     ],
 )
 def test_open_refuses_values_the_page_cannot_show_exactly(
@@ -251,3 +257,18 @@ def test_removed_rows_vanish_at_once_and_tab_follows_the_rows(
             chain.append(widget)
         widget = widget.nextInFocusChain()
     assert chain == expected
+
+
+def test_grade_and_colour_edits_recompute_and_are_trimmed(
+    app: QApplication, tmp_path: Path
+) -> None:
+    """Review PL0499_STUDIO_V01 LOW-1: editing only grade/colour updates the revision."""
+    view, _ = _saved(tmp_path)
+    before = view.figures
+    assert before is not None
+    view.cell(0, 7).setText("  blow moulding  ")
+    after = view.figures
+    assert after is not None and after["revision_id"] != before["revision_id"]
+    assert after["components"][0]["material_grade"] == "blow moulding"  # type: ignore[index]
+    view.cell(0, 8).setText("natural")
+    assert view.figures is not None and view.figures["revision_id"] != after["revision_id"]
