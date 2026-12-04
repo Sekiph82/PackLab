@@ -231,6 +231,18 @@ def test_print_correction_persists_and_scales_marker_side(window) -> None:
     assert reference.side_length == pytest.approx(39.2)
 
 
+def test_save_printable_mat_writes_the_versioned_svg(window, tmp_path) -> None:
+    view = window.route_stack.views[Route.MEASURE_DESIGN]
+    target = tmp_path / "mat.svg"
+    view._choose_mat_save = lambda _parent, _name: str(tmp_path / "mat")  # no suffix typed
+    view.save_mat_button.click()
+    source = (
+        Path(__file__).resolve().parents[2] / "assets/calibration/a4-packlab-calibration-mat.svg"
+    )
+    assert target.read_bytes() == source.read_bytes()
+    assert "print at 100 %" in view.status.text()
+
+
 def test_marker_scale_without_markers_points_to_manual(tmp_path) -> None:
     model_path = _scene(tmp_path / "scene")
     model = md.load_model(model_path)

@@ -72,6 +72,7 @@ analysis = Analysis(
         (str(numpy_runtime_evidence), "."),
         (str(root / "tools" / "packaging" / "windows-runtime-prerequisite.json"), "."),
         (str(schema_path), "schemas"),
+        (str(root / "assets" / "calibration"), "assets/calibration"),
         (str(branding_path), "apps/windows-studio/assets/branding"),
         *copy_metadata("cadquery-ocp-novtk"),
     ],
