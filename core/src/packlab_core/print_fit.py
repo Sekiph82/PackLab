@@ -17,7 +17,8 @@ space and the outer bar width are then measured as seen from in front of the bar
 (``projected_front_mm``: r * sin(arc / r)), with the lay-flat arc value kept alongside, and
 the barcode's wrap angle is checked. This front view is a conservative supplement, not a
 symbology-standard substrate metric. The quiet zone is checked conservatively as the same
-absolute mm on all four sides. The panel edge at the wrap seam is treated as an edge.
+mm on all four sides: the larger of the rule value and 11X of the barcode's declared
+X-dimension (EAN-13 left quiet zone). The panel edge at the wrap seam is treated as an edge.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ CONFIRMED = "CONFIRMED_BY_LABEL_OWNER"
 LAY_FLAT = "lay_flat_mm"
 PROJECTED = "projected_front_mm"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_QUIET_ZONE_X = 11  # GS1 EAN-13 left quiet zone, in modules (X)
 _LIMITS = (
     "min_text_cap_height_mm",
     "min_text_x_height_mm",
@@ -64,8 +66,10 @@ _LIMITS = (
 # - min_barcode_x_dim_mm 0.264: GS1 General Specifications, EAN-13/UPC-A general retail POS,
 #   80 % magnification (100 % is 0.330).
 # - barcode_quiet_zone_mm 3.63: GS1 EAN-13 left quiet zone, 11X at 100 % magnification; the
-#   right one is 7X = 2.31 mm. One field for all sides takes the larger (conservative) value.
-#   11X scales with the X-dimension: at the 0.264 minimum it is 2.90 mm.
+#   right one is 7X = 2.31 mm. One field for all sides takes the larger value. This fixed
+#   value alone covers only X <= 0.330 mm, so the checker raises each barcode's limit to 11X
+#   of its declared X-dimension (e.g. 5.445 mm at 150 %, X 0.495); 11X assumes EAN/UPC (and
+#   is above ITF-14's 10X). Other symbologies need their own value in the override file.
 # - safe_margin_mm 3.0: common printer practice, not a standard.
 # - min_panel_area_mm2 1500 and max_barcode_wrap_angle_deg 30: PackLab practice values, no
 #   standard; the owner may change them.
@@ -139,7 +143,10 @@ def load_print_fit_rules(source: str | bytes | Path = DEFAULT_RULES_JSON) -> Pri
         values: dict[str, Any] = {
             k: float(v) if k in _LIMITS and _number(v) else v for k, v in data.items()
         }
-    except (json.JSONDecodeError, UnicodeDecodeError, OverflowError) as error:
+    except PrintFitError:
+        raise
+    # ValueError: an integer over the int-to-str digit limit; RecursionError: deep nesting.
+    except (ValueError, UnicodeDecodeError, OverflowError, RecursionError) as error:
         raise PrintFitError("print_fit_rules_not_json") from error
     return PrintFitRules(**values)
 
@@ -152,11 +159,12 @@ def print_fit_rules_override_path() -> Path:
 def load_effective_print_fit_rules(override: Path | None = None) -> PrintFitRules:
     """The given override file, else the owner-local one if present, else the built-in defaults.
 
-    An override is validated like any rules file; a named override that cannot be read is
-    refused rather than silently replaced by the defaults.
+    An override is validated like any rules file. A named override, or anything present at
+    the owner-local path (a folder, a dangling link), that cannot be read as a file is refused
+    rather than silently replaced by the defaults.
     """
     path = print_fit_rules_override_path() if override is None else Path(override)
-    if override is None and not path.is_file():
+    if override is None and not path.exists() and not path.is_symlink():
         return load_print_fit_rules()
     try:
         return load_print_fit_rules(path.read_bytes())
@@ -171,6 +179,8 @@ def export_print_fit_rules(path: Path, rules: PrintFitRules) -> None:
             handle.write(json.dumps(rules.as_dict(), indent=2) + "\n")
     except FileExistsError as error:
         raise PrintFitError("print_fit_rules_export_target_exists") from error
+    except OSError as error:  # missing folder, target is a folder, no permission
+        raise PrintFitError("print_fit_rules_export_target_unwritable") from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,12 +379,16 @@ def check_print_fit(
             gap_x, gap_y = _gaps(element, other)
             flat.append(max(gap_x, gap_y))
             clear.append(max(_project(gap_x, half, radius), gap_y))
+        # The quiet zone scales with the module: never less than 11X (EAN-13 left quiet zone,
+        # the largest EAN/UPC one; ITF-14 needs 10X), from the declared lay-flat X-dimension.
+        # Rounded to 1 nm so that e.g. 11 * 0.33 is 3.63, not 3.6300000000000003.
+        quiet_zone = max(rules.barcode_quiet_zone_mm, round(_QUIET_ZONE_X * element.x_dim_mm, 6))
         checks.append(
             _check(
                 "barcode_quiet_zone",
                 eid,
                 min(clear),
-                rules.barcode_quiet_zone_mm,
+                quiet_zone,
                 basis=basis,
                 flat=min(flat),
             )
