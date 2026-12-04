@@ -30,7 +30,7 @@ def _canonical(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
 
-def _scene_folder(root: Path, name: str, *, artwork: bool = True) -> Path:
+def _scene_folder(root: Path, name: str, *, artwork: bool = True, edit=None) -> Path:
     folder = root / name
     (folder / "assets").mkdir(parents=True, exist_ok=True)
     glb = b"glTF-fake-" + name.encode()
@@ -62,6 +62,8 @@ def _scene_folder(root: Path, name: str, *, artwork: bool = True) -> Path:
         "artworks": artworks,
         "assets": assets,
     }
+    if edit is not None:
+        edit(body)
     manifest = {"body": body, "content_sha256": hashlib.sha256(_canonical(body)).hexdigest()}
     (folder / "blender_scene_manifest.json").write_bytes(_canonical(manifest) + b"\n")
     return folder
@@ -70,9 +72,10 @@ def _scene_folder(root: Path, name: str, *, artwork: bool = True) -> Path:
 class FakeBlender:
     """Writes what the real render stage writes: the PNG and its evidence sidecar."""
 
-    def __init__(self, fail_preset: str | None = None) -> None:
+    def __init__(self, fail_preset: str | None = None, patch=None) -> None:
         self.calls: list[str] = []
         self.fail_preset = fail_preset
+        self.patch = patch
 
     def __call__(self, executable, script, root, *, scene_result_relative_path, **_):
         name = Path(scene_result_relative_path).name.removesuffix(".scene.json")
@@ -94,6 +97,8 @@ class FakeBlender:
             "blender": {"version_string": "5.2.0", "build_hash": "abc123"},
             "settings": {"engine": "BLENDER_EEVEE"},
         }
+        if self.patch is not None:
+            evidence = self.patch(evidence)
         (root / "renders" / f"{name}.render.json").write_text(json.dumps(evidence), "utf-8")
 
 
@@ -265,3 +270,185 @@ def test_cli_without_blender_exits_nonzero(tmp_path, monkeypatch, capsys) -> Non
     assert batch.main([str(spec), str(tmp_path / "dam")]) == 1
     assert BLENDER_NOT_AVAILABLE in capsys.readouterr().out
     assert not (tmp_path / "dam").exists()
+
+
+def _run(tmp_path, exe, items, **options):
+    options.setdefault("render_executor", FakeBlender())
+    return run_batch_renders(
+        items, ["shelf"], tmp_path / "dam", exe, width=256, height=256, **options
+    )
+
+
+def _set_asset_path(path: str):
+    def edit(body):
+        body["assets"][1]["project_relative_path"] = path
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["\\Users\\escape.png", "Z:escape.png", "/escape.png", "../escape.png", "assets/../x.png"],
+)
+def test_asset_paths_outside_the_scene_folder_are_refused(tmp_path, blender_exe, path) -> None:
+    folder = _scene_folder(tmp_path / "in", "p", edit=_set_asset_path(path))
+    result = _run(tmp_path, blender_exe, [BatchRenderItem("p", "r", folder)])
+    assert result["renders"][0]["error"] == "batch_scene_asset_path_invalid"
+    assert (tmp_path / "dam" / "dam_manifest.json").is_file()
+    written = sorted(p.name for p in (tmp_path / "dam").rglob("*"))
+    assert written == ["dam_manifest.json"]
+
+
+def test_symlinked_asset_is_refused(tmp_path, blender_exe) -> None:
+    folder = _scene_folder(tmp_path / "in", "s")
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(ARTWORK)
+    link = folder / "assets" / "label-0.png"
+    link.unlink()
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks unavailable on this machine")
+    result = _run(tmp_path, blender_exe, [BatchRenderItem("s", "r", folder)])
+    assert result["renders"][0]["error"] == "batch_scene_file_not_regular_inside_folder"
+
+
+def test_asset_byte_length_mismatch_is_refused(tmp_path, blender_exe) -> None:
+    def edit(body):
+        body["assets"][1]["byte_length"] += 1
+
+    folder = _scene_folder(tmp_path / "in", "b", edit=edit)
+    result = _run(tmp_path, blender_exe, [BatchRenderItem("b", "r", folder)])
+    assert result["renders"][0]["error"] == "batch_scene_asset_digest_mismatch"
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        lambda e: e | {"scene_package_sha256": "0" * 64},
+        lambda e: e | {"render_preset_revision_id": "blender-scene-preset:" + "0" * 64},
+        lambda e: e | {"output": dict(e["output"], sha256="0" * 64)},
+        lambda e: e | {"output": dict(e["output"], width=512)},
+        lambda e: e | {"output": ["not", "a", "dict"]},
+        lambda e: e | {"blender": "5.2"},
+        lambda e: ["not", "a", "dict"],
+    ],
+)
+def test_render_evidence_mismatch_fails_that_render_only(tmp_path, blender_exe, patch) -> None:
+    result = _run(tmp_path, blender_exe, _items(tmp_path), render_executor=FakeBlender(patch=patch))
+    assert result["status"] == "COMPLETED_WITH_FAILURES"
+    assert [r["error"] for r in result["renders"]] == ["batch_render_evidence_invalid"] * 2
+    assert sorted(p.name for p in (tmp_path / "dam").rglob("*")) == ["dam_manifest.json"]
+
+
+def test_bad_manifest_shape_fails_one_sku_and_batch_continues(tmp_path, blender_exe) -> None:
+    def edit(body):
+        body["source"] = "not-a-dict"
+
+    items = [
+        BatchRenderItem("bad", "r1", _scene_folder(tmp_path / "in", "x", edit=edit)),
+        BatchRenderItem("good", "r2", _scene_folder(tmp_path / "in", "y")),
+    ]
+    result = _run(tmp_path, blender_exe, items)
+    assert [(r["sku_id"], r["status"]) for r in result["renders"]] == [
+        ("bad", "FAILED"),
+        ("good", "RENDERED"),
+    ]
+    assert result["renders"][0]["error"] == "batch_scene_manifest_shape_invalid"
+    assert (tmp_path / "dam" / "dam_manifest.json").is_file()
+
+
+def test_missing_scene_folder_error_has_no_local_path(tmp_path, blender_exe) -> None:
+    result = _run(tmp_path, blender_exe, [BatchRenderItem("m", "r", tmp_path / "absent")])
+    assert result["renders"][0]["error"] == "FileNotFoundError"
+    assert str(tmp_path) not in (tmp_path / "dam" / "dam_manifest.json").read_text("utf-8")
+
+
+def test_existing_zip_and_case_colliding_skus_are_refused(tmp_path, blender_exe) -> None:
+    (tmp_path / "dam.zip").write_bytes(b"owner zip")
+    with pytest.raises(batch.BatchRenderError, match="zip_exists"):
+        _run(tmp_path, blender_exe, _items(tmp_path), make_zip=True)
+    assert (tmp_path / "dam.zip").read_bytes() == b"owner zip"
+    assert not (tmp_path / "dam").exists()
+    folder = _scene_folder(tmp_path / "in", "c")
+    items = [BatchRenderItem("SKU-1", "r", folder), BatchRenderItem("sku-1", "r", folder)]
+    with pytest.raises(batch.BatchRenderError, match="folder_collision"):
+        _run(tmp_path, blender_exe, items)
+
+
+def test_interrupt_during_staging_is_cancelled_with_manifest(
+    tmp_path, blender_exe, monkeypatch
+) -> None:
+    real = batch._stage_scene
+    calls = []
+
+    def stage(item, work):
+        calls.append(item.sku_id)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(item, work)
+
+    monkeypatch.setattr(batch, "_stage_scene", stage)
+    result = _run(tmp_path, blender_exe, _items(tmp_path))
+    assert result["status"] == "CANCELLED"
+    assert [r["status"] for r in result["renders"]] == ["RENDERED"]
+    dam = json.loads((tmp_path / "dam" / "dam_manifest.json").read_text("utf-8"))
+    assert dam["status"] == "CANCELLED" and not (tmp_path / "dam" / ".work").exists()
+
+
+def test_interrupted_image_write_leaves_no_orphan(tmp_path, blender_exe, monkeypatch) -> None:
+    real = Path.write_bytes
+
+    def write_bytes(self, data):
+        if self.suffix == ".png" and "dam" in self.parts and ".work" not in self.parts:
+            raise KeyboardInterrupt
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    result = _run(tmp_path, blender_exe, _items(tmp_path))
+    assert result["status"] == "CANCELLED" and result["renders"] == []
+    assert sorted(p.name for p in (tmp_path / "dam").rglob("*") if p.is_file()) == [
+        "dam_manifest.json"
+    ]
+
+
+def _manifest_bytes(tmp_path) -> bytes:
+    return (_scene_folder(tmp_path, "l") / "blender_scene_manifest.json").read_bytes()
+
+
+def test_load_scene_package_refuses_non_canonical_extra_key_and_wrong_contract(tmp_path) -> None:
+    good = _manifest_bytes(tmp_path)
+    assert load_blender_scene_package(good).manifest_bytes == good
+    document = json.loads(good)
+    wrong_contract = dict(document["body"], contract="packlab.blender-scene-package.v1")
+    for bad in (
+        json.dumps(document, indent=1).encode(),  # same content, not canonical
+        good.rstrip(b"\n"),
+        _canonical(dict(document, extra=1)) + b"\n",
+        _canonical(
+            {
+                "body": wrong_contract,
+                "content_sha256": hashlib.sha256(_canonical(wrong_contract)).hexdigest(),
+            }
+        )
+        + b"\n",
+        b"not json",
+    ):
+        with pytest.raises(BlenderScenePackageError):
+            load_blender_scene_package(bad)
+
+
+def test_cli_with_mocked_blender_writes_the_dam_folder(tmp_path, monkeypatch, capsys) -> None:
+    _scene_folder(tmp_path, "c")
+    spec = tmp_path / "items.json"
+    spec.write_text(
+        json.dumps({"items": [{"sku_id": "sku:c", "sku_revision_id": "r", "scene_folder": "c"}]})
+    )
+    exe = tmp_path / "blender.exe"
+    exe.write_bytes(b"fake")
+    monkeypatch.setattr(batch, "find_blender_executable", lambda _configured: exe)
+    monkeypatch.setattr(batch, "run_blender_render", FakeBlender())
+    code = batch.main([str(spec), str(tmp_path / "dam"), "--preset", "shelf", "--size", "256"])
+    assert code == 0 and '"COMPLETED"' in capsys.readouterr().out
+    assert (tmp_path / "dam" / "sku_c" / "shelf.png").is_file()
+    assert (tmp_path / "dam" / "sku_c" / "shelf.json").is_file()

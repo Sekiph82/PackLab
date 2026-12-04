@@ -18,8 +18,10 @@ Renders are **visual only, not dimensional truth**. They never change a Design M
   dam_manifest.json              packlab.dam-handoff.v1: status, presets, every render (or its error)
   <sku folder>/<preset>.png      RGBA PNG, transparent background
   <sku folder>/<preset>.json     packlab.batch-sku-render.v1, one per render
-<export folder>.zip              only with --zip and status COMPLETED
+<export folder>.zip              only with --zip and status COMPLETED; an existing zip is refused up front
 ```
+
+Every asset path follows the scene-package safe-relative rule: no `\`, no `:`, no `..` and no root. An asset must be a regular, non-symlinked file inside the scene folder. A failed render records a stable error code in `dam_manifest.json`, never a local path.
 
 `<sku folder>` is the SKU id with every character other than `A-Z a-z 0-9 _ . -` replaced by `_` (for example, `sku:povu-500ml` becomes `sku_povu-500ml`). The exact `sku_id` is stored in the manifest.
 

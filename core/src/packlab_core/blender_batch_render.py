@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -28,6 +29,7 @@ from .blender_render_preset import BlenderRenderPreset, create_blender_render_pr
 from .blender_scene_package import (
     BLENDER_SCENE_MANIFEST_FILENAME,
     BlenderScenePackage,
+    _safe_relative_path,
     load_blender_scene_package,
 )
 
@@ -163,7 +165,7 @@ def run_batch_renders(
     packlab_commit: str | None = None,
     make_zip: bool = False,
     is_cancelled: Callable[[], bool] = lambda: False,
-    render_executor: Callable[..., Any] = run_blender_render,
+    render_executor: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Render every item x preset sequentially into a DAM hand-off folder.
 
@@ -179,12 +181,16 @@ def run_batch_renders(
         if name not in SCENE_PRESETS:
             raise BatchRenderError("batch_scene_preset_unknown")
     folders = [_folder_name(item.sku_id) for item in items]
-    if len(set(folders)) != len(folders):
+    if len({folder.casefold() for folder in folders}) != len(folders):  # Windows is case-blind
         raise BatchRenderError("batch_sku_folder_collision")
     request = BlenderRenderRequest(width, height, samples, timeout_seconds)  # validates
     export = Path(export_folder)
     if export.exists() and (not export.is_dir() or any(export.iterdir())):
         raise BatchRenderError("batch_export_folder_not_empty")
+    if make_zip and Path(f"{export}.zip").exists():
+        raise BatchRenderError("batch_export_zip_exists")
+    if render_executor is None:
+        render_executor = run_blender_render
     export.mkdir(parents=True, exist_ok=True)
     with Path(executable).open("rb") as handle:
         executable_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -194,17 +200,14 @@ def run_batch_renders(
     work_root = export / _WORK_FOLDER
     try:
         for item, folder in zip(items, folders, strict=True):
-            if status == "CANCELLED":
-                break
             try:
                 package, artwork_sha256 = _stage_scene(item, work_root / folder)
-            except (OSError, ValueError, KeyError, TypeError) as error:
+            except Exception as error:  # one bad SKU must not abort the batch
                 renders.extend(_failed(item, name, error) for name in preset_names)
                 continue
             for name in preset_names:
                 if is_cancelled():
-                    status = "CANCELLED"
-                    break
+                    raise KeyboardInterrupt
                 try:
                     renders.append(
                         _render_one(
@@ -222,11 +225,10 @@ def run_batch_renders(
                             render_executor,
                         )
                     )
-                except KeyboardInterrupt:
-                    status = "CANCELLED"
-                    break
-                except (OSError, ValueError, KeyError, TypeError) as error:
+                except Exception as error:
                     renders.append(_failed(item, name, error))
+    except KeyboardInterrupt:
+        status = "CANCELLED"
     finally:
         shutil.rmtree(work_root, ignore_errors=True)
     if status == "COMPLETED" and any(render["status"] != "RENDERED" for render in renders):
@@ -252,11 +254,18 @@ def _stage_scene(item: BatchRenderItem, work: Path) -> tuple[BlenderScenePackage
     """Copy the manifest and its digest-checked assets so the source folder is never written."""
     if not isinstance(item.sku_revision_id, str) or not item.sku_revision_id:
         raise BatchRenderError("batch_sku_revision_missing")
-    source = Path(item.scene_folder)
-    manifest_bytes = (source / BLENDER_SCENE_MANIFEST_FILENAME).read_bytes()
+    source = Path(item.scene_folder).resolve(strict=True)
+    manifest_bytes = _read_regular(source, (BLENDER_SCENE_MANIFEST_FILENAME,))
     package = load_blender_scene_package(manifest_bytes)
     body = package.manifest()["body"]
-    assert isinstance(body, dict)
+    if (
+        not isinstance(body, dict)
+        or not isinstance(body.get("source"), dict)
+        or not isinstance(body.get("artworks", []), list)
+        or not isinstance(body.get("assets", []), list)
+        or not all(isinstance(entry, dict) for entry in body.get("assets", []))
+    ):
+        raise BatchRenderError("batch_scene_manifest_shape_invalid")
     artwork_sha256 = sorted(
         {
             str(artwork["artwork"]["content_sha256"])
@@ -267,17 +276,36 @@ def _stage_scene(item: BatchRenderItem, work: Path) -> tuple[BlenderScenePackage
     if not artwork_sha256:
         raise BatchRenderError("batch_sku_label_artwork_missing")
     work.mkdir(parents=True)
+    work = work.resolve(strict=True)
     (work / BLENDER_SCENE_MANIFEST_FILENAME).write_bytes(manifest_bytes)
     for asset in body.get("assets", []):
-        relative = Path(*str(asset["project_relative_path"]).split("/"))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise BatchRenderError("batch_scene_asset_path_invalid")
-        data = (source / relative).read_bytes()
-        if hashlib.sha256(data).hexdigest() != asset["sha256"] or len(data) != asset["byte_length"]:
+        try:  # same safe-relative rule as the scene package: no '\', ':', '..' or root
+            parts = _safe_relative_path(asset.get("project_relative_path"))
+        except ValueError as error:
+            raise BatchRenderError("batch_scene_asset_path_invalid") from error
+        data = _read_regular(source, parts)
+        if hashlib.sha256(data).hexdigest() != asset.get("sha256") or len(data) != asset.get(
+            "byte_length"
+        ):
             raise BatchRenderError("batch_scene_asset_digest_mismatch")
-        (work / relative).parent.mkdir(parents=True, exist_ok=True)
-        (work / relative).write_bytes(data)
+        target = work.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.resolve().is_relative_to(work):
+            raise BatchRenderError("batch_scene_asset_path_invalid")
+        target.write_bytes(data)
     return package, artwork_sha256
+
+
+def _read_regular(root: Path, parts: tuple[str, ...]) -> bytes:
+    """Bytes of a regular, non-symlink file that resolves inside ``root``."""
+    path = root.joinpath(*parts)
+    if (
+        any(root.joinpath(*parts[: index + 1]).is_symlink() for index in range(len(parts)))
+        or not stat.S_ISREG(path.lstat().st_mode)
+        or not path.resolve(strict=True).is_relative_to(root)
+    ):
+        raise BatchRenderError("batch_scene_file_not_regular_inside_folder")
+    return path.read_bytes()
 
 
 def _render_one(
@@ -322,7 +350,9 @@ def _render_one(
     )
     image = (work / request.output_relative_path).read_bytes()
     evidence = json.loads((work / request.evidence_relative_path).read_text("utf-8"))
-    output = evidence.get("output") or {}
+    output = evidence.get("output") if isinstance(evidence, dict) else None
+    if not isinstance(output, dict):
+        raise BatchRenderError("batch_render_evidence_invalid")
     image_sha256 = hashlib.sha256(image).hexdigest()
     if (
         evidence.get("scene_package_sha256") != package.manifest()["content_sha256"]
@@ -332,8 +362,6 @@ def _render_one(
         or not isinstance(evidence.get("blender"), dict)
     ):
         raise BatchRenderError("batch_render_evidence_invalid")
-    (export / folder).mkdir(exist_ok=True)
-    (export / folder / f"{name}.png").write_bytes(image)
     record = {
         "contract": BATCH_RENDER_CONTRACT,
         "status": "RENDERED",
@@ -363,7 +391,16 @@ def _render_one(
         "packlab_commit": packlab_commit,
         "authority_limits": _AUTHORITY_LIMITS,
     }
-    (export / folder / f"{name}.json").write_text(_json(record), encoding="utf-8")
+    # JSON first, then PNG; an interrupted pair is removed so no image lacks its manifest.
+    (export / folder).mkdir(exist_ok=True)
+    pair = (export / folder / f"{name}.json", export / folder / f"{name}.png")
+    try:
+        pair[0].write_text(_json(record), encoding="utf-8")
+        pair[1].write_bytes(image)
+    except BaseException:
+        for path in pair:
+            path.unlink(missing_ok=True)
+        raise
     return {
         key: record[key]
         for key in ("status", "sku_id", "sku_revision_id", "preset", "image", "artwork_sha256")
@@ -376,15 +413,23 @@ def _failed(item: BatchRenderItem, name: str, error: BaseException) -> dict[str,
         "sku_id": item.sku_id,
         "sku_revision_id": item.sku_revision_id,
         "preset": {"name": name},
-        "error": str(error) or type(error).__name__,
+        "error": _error_code(error),
     }
+
+
+def _error_code(error: BaseException) -> str:
+    """PackLab refusal codes verbatim; anything else by type only (no local paths or names)."""
+    text = str(error)
+    if isinstance(error, ValueError) and re.fullmatch(r"[a-z][a-z0-9_]{2,80}", text):
+        return text
+    return type(error).__name__
 
 
 def _folder_name(sku_id: str) -> str:
     if not isinstance(sku_id, str) or not sku_id.strip():
         raise BatchRenderError("batch_sku_id_missing")
     folder = re.sub(r"[^A-Za-z0-9_.-]", "_", sku_id.strip())[:100].strip(".")
-    if not folder or folder == _WORK_FOLDER:
+    if not folder:
         raise BatchRenderError("batch_sku_id_unusable")
     return folder
 
