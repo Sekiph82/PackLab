@@ -83,8 +83,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlsplit(self.path).path
+        # read the whole body before any answer: an early 401 with unread bytes makes Windows
+        # reset the socket while the client is still sending (ConnectionAbortedError)
+        body = self._body()
         if path == "/token":
-            form = urllib.parse.parse_qs(self._body().decode())
+            form = urllib.parse.parse_qs(body.decode())
             if form.get("client_secret") != ["s3cret"] or form.get("audience") != ["povu-erp-api"]:
                 self._reply(401, {"error": "invalid_client"})
                 return
@@ -95,7 +98,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not self._authorised():
             return
-        doc = json.loads(self._body())
+        doc = json.loads(body)
         if path == "/api/v1/ecosystem/artifacts/upload-requests":
             known = self.server.artifacts.get(doc["content_sha256"])
             artifact_id = (
