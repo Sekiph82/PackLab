@@ -306,16 +306,35 @@ def test_contract_1_5_carton_pallet_refusals(
         _gtin(level=level, **data)
 
 
-def test_contract_1_5_type_on_a_carton_record_reads_carton_gtin() -> None:
-    """A CARTON record: without carton_barcode_type its own data.gtin (as in 1.4.0); with it,
-    carton_gtin and carton_barcode_type."""
-    own = {"gtin": PALLET, "packaging_level": "CARTON", "carton_gtin": CARTON}
-    assert _gtin(level="CARTON", **own).source == "erp_projection:product_barcode.data.gtin"
-    typed = _gtin(level="CARTON", carton_barcode_type="ITF14", **own)
-    assert (typed.value, typed.source) == (
-        CARTON,
-        "erp_projection:product_barcode.data.carton_gtin",
-    )
+@pytest.mark.parametrize("level", ["CARTON", "PALLET"])
+def test_contract_1_5_own_level_conflict_is_refused(level: str) -> None:
+    """Review V03 MEDIUM-1: a CARTON/PALLET record whose data.gtin + barcode_type differ from
+    its level's GTIN + type is refused, never resolved by picking one."""
+    prefix = level.lower()
+    own = {"gtin": PALLET, "packaging_level": level, f"{prefix}_gtin": CARTON}
+    # without the level type: its own data.gtin (as in 1.4.0)
+    assert _gtin(level=level, **own).source == "erp_projection:product_barcode.data.gtin"
+    code = f"^erp_level_gtin_conflict:{level}$"
+    with pytest.raises(Gs1Error, match=code):  # GTINs differ, types agree
+        _gtin(level=level, **{**own, f"{prefix}_barcode_type": "ITF14"})
+    same_gtin = {**own, "gtin": CARTON, "barcode_type": "GS1_128"}
+    with pytest.raises(Gs1Error, match=code):  # GTINs agree, types differ
+        _gtin(level=level, **{**same_gtin, f"{prefix}_barcode_type": "ITF14"})
+
+
+@pytest.mark.parametrize("level", ["CARTON", "PALLET"])
+def test_contract_1_5_own_level_agreeing_values_succeed(level: str) -> None:
+    prefix = level.lower()
+    data = {
+        "gtin": CARTON,
+        "barcode_type": "ITF14",
+        "packaging_level": level,
+        f"{prefix}_gtin": CARTON,
+        f"{prefix}_barcode_type": "ITF14",
+    }
+    gtin = _gtin(level=level, **data)
+    assert (gtin.value, gtin.symbology.name, gtin.packaging_level) == (CARTON, "ITF-14", level)
+    assert gtin.source == f"erp_projection:product_barcode.data.{prefix}_gtin"
 
 
 def test_cli_reports_carton_sources(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

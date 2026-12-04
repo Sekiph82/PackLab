@@ -11,7 +11,8 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
    (EAN13 | UPC_A | ITF14 | GS1_128 | GS1_DATAMATRIX | CODE128 | QR_CODE), `packaging_level`
    (UNIT | INNER_PACK | CARTON | PALLET), `carton_gtin`, `pallet_gtin`, `is_active`, plus
    (1.5.0) `carton_barcode_type` and `pallet_barcode_type`. It arrives
-   through the change feed and snapshots like every entity (`erp_sync` needed no change).
+   through the change feed and snapshots like every entity (`erp_sync.records_of` changed in
+   #133 to report feed ids as `feed_record_id` / `feed_version`, see Limits).
    `gtin_from_projection(projection, sku, level=None)` reads the active ERP `product` whose
    `sku` (or record id) matches, then the one projection-active `product_barcode` record with
    that `product_id` and `is_active` true. By default the GTIN is `data.gtin` and the
@@ -34,8 +35,10 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
      `gtin_missing_in_erp_projection`. The reported sources are
      `erp_projection:product_barcode.data.carton_gtin` and
      `erp_projection:product_barcode.data.carton_barcode_type` (pallet likewise) and the
-     reported packaging level is the asked one. This is used even when the record's own
-     `packaging_level` is also CARTON/PALLET.
+     reported packaging level is the asked one. When the record's own `packaging_level` is
+     the asked level and `data.gtin` is set, `gtin` + `barcode_type` must equal the level's
+     GTIN + type; otherwise the ERP describes that level twice, differently, and the record is
+     refused with `erp_level_gtin_conflict:<level>` (no value is picked).
    - CARTON / PALLET with the type null or absent (every 1.4.x record): no carton/pallet symbol
      is derived; only the record's own `packaging_level` can be asked for (its `gtin` +
      `barcode_type`), any other level is refused with `symbology_not_recorded_for_level:<level>`.
@@ -104,6 +107,9 @@ that SKU), `erp_product_ambiguous_in_projection`, `erp_barcode_record_missing` (
 `packaging_level_invalid` (missing or outside the contract list),
 `symbology_not_recorded_for_level:<level>` (a symbol asked for a level other than the record's
 own, and for CARTON/PALLET the `carton_barcode_type` / `pallet_barcode_type` is null or absent),
+`erp_level_gtin_conflict:<level>` (a CARTON/PALLET record asked for its own level whose
+`gtin` / `barcode_type` differ from `carton_gtin` + `carton_barcode_type` / `pallet_gtin` +
+`pallet_barcode_type`),
 `gtin_does_not_match_barcode_type` (digit count differs from the recorded type, e.g. EAN13 or
 UPC_A recorded for a GTIN-14 `carton_gtin` / `pallet_gtin`),
 `gtin_missing_in_erp_projection` (the read GTIN field is null/empty: `data.gtin` by default,
@@ -151,8 +157,10 @@ all ten parity rows, UPC-A 036000291452, EAN-8 96385074, ITF-14 15400141288763 a
   the reported ids nor be hidden by them (supplier_price keeps its own `version`).
 - Carton and pallet symbols need ERP 1.5.0 `carton_barcode_type` / `pallet_barcode_type`;
   1.4.x records (keys absent) still refuse them. On a record whose own `packaging_level` is
-  CARTON/PALLET with that level's type set, `carton_gtin` / `pallet_gtin` wins over `data.gtin`
-  and the two are not cross-checked. `product.data.barcode` is not cross-checked against
+  CARTON/PALLET with that level's type and GTIN set, a non-null `data.gtin` + `barcode_type`
+  must equal them or the record is refused (`erp_level_gtin_conflict:<level>`, review V03
+  MEDIUM-1); with a null `data.gtin` the level fields are used alone. Other levels' fields are
+  not cross-checked against `data.gtin`. `product.data.barcode` is not cross-checked against
   `product_barcode.gtin`.
 - Coordinates are the dieline's `mm_unverified`; physical accuracy depends on the Design Model.
 - Wrap limit is the PackLab practice value; GS1 placement guidance (which side, distance from
