@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from packlab_core import label_metric_surface_binding as lmsb
+from packlab_core import print_fit
 from packlab_core.label_artwork import ingest_label_artwork
 from packlab_core.label_metric_surface_binding import (
     LabelDielineRevision,
@@ -28,6 +29,8 @@ from packlab_core.print_fit import (
     PrintQcReference,
     _digest,
     check_print_fit,
+    export_print_fit_rules,
+    load_effective_print_fit_rules,
     load_print_fit_rules,
     panel_from_label_dieline,
     record_print_qc_reference,
@@ -57,8 +60,29 @@ def _results(report: Any) -> dict[tuple[str, str | None], tuple[bool, float | No
     return {(c.rule, c.element_id): (c.passed, c.measured) for c in report.checks}
 
 
+# The pre-2026-12-04 placeholder rules: geometry tests below are written against these values,
+# and they show that a PLACEHOLDER rules file from an older record still loads.
+LEGACY_RULES = {
+    "contract": "packlab.print-fit-rules.v1",
+    "rules_version": "placeholder-0",
+    "status": PLACEHOLDER,
+    "confirmed_by": None,
+    "min_text_cap_height_mm": 1.6,
+    "min_text_x_height_mm": 1.2,
+    "min_panel_area_mm2": 1500.0,
+    "barcode_quiet_zone_mm": 2.5,
+    "min_barcode_x_dim_mm": 0.25,
+    "safe_margin_mm": 2.0,
+    "max_barcode_wrap_angle_deg": 30.0,
+}
+
+
+def _legacy() -> PrintFitRules:
+    return load_print_fit_rules(json.dumps(LEGACY_RULES))
+
+
 def _confirmed() -> PrintFitRules:
-    return replace(load_print_fit_rules(), status=CONFIRMED, confirmed_by="label owner")
+    return replace(_legacy(), status=CONFIRMED, confirmed_by="label owner")
 
 
 def _dieline(
@@ -108,13 +132,103 @@ def _dieline(
 BACK = ((-100.0, 0.0), (0.0, 0.0), (0.0, 60.0), (-100.0, 60.0))
 
 
-def test_default_rules_are_marked_placeholders() -> None:
+STANDARD = {
+    "min_text_cap_height_mm": 0.0,
+    "min_text_x_height_mm": 1.2,
+    "min_panel_area_mm2": 1500.0,
+    "barcode_quiet_zone_mm": 3.63,
+    "min_barcode_x_dim_mm": 0.264,
+    "safe_margin_mm": 3.0,
+    "max_barcode_wrap_angle_deg": 30.0,
+}
+
+
+def test_default_rules_are_owner_confirmed_standard_values() -> None:
     rules = load_print_fit_rules()
+    assert rules.status == CONFIRMED
+    assert rules.rules_version == "standard-defaults-2026-12-04"
+    assert rules.confirmed_by is not None and rules.confirmed_by.startswith(
+        "OWNER (chat 2026-12-04"
+    )
+    assert {k: getattr(rules, k) for k in STANDARD} == STANDARD
+    # cap height 0 = not required: a text element declaring only x-height is checked on x-height
+    report = check_print_fit(
+        PrintPanel("p", 100.0, 60.0), [_text("t", 5, 5, 40, 10, cap=None)], rules
+    )
+    assert {c.rule for c in report.checks if c.element_id == "t"} == {
+        "safe_margin",
+        "min_text_x_height",
+    }
+    data = report.as_dict()
+    assert data["rules_version"] == "standard-defaults-2026-12-04"
+    assert data["rules_sha256"] == rules.sha256 and data["rules_status"] == CONFIRMED
+    assert data["label_owner_rules_confirmed"] is True and data["print_fit_verified"] is False
+    assert "placeholder" not in json.dumps(data).lower()
+
+
+def test_legacy_placeholder_rules_still_load_and_are_reported_as_such() -> None:
+    rules = _legacy()
     assert rules.status == PLACEHOLDER and rules.confirmed_by is None
-    assert rules.min_text_cap_height_mm > 0 and rules.min_text_x_height_mm > 0
     report = check_print_fit(PrintPanel("p", 100.0, 60.0), [], rules).as_dict()
     assert report["label_owner_rules_confirmed"] is False
-    assert report["print_fit_verified"] is False
+    assert report["rules_version"] == "placeholder-0" and report["rules_status"] == PLACEHOLDER
+
+
+def test_effective_rules_override_file_wins_and_is_validated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = tmp_path / "config" / "print-fit-rules.json"
+    monkeypatch.setattr(print_fit, "print_fit_rules_override_path", lambda: local)
+    assert load_effective_print_fit_rules() == load_print_fit_rules()  # no local file: defaults
+    edited = json.loads(DEFAULT_RULES_JSON) | {"rules_version": "owner-1", "safe_margin_mm": 4.0}
+    local.parent.mkdir()
+    local.write_text(json.dumps(edited), encoding="utf-8")
+    rules = load_effective_print_fit_rules()
+    assert (rules.rules_version, rules.safe_margin_mm) == ("owner-1", 4.0)
+    report = check_print_fit(PrintPanel("p", 100.0, 60.0), [], rules).as_dict()
+    assert (report["rules_version"], report["rules_sha256"]) == ("owner-1", rules.sha256)
+    assert rules.sha256 != load_print_fit_rules().sha256
+    explicit = tmp_path / "explicit.json"
+    explicit.write_text(json.dumps(edited | {"rules_version": "owner-2"}), encoding="utf-8")
+    assert load_effective_print_fit_rules(explicit).rules_version == "owner-2"
+    for bad, code in (
+        (edited | {"safe_margin_mm": -1}, "print_fit_rule_invalid:safe_margin_mm"),
+        (edited | {"status": "MAYBE"}, "print_fit_rules_status_invalid"),
+        (edited | {"confirmed_by": None}, "print_fit_rules_confirmation_without_owner"),
+        (edited | {"note": "x"}, "print_fit_rules_fields_mismatch"),
+    ):
+        local.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(PrintFitError, match=code):
+            load_effective_print_fit_rules()
+    with pytest.raises(PrintFitError, match="override_unreadable"):
+        load_effective_print_fit_rules(tmp_path / "missing.json")
+
+
+def test_override_path_is_next_to_the_user_config() -> None:
+    from packlab_core.config import user_config_path
+
+    assert print_fit.print_fit_rules_override_path() == user_config_path().with_name(
+        "print-fit-rules.json"
+    )
+
+
+def test_export_writes_editable_rules_and_refuses_to_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(print_fit, "print_fit_rules_override_path", lambda: tmp_path / "none.json")
+    target = tmp_path / "rules.json"
+    assert print_fit.main(["--export-rules", str(target)]) == 0
+    assert load_print_fit_rules(target) == load_print_fit_rules()
+    before = target.read_bytes()
+    assert print_fit.main(["--export-rules", str(target)]) == 2
+    assert "export_target_exists" in capsys.readouterr().err
+    assert target.read_bytes() == before
+    with pytest.raises(PrintFitError, match="export_target_exists"):
+        export_print_fit_rules(target, _legacy())
+    # --rules exports a given file; its values round-trip unchanged
+    other = tmp_path / "copy.json"
+    assert print_fit.main(["--rules", str(target), "--export-rules", str(other)]) == 0
+    assert load_print_fit_rules(other).sha256 == load_print_fit_rules().sha256
 
 
 def test_rules_load_from_file_and_refuse_bad_input(tmp_path: Path) -> None:
@@ -135,7 +249,7 @@ def test_rules_load_from_file_and_refuse_bad_input(tmp_path: Path) -> None:
     text = json.dumps(data)
     for raw in (
         "{not json",
-        text.replace('"safe_margin_mm": 2.0', '"safe_margin_mm": 1e999'),
+        text.replace('"safe_margin_mm": 3.0', '"safe_margin_mm": 1e999'),
         text[:-1] + ', "safe_margin_mm": 3.0}',
     ):
         with pytest.raises(PrintFitError):
@@ -152,7 +266,7 @@ def test_rules_load_from_file_and_refuse_bad_input(tmp_path: Path) -> None:
 
 
 def test_flat_panel_checks_report_measured_mm_at_exact_limits() -> None:
-    rules = load_print_fit_rules()
+    rules = _legacy()
     elements = [
         _text("ok", 5, 5, 40, 10),  # cap 1.6 / x 1.2 equal the limits
         _text("small", 5, 40, 30, 5, cap=1.0, xh=None),
@@ -183,14 +297,14 @@ def test_flat_panel_checks_report_measured_mm_at_exact_limits() -> None:
 
 def test_missing_metric_failure_carries_a_reason() -> None:
     report = check_print_fit(
-        PrintPanel("p", 100.0, 60.0), [_text("t", 5, 5, 9, 9, xh=None)], load_print_fit_rules()
+        PrintPanel("p", 100.0, 60.0), [_text("t", 5, 5, 9, 9, xh=None)], _legacy()
     )
     (check,) = [c for c in report.checks if c.rule == "min_text_x_height"]
     assert not check.passed and check.reason == "metric_not_declared"
 
 
 def test_quiet_zone_overlap_safe_margin_and_area_failures() -> None:
-    rules = load_print_fit_rules()
+    rules = _legacy()
     elements = [
         _text("t", 5, 20, 43.5, 10),
         _bar("bc", 50, 20, 30, 20),
@@ -210,7 +324,7 @@ def test_quiet_zone_overlap_safe_margin_and_area_failures() -> None:
 
 def test_wrapped_panel_foreshortens_horizontal_quiet_zone_and_bars() -> None:
     radius = 20.0
-    rules = replace(load_print_fit_rules(), max_barcode_wrap_angle_deg=math.degrees(10 / radius))
+    rules = replace(_legacy(), max_barcode_wrap_angle_deg=math.degrees(10 / radius))
     panel = PrintPanel("p", 2 * math.pi * radius, 60.0, wrap_radius_mm=radius)
     elements = [_bar("bc", 40, 20, 10, 20), _text("t", 52.6, 20, 10, 10)]
     flat = _results(check_print_fit(replace(panel, wrap_radius_mm=None), elements, rules))
@@ -305,7 +419,7 @@ def test_print_qc_reference_is_bound_to_inputs_and_immutable() -> None:
             artwork=artwork,
             dieline=dieline,
             elements=elements,
-            rules=load_print_fit_rules(),
+            rules=_legacy(),
             approved_by="qa",
         )
     for bad in (

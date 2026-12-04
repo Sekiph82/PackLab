@@ -4,7 +4,9 @@ Checks placed label elements against rules supplied by the label owner: minimum 
 height and x-height, minimum panel area, barcode quiet zone and minimum module (X-dimension),
 a safe margin to the panel edge, fold or seam, and element overlap. Geometry only: no
 symbology, no legal text content (FormuLab owns that) and no regulatory claim. The built-in
-rule values are PLACEHOLDERS that the label owner must confirm; a report made with them says so.
+rules are standard default values the owner adopted (chat 2026-12-04); an owner-local JSON file
+replaces them (``load_effective_print_fit_rules``, ``python -m packlab_core.print_fit
+--export-rules PATH``). Rules from older records may still carry the PLACEHOLDER status.
 
 A panel is a lay-flat rectangle in mm; element coordinates are relative to its lower-left
 corner (``origin_*_mm`` keeps where that corner sits in the source dieline). A panel wrapped
@@ -24,11 +26,13 @@ import hashlib
 import json
 import math
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Literal
 
+from .config import user_config_path
 from .label_artwork import LabelArtworkAssetRevision
 from .label_metric_surface_binding import LabelDielineRevision
 
@@ -50,23 +54,34 @@ _LIMITS = (
     "max_barcode_wrap_angle_deg",
 )
 
-# Placeholder values only, so the checker has something to run against. They are not taken
-# from any regulation or symbology specification; the label owner replaces them. Cap height
-# (top of capitals) and x-height (top of lowercase x) are different measures; labelling rules
-# often state x-height, so check which one the owner's rule uses. A text limit of 0 means the
-# owner does not require that metric.
+# Standard default values, adopted by the owner (chat 2026-12-04) and changeable through an
+# owner-local override file. Field sources (not legal advice; Kenyan labelling rules, e.g.
+# KS EAS 38 for prepackaged food, and the printer's specification are not verified):
+# - min_text_x_height_mm 1.2: Regulation (EU) No 1169/2011, Art. 13(2) and Annex IV. Packs
+#   whose largest surface is under 80 cm2 may use 0.9 mm; not applied here (no input gives
+#   the largest pack surface), lower the value in the override file for such packs.
+# - min_text_cap_height_mm 0: not required; the x-height governs (a limit of 0 is skipped).
+# - min_barcode_x_dim_mm 0.264: GS1 General Specifications, EAN-13/UPC-A general retail POS,
+#   80 % magnification (100 % is 0.330).
+# - barcode_quiet_zone_mm 3.63: GS1 EAN-13 left quiet zone, 11X at 100 % magnification; the
+#   right one is 7X = 2.31 mm. One field for all sides takes the larger (conservative) value.
+#   11X scales with the X-dimension: at the 0.264 minimum it is 2.90 mm.
+# - safe_margin_mm 3.0: common printer practice, not a standard.
+# - min_panel_area_mm2 1500 and max_barcode_wrap_angle_deg 30: PackLab practice values, no
+#   standard; the owner may change them.
+# Cap height (top of capitals) and x-height (top of lowercase x) are different measures.
 DEFAULT_RULES_JSON = json.dumps(
     {
         "contract": PRINT_FIT_RULES_CONTRACT,
-        "rules_version": "placeholder-0",
-        "status": PLACEHOLDER,
-        "confirmed_by": None,
-        "min_text_cap_height_mm": 1.6,
+        "rules_version": "standard-defaults-2026-12-04",
+        "status": CONFIRMED,
+        "confirmed_by": "OWNER (chat 2026-12-04: adopt standard defaults, editable later)",
+        "min_text_cap_height_mm": 0.0,
         "min_text_x_height_mm": 1.2,
         "min_panel_area_mm2": 1500.0,
-        "barcode_quiet_zone_mm": 2.5,
-        "min_barcode_x_dim_mm": 0.25,
-        "safe_margin_mm": 2.0,
+        "barcode_quiet_zone_mm": 3.63,
+        "min_barcode_x_dim_mm": 0.264,
+        "safe_margin_mm": 3.0,
         "max_barcode_wrap_angle_deg": 30.0,
     }
 )
@@ -113,7 +128,7 @@ class PrintFitRules:
 
 
 def load_print_fit_rules(source: str | bytes | Path = DEFAULT_RULES_JSON) -> PrintFitRules:
-    """Rules from a JSON text/bytes or file; with no argument, the placeholder defaults."""
+    """Rules from a JSON text/bytes or file; with no argument, the built-in standard defaults."""
     text = source.read_bytes() if isinstance(source, Path) else source
     try:
         data = json.loads(text, object_pairs_hook=_unique_keys)
@@ -127,6 +142,35 @@ def load_print_fit_rules(source: str | bytes | Path = DEFAULT_RULES_JSON) -> Pri
     except (json.JSONDecodeError, UnicodeDecodeError, OverflowError) as error:
         raise PrintFitError("print_fit_rules_not_json") from error
     return PrintFitRules(**values)
+
+
+def print_fit_rules_override_path() -> Path:
+    """Owner-local override file, next to the PackLab user config (``config.user_config_path``)."""
+    return user_config_path().with_name("print-fit-rules.json")
+
+
+def load_effective_print_fit_rules(override: Path | None = None) -> PrintFitRules:
+    """The given override file, else the owner-local one if present, else the built-in defaults.
+
+    An override is validated like any rules file; a named override that cannot be read is
+    refused rather than silently replaced by the defaults.
+    """
+    path = print_fit_rules_override_path() if override is None else Path(override)
+    if override is None and not path.is_file():
+        return load_print_fit_rules()
+    try:
+        return load_print_fit_rules(path.read_bytes())
+    except OSError as error:
+        raise PrintFitError("print_fit_rules_override_unreadable") from error
+
+
+def export_print_fit_rules(path: Path, rules: PrintFitRules) -> None:
+    """Write rules as editable JSON; an existing file is never overwritten."""
+    try:
+        with Path(path).open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(rules.as_dict(), indent=2) + "\n")
+    except FileExistsError as error:
+        raise PrintFitError("print_fit_rules_export_target_exists") from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,6 +609,23 @@ def _digest(value: object) -> str:
     ).hexdigest()
 
 
+def main(argv: Sequence[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="PackLab print-fit rules (PL-0519)")
+    parser.add_argument("--export-rules", type=Path, required=True, metavar="PATH")
+    parser.add_argument("--rules", type=Path, help="override file (default: owner-local file)")
+    args = parser.parse_args(argv)
+    try:
+        rules = load_effective_print_fit_rules(args.rules)
+        export_print_fit_rules(args.export_rules, rules)
+    except PrintFitError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    print(f"wrote {rules.rules_version} ({rules.sha256}) to {args.export_rules}")
+    return 0
+
+
 __all__ = [
     "CONFIRMED",
     "DEFAULT_RULES_JSON",
@@ -579,8 +640,16 @@ __all__ = [
     "PrintPanel",
     "PrintQcReference",
     "check_print_fit",
+    "export_print_fit_rules",
+    "load_effective_print_fit_rules",
     "load_print_fit_rules",
+    "main",
     "panel_from_label_dieline",
+    "print_fit_rules_override_path",
     "record_print_qc_reference",
     "verify_print_qc_reference",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
