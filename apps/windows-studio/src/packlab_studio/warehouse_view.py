@@ -346,7 +346,7 @@ class WarehouseView(QWidget):
         self.record_button.setEnabled(True)
         self.sign_in_button.setEnabled(True)
         self.status_label.setText(tr("Connected: syncing."))
-        self.sync_summary.emit(tr("Connected: syncing."))
+        self.sync_summary.emit(tr("Syncing."))
         self.reload()
 
     def disconnect_sync(self) -> bool:

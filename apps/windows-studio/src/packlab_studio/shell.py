@@ -589,6 +589,7 @@ class StudioMainWindow(QMainWindow):
         text = tr("Warehouse sync: {state}").format(state=state) if state else ""
         self.sync_indicator.setText(text)
         self.sync_indicator.setAccessibleName(text)
+        self.sync_indicator.setToolTip(text)  # the full text when the status bar is narrow
         self.sync_indicator.setVisible(bool(text))
 
     def autosave_draft(self) -> bool:

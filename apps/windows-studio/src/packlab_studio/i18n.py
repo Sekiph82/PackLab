@@ -772,6 +772,7 @@ TURKISH: dict[str, str] = {
     "Signing in: finish in your browser.": "Giriş yapılıyor: tarayıcıda tamamlayın.",
     "Connected: syncing.": "Bağlandı: eşitleniyor.",
     "Warehouse sync: {state}": "Depo eşitleme: {state}",
+    "Syncing.": "Eşitleniyor.",
     "Choose a released item first.": "Önce yayınlanmış bir ambalaj seçin.",
     "Write what was seen.": "Ne görüldüğünü yazın.",
     "Observation saved; it is sent with the next sync.": "Gözlem kaydedildi; bir sonraki eşitlemede gönderilir.",
