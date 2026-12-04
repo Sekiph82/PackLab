@@ -209,30 +209,36 @@ class PackSustainabilityView(QWidget):
             self.table.removeRow(row)
         self.recompute()
 
-    def _components(self) -> list[PackComponent]:
+    def _rows(self) -> list[dict[str, Any]]:
+        """What each row holds, in the shape ``add_component`` takes."""
         out = []
         for row in range(self.table.rowCount()):
             cell = self.table.cellWidget
-            name = cast(QLineEdit, cell(row, 0))
-            material = cast(QComboBox, cell(row, 1))
-            mass = cast(QDoubleSpinBox, cell(row, 2))
-            units = cast(QSpinBox, cell(row, 3))
-            source = cast(QComboBox, cell(row, 4))
-            contact = cast(QCheckBox, cell(row, 5))
             pct = cast(QDoubleSpinBox, cell(row, 6)).value()
             out.append(
-                PackComponent(
-                    component_id=f"c{row + 1}",
-                    name=name.text(),
-                    material_family=material.currentData(),
-                    mass_g=mass.value(),
-                    mass_source=source.currentData(),
-                    product_contact=contact.isChecked(),
-                    recycled_content_pct=None if pct <= _NOT_DECLARED else pct,
-                    units_per_pack=units.value(),
-                )
+                {
+                    "component_id": f"c{row + 1}",
+                    "name": cast(QLineEdit, cell(row, 0)).text(),
+                    "material_family": cast(QComboBox, cell(row, 1)).currentData(),
+                    "mass_g": cast(QDoubleSpinBox, cell(row, 2)).value(),
+                    "units_per_pack": cast(QSpinBox, cell(row, 3)).value(),
+                    "mass_source": cast(QComboBox, cell(row, 4)).currentData(),
+                    "product_contact": cast(QCheckBox, cell(row, 5)).isChecked(),
+                    "recycled_content_pct": None if pct < 0.0 else pct,  # below 0: not declared
+                }
             )
         return out
+
+    def _components(self) -> list[PackComponent]:
+        return [PackComponent(**row) for row in self._rows()]
+
+    def _fill(self, rows: list[dict[str, Any]], product_mass: float, klass: str) -> None:
+        self.table.setRowCount(0)
+        for row in rows:
+            self.add_component(row)
+        self.product_mass.setValue(product_mass)
+        self.recyclability.setText(klass)
+        self.recompute()
 
     # --- figures ----------------------------------------------------------------------------
 
@@ -310,25 +316,50 @@ class PackSustainabilityView(QWidget):
         path = self._open_path("", "JSON (*.json)")
         if not path:
             return
+        not_ours = tr("not a PackLab pack sustainability declaration")
         try:
             document = json.loads(Path(path).read_text("utf-8"))
             if not isinstance(document, dict) or document.get("contract") != (
                 PACK_SUSTAINABILITY_CONTRACT
             ):
-                raise ValueError(tr("not a PackLab pack sustainability declaration"))
+                raise ValueError(not_ours)
             components = document["components"]
-            mass = float(document["product_net_mass_g"])
-            if not isinstance(components, list):
-                raise ValueError(tr("not a PackLab pack sustainability declaration"))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            self.status.setText(tr("Cannot open: ") + str(exc))
+            if not isinstance(components, list) or not all(isinstance(c, dict) for c in components):
+                raise ValueError(not_ours)
+            # Rebuilt by the core validators, never by the widgets' clamping and defaults
+            # (review V01 MEDIUM-1/2); a file edited after saving no longer matches its id.
+            figures = pack_sustainability(
+                [PackComponent(**c) for c in components],
+                document["product_net_mass_g"],
+                recyclability_class=document.get("recyclability_class"),
+            )
+            if figures["revision_id"] != document.get("revision_id"):
+                raise ValueError(tr("the file was changed after it was saved"))
+        except PackSustainabilityError as exc:
+            code = str(exc)
+            self.status.setText(tr("Cannot open: ") + tr(_REFUSALS.get(code, code)))
             return
-        self.table.setRowCount(0)
-        for component in components:
-            self.add_component(component if isinstance(component, dict) else {})
-        self.product_mass.setValue(mass)
-        self.recyclability.setText(str(document.get("recyclability_class") or ""))
-        self.recompute()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.status.setText(
+                tr("Cannot open: ") + (str(exc) if isinstance(exc, ValueError) else not_ours)
+            )
+            return
+        previous = (self._rows(), self.product_mass.value(), self.recyclability.text())
+        self._fill(
+            list(components),
+            float(document["product_net_mass_g"]),
+            str(document.get("recyclability_class") or ""),
+        )
+        if self.figures is None or self.figures["revision_id"] != figures["revision_id"]:
+            self._fill(*previous)  # the page could not show the file exactly: keep what was here
+            self.status.setText(
+                tr("Cannot open: ")
+                + tr(
+                    "the file holds values this page cannot show exactly (component ids, "
+                    "material code/grade/colour, or more decimals than the page keeps)."
+                )
+            )
+            return
         self.status.setText(tr("Declaration opened: ") + str(path))
 
 
@@ -343,6 +374,12 @@ _REFUSALS = {
     "recyclability_class_must_be_1_to_40_characters": (
         "the recyclability class must be 1 to 40 characters."
     ),
+    "unknown_material_family": "the material is not one PackLab knows.",
+    "unknown_mass_source": "the mass source is not one PackLab knows.",
+    "product_contact_must_be_true_or_false": "'touches product' must be true or false.",
+    "recycled_content_out_of_range": "recycled content must be between 0 and 100 %.",
+    "units_per_pack_must_be_positive": "units per pack must be a whole number of at least 1.",
+    "duplicate_component_id": "two components have the same id.",
     "estimated_mass_not_releasable": (
         "a component mass is estimated; a release needs weighed or supplier-declared masses."
     ),

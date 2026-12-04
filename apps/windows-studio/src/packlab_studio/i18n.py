@@ -986,5 +986,13 @@ TURKISH: dict[str, str] = {
     "the product net mass must be greater than zero.": "ürünün net kütlesi sıfırdan büyük olmalı.",
     "the recyclability class must be printable text.": "geri dönüşüm sınıfı yazdırılabilir metin olmalı.",
     "the recyclability class must be 1 to 40 characters.": "geri dönüşüm sınıfı 1 ile 40 karakter arasında olmalı.",
+    "the file was changed after it was saved": "dosya kaydedildikten sonra değiştirilmiş",
+    "the file holds values this page cannot show exactly (component ids, material code/grade/colour, or more decimals than the page keeps).": "dosyada bu sayfanın tam olarak gösteremediği değerler var (parça kimlikleri, malzeme kodu/sınıfı/rengi veya sayfanın tuttuğundan fazla ondalık).",
+    "the material is not one PackLab knows.": "malzeme PackLab'ın bildiği bir malzeme değil.",
+    "the mass source is not one PackLab knows.": "kütle kaynağı PackLab'ın bildiği bir kaynak değil.",
+    "'touches product' must be true or false.": "'ürüne temas eder' doğru ya da yanlış olmalı.",
+    "recycled content must be between 0 and 100 %.": "geri dönüştürülmüş içerik %0 ile %100 arasında olmalı.",
+    "units per pack must be a whole number of at least 1.": "ambalajdaki adet en az 1 olan bir tam sayı olmalı.",
+    "two components have the same id.": "iki parçanın kimliği aynı.",
     "a component mass is estimated; a release needs weighed or supplier-declared masses.": "bir parçanın kütlesi tahmini; yayın için tartılmış veya tedarikçinin beyan ettiği kütleler gerekir.",
 }

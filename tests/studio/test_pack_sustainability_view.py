@@ -125,3 +125,73 @@ def test_page_texts_are_translated(app: QApplication, tmp_path: Path) -> None:
         from packlab_studio.pack_sustainability_view import _REFUSALS
 
         assert _REFUSALS[code] in i18n.TURKISH
+
+
+def _saved(tmp_path: Path) -> tuple[PackSustainabilityView, dict[str, object]]:
+    view = _view(tmp_path)
+    view.add_component(BOTTLE)
+    view.add_component(CAP)
+    view.recyclability.setText("HDPE-2")
+    view.save_button.click()
+    return view, json.loads((tmp_path / "decl.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"mass_g": "abc"}, "greater than zero"),  # review V01 MEDIUM-1
+        ({"mass_source": "estimated"}, "mass source is not one PackLab knows"),  # MEDIUM-2
+        ({"recycled_content_pct": 150.0}, "between 0 and 100"),
+        ({"material_family": "UNOBTAINIUM"}, "material is not one PackLab knows"),
+        ({"product_contact": "false"}, "true or false"),
+        ({"mass_g": 30.5}, "changed after it was saved"),  # valid but not what was saved
+        ({"surprise": 1}, "not a PackLab pack sustainability declaration"),
+    ],
+)
+def test_open_refuses_bad_or_edited_files_and_keeps_the_page(
+    app: QApplication, tmp_path: Path, change: dict[str, object], message: str
+) -> None:
+    _, saved = _saved(tmp_path)
+    components = saved["components"]
+    assert isinstance(components, list)
+    components[0] = {**components[0], **change}
+    (tmp_path / "edited.json").write_text(json.dumps(saved), "utf-8")
+    view = PackSustainabilityView(lambda *_: None, lambda *_: str(tmp_path / "edited.json"))
+    view.add_component(CAP)
+    before = view.figures
+    view.open_button.click()
+    assert "Cannot open" in view.status.text() and message in view.status.text()
+    assert view.table.rowCount() == 1 and view.figures == before
+    view.product_mass.setValue(250.0)  # the page still works
+    assert view.figures is not None
+
+
+def test_open_refuses_values_the_page_cannot_show_exactly(
+    app: QApplication, tmp_path: Path
+) -> None:
+    core = pack_sustainability(
+        [PackComponent("bottle", "Bottle", "HDPE", 30.125, "WEIGHED", True)], 500.0
+    )
+    (tmp_path / "core.json").write_text(json.dumps(core), "utf-8")
+    view = PackSustainabilityView(lambda *_: None, lambda *_: str(tmp_path / "core.json"))
+    view.add_component(BOTTLE)
+    before = view.figures
+    view.open_button.click()
+    assert "cannot show exactly" in view.status.text()
+    assert view.table.rowCount() == 1 and view.figures == before
+
+
+def test_units_negative_pct_whitespace_class_and_stale_status(
+    app: QApplication, tmp_path: Path
+) -> None:
+    view, _ = _saved(tmp_path)
+    assert "Declaration saved" in view.status.text()
+    view.table.cellWidget(1, 3).setValue(2)  # two caps per pack (review V01 LOW-2)
+    assert view.status.text() == ""  # the saved line belonged to the earlier inputs
+    assert view.figures is not None and view.figures["pack_mass_g"] == 36.0
+    view.table.cellWidget(1, 6).setValue(-0.5)  # below 0 is "not declared" (LOW-1)
+    assert view.figures is not None
+    assert view.figures["components"][1]["recycled_content_pct"] is None  # type: ignore[index]
+    view.recyclability.setText("   ")
+    assert view.figures is not None and "recyclability_class" not in view.figures
+    assert "Recyclability class: not declared" in view.summary.text()
