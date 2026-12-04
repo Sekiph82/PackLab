@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -122,6 +123,8 @@ def pack_sustainability(
         recyclability_class = recyclability_class.strip()
         if not 1 <= len(recyclability_class) <= 40:
             raise PackSustainabilityError("recyclability_class_must_be_1_to_40_characters")
+        if any(unicodedata.category(ch) == "Cc" for ch in recyclability_class):
+            raise PackSustainabilityError("recyclability_class_must_be_printable_text")
     if not components:
         raise PackSustainabilityError("components_required")
     if len({c.component_id.strip() for c in components}) != len(components):

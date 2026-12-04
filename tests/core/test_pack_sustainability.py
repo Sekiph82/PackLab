@@ -222,6 +222,23 @@ def test_declared_recyclability_class_is_carried_into_a_schema_valid_release() -
     assert list(validator.iter_errors(message)) == []
 
 
+def test_recyclability_class_of_exactly_40_characters_survives_to_the_spec() -> None:
+    figures = pack_sustainability(_bottle_pack(), 1000.0, recyclability_class=" " + "x" * 40 + "\t")
+    assert figures["recyclability_class"] == "x" * 40
+    mapped = erp_sustainability(figures)
+    assert mapped["recyclability_class"] == "x" * 40
+    assert _spec_sustainability(mapped) == {
+        "mass_per_pack": {"value": "48", "unit": "g"},
+        "recyclability_class": "x" * 40,
+    }
+
+
+@pytest.mark.parametrize("value", ["HDPE\n2", "HDPE\x002", "HD\x7fPE", "PP\u00855"])
+def test_control_characters_in_recyclability_class_are_refused(value: str) -> None:
+    with pytest.raises(PackSustainabilityError, match="must_be_printable_text"):
+        pack_sustainability(_bottle_pack(), 1000.0, recyclability_class=value)
+
+
 @pytest.mark.parametrize("value", ["", "   ", "x" * 41, 2, True])
 def test_bad_recyclability_class_is_refused(value: object) -> None:
     with pytest.raises(PackSustainabilityError, match="recyclability_class"):
