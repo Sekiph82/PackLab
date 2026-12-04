@@ -9,8 +9,10 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 import uuid
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -75,6 +77,64 @@ class ProjectError(RuntimeError):
 
 class ProjectBusyError(ProjectError):
     pass
+
+
+class ProjectLockedError(ProjectError):
+    pass
+
+
+WRITER_LOCK_NAME = ".packlab-writer.lock"
+
+
+class _HeldLock:
+    """The open, locked file of one project folder in this process. Closing the handle drops
+    the OS lock; that happens when the last ``_ProjectWriterLock`` using it lets go, including
+    a ProjectManager that is dropped without ``close()``."""
+
+    def __init__(self, handle: Any) -> None:
+        self.handle = handle
+        weakref.finalize(self, handle.close)
+
+
+_HELD_WRITER_LOCKS: weakref.WeakValueDictionary[Path, _HeldLock] = weakref.WeakValueDictionary()
+
+
+class _ProjectWriterLock:
+    """One writer per project folder (PL-0505): an operating-system lock on one byte of
+    ``.packlab-writer.lock`` in the project root, held while the project is open. The OS drops
+    it when the process ends, so a crash never leaves the project locked; the empty file left
+    behind means nothing. It also covers a project on a shared folder opened from another
+    computer or Windows account, which the per-user single-instance mutex cannot see.
+    Within one process the lock is shared: the writer is the process."""
+
+    def __init__(self, root: Path) -> None:
+        # Keyed by the resolved folder (a junction is the same project) but opened at the
+        # given path: under MSIX/OneDrive redirection resolve() may name a different place.
+        key = Path(os.path.normcase(Path(root).resolve()))
+        held = _HELD_WRITER_LOCKS.get(key)
+        if held is None:
+            handle = open(Path(root) / WRITER_LOCK_NAME, "a+b")  # noqa: SIM115 - see _HeldLock
+            try:
+                handle.seek(0)
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                handle.close()
+                raise ProjectLockedError(
+                    "project is already open in another PackLab window, Windows account or "
+                    "computer; close it there first"
+                ) from None
+            held = _HELD_WRITER_LOCKS[key] = _HeldLock(handle)
+        self._held: _HeldLock | None = held
+
+    def release(self) -> None:
+        self._held = None  # the last user closes the handle (see _HeldLock)
 
 
 class RevisionConflict(ProjectError):
@@ -146,6 +206,7 @@ class ProjectManager:
         self.recovery: RecoveryManager | None = None
         self.recovery_items: tuple[RecoveryItem, ...] = ()
         self.history: HistoryManager | None = None
+        self._writer_lock: _ProjectWriterLock | None = None
         self.scan_part_roles_ignored = 0  # malformed role entries skipped on last read
         self._listeners: list[Callable[[ProjectMetadata | None], None]] = []
         # The last Scan Master revisions loaded and verified, by what was verified: the
@@ -1262,6 +1323,7 @@ class ProjectManager:
             raise ProjectError("project creation failed") from error
         if self.metadata is not None:
             self.close(allow_active_jobs=True)
+        self._writer_lock = self._acquire_writer_lock(target)
         self.layout = ProjectLayout.open(target)
         self.metadata, _ = self._read_authority(self.layout)
         self._open_history()
@@ -1280,7 +1342,13 @@ class ProjectManager:
             raise
         except (OSError, ValueError, ProjectLayoutError) as error:
             raise ProjectError(f"project cannot be opened: {error}") from error
-        self.close()
+        lock = self._acquire_writer_lock(layout.root)  # refused before closing anything
+        try:
+            self.close()
+        except BaseException:
+            lock.release()
+            raise
+        self._writer_lock = lock
         self.layout = layout
         self.metadata = metadata
         self._open_history()
@@ -1299,6 +1367,9 @@ class ProjectManager:
             raise ProjectBusyError("active jobs must finish or cancel before project close")
         if self.recovery is not None:
             self.recovery.mark_clean_close()
+        if self._writer_lock is not None:
+            self._writer_lock.release()
+            self._writer_lock = None
         self.layout = None
         self.metadata = None
         self.history = None
@@ -1418,6 +1489,15 @@ class ProjectManager:
         if not isinstance(state, dict):
             raise ProjectError("project editable state is malformed")
         return metadata, state
+
+    @staticmethod
+    def _acquire_writer_lock(root: Path) -> _ProjectWriterLock:
+        try:
+            return _ProjectWriterLock(root)
+        except ProjectLockedError:
+            raise
+        except OSError as error:  # read-only folder and the like: say why, do not crash
+            raise ProjectError(f"project cannot be opened for writing: {error}") from error
 
     def _ensure_close_allowed(self) -> None:
         if self.job_manager is not None and self.job_manager.active_jobs():
