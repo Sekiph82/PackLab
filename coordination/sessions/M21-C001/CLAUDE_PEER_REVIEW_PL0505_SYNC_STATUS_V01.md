@@ -21,3 +21,13 @@ Reviewer: Claude (independent, own findings; not a CHATGPT_AUDIT or CODEX_PEER_R
 
 ## Re-review
 Fix item 1, then PASS. Items 2 and 3 are optional.
+
+## V01-R1 (head d6dc1357): PASS
+
+Reviewer: Claude (independent).
+
+- MEDIUM-1 is fixed. The test builds the window with `diagnostics_root=tmp_path/"diagnostics"` and asserts `warehouse.data_root == tmp_path`, so `_end_session()` deletes only `tmp_path/signin.dpapi` and never the real sign-in. It then drives `_end_session()` and asserts the indicator is hidden. I re-ran the mutation (replaced `sync_summary.emit("")` in `_end_session` with `pass`): test_navigation gave 1 failed, 4 passed. The mutation is now killed.
+- LOW-2 is fixed. `_show_sync` sets `setToolTip(text)`, and the test asserts text == accessibleName == toolTip.
+- INFO-3 is fixed. The connect path emits `tr("Syncing.")`, and the TR entry "Eşitleniyor." was added. The status_label text is unchanged.
+- Ran: test_navigation, test_warehouse_view, test_studio_visual_polish and test_real_app_startup gave 78 passed. ruff check is clean, ruff format on committed blobs is clean, and mypy is clean.
+- Remaining limit: the worst-case text is still clipped at 1280 px, but the tooltip now gives the full text. This is acceptable.
