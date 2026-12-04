@@ -173,7 +173,7 @@ def test_unsupported_erp_barcode_types_are_refused(kind: str) -> None:
         ({"barcode_type": "ITF14"}, "gtin_does_not_match_barcode_type"),
         ({"gtin": "036000291452", "barcode_type": "EAN13"}, "gtin_does_not_match_barcode_type"),
         ({"gtin": "96385074", "barcode_type": "EAN13"}, "gtin_does_not_match_barcode_type"),
-        # carton/pallet GTINs carry no symbology in 1.4.0: never a fallback for a null gtin
+        # carton/pallet GTINs are never a fallback for a null gtin (default level)
         (
             {"gtin": None, "packaging_level": "CARTON", "carton_gtin": "15400141288763"},
             "gtin_missing_in_erp_projection",
@@ -227,11 +227,128 @@ def test_symbol_is_data_gtin_with_its_barcode_type(
 
 @pytest.mark.parametrize("asked", ["CARTON", "PALLET", "INNER_PACK"])
 def test_symbol_of_another_level_is_refused(asked: str) -> None:
-    """A UNIT record with carton/pallet GTINs: ERP records no symbology for them."""
+    """A 1.4.x UNIT record (no carton/pallet_barcode_type keys) with carton/pallet GTINs."""
     changes = {"carton_gtin": "15400141288763", "pallet_gtin": "09590000000007"}
     with pytest.raises(Gs1Error, match=f"^symbology_not_recorded_for_level:{asked}$"):
         _gtin(level=asked, **changes)
     assert _gtin(level="UNIT", **changes).value == EAN13
+    # 1.5.0 types set for both carton and pallet do not open INNER_PACK
+    typed = {**changes, "carton_barcode_type": "ITF14", "pallet_barcode_type": "ITF14"}
+    with pytest.raises(Gs1Error, match="^symbology_not_recorded_for_level:INNER_PACK$"):
+        _gtin(level="INNER_PACK", **typed)
+
+
+CARTON = "15400141288763"  # published ITF-14 example
+PALLET = "09590000000007"
+
+
+@pytest.mark.parametrize(
+    ("level", "value", "gtin_field", "type_field"),
+    [
+        ("CARTON", CARTON, "carton_gtin", "carton_barcode_type"),
+        ("PALLET", PALLET, "pallet_gtin", "pallet_barcode_type"),
+    ],
+)
+def test_contract_1_5_carton_pallet_symbol(
+    level: str, value: str, gtin_field: str, type_field: str
+) -> None:
+    """1.5.0: the level's own GTIN-14 with its own recorded symbology."""
+    changes = {
+        "carton_gtin": CARTON,
+        "pallet_gtin": PALLET,
+        "carton_barcode_type": "ITF14",
+        "pallet_barcode_type": "ITF14",
+    }
+    gtin = _gtin(level=level, **changes)
+    assert (gtin.value, gtin.symbology.name, gtin.barcode_type) == (value, "ITF-14", "ITF14")
+    assert gtin.packaging_level == level
+    assert gtin.source == f"erp_projection:product_barcode.data.{gtin_field}"
+    assert gtin.barcode_type_source == f"erp_projection:product_barcode.data.{type_field}"
+    assert gs1_symbol(gtin).symbology.name == "ITF-14"
+    # the default (no level) and the record's own level still read data.gtin + barcode_type
+    for asked in (None, "UNIT"):
+        unit = _gtin(level=asked, **changes)
+        assert (unit.value, unit.barcode_type, unit.source) == (
+            EAN13,
+            "EAN13",
+            "erp_projection:product_barcode.data.gtin",
+        )
+    # an unsupported unit barcode_type does not block a recorded carton/pallet symbol
+    assert _gtin(level=level, barcode_type="QR_CODE", **changes).value == value
+
+
+@pytest.mark.parametrize("level", ["CARTON", "PALLET"])
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"barcode_type_": None}, "symbology_not_recorded_for_level:{level}"),  # null type
+        ({}, "symbology_not_recorded_for_level:{level}"),  # absent key (1.4.x record)
+        ({"gtin_": None}, "gtin_missing_in_erp_projection"),
+        ({"gtin_": "15400141288764"}, "gtin_check_digit_invalid"),
+        ({"gtin_": EAN13}, "gtin_length_invalid"),  # 13 digits: not a GTIN-14
+        ({"gtin_": EAN13, "barcode_type_": "EAN13"}, "gtin_length_invalid"),
+        ({"barcode_type_": "GS1_128"}, "symbology_not_supported:GS1_128"),
+        ({"barcode_type_": "EAN8"}, "barcode_type_invalid"),
+        ({"barcode_type_": "EAN13"}, "gtin_does_not_match_barcode_type"),
+        ({"barcode_type_": "UPC_A"}, "gtin_does_not_match_barcode_type"),
+    ],
+)
+def test_contract_1_5_carton_pallet_refusals(
+    level: str, changes: dict[str, object], code: str
+) -> None:
+    prefix = level.lower()
+    data: dict[str, object] = {f"{prefix}_gtin": CARTON}
+    if changes:  # "{}" is the 1.4.x record without the type key
+        data[f"{prefix}_barcode_type"] = "ITF14"
+    for key, val in changes.items():
+        data[f"{prefix}_{key.rstrip('_')}"] = val
+    with pytest.raises(Gs1Error, match=f"^{code.format(level=level)}$"):
+        _gtin(level=level, **data)
+
+
+@pytest.mark.parametrize("level", ["CARTON", "PALLET"])
+def test_contract_1_5_own_level_conflict_is_refused(level: str) -> None:
+    """Review V03 MEDIUM-1: a CARTON/PALLET record whose data.gtin + barcode_type differ from
+    its level's GTIN + type is refused, never resolved by picking one."""
+    prefix = level.lower()
+    own = {"gtin": PALLET, "packaging_level": level, f"{prefix}_gtin": CARTON}
+    # without the level type: its own data.gtin (as in 1.4.0)
+    assert _gtin(level=level, **own).source == "erp_projection:product_barcode.data.gtin"
+    code = f"^erp_level_gtin_conflict:{level}$"
+    with pytest.raises(Gs1Error, match=code):  # GTINs differ, types agree
+        _gtin(level=level, **{**own, f"{prefix}_barcode_type": "ITF14"})
+    same_gtin = {**own, "gtin": CARTON, "barcode_type": "GS1_128"}
+    with pytest.raises(Gs1Error, match=code):  # GTINs agree, types differ
+        _gtin(level=level, **{**same_gtin, f"{prefix}_barcode_type": "ITF14"})
+
+
+@pytest.mark.parametrize("level", ["CARTON", "PALLET"])
+def test_contract_1_5_own_level_agreeing_values_succeed(level: str) -> None:
+    prefix = level.lower()
+    data = {
+        "gtin": CARTON,
+        "barcode_type": "ITF14",
+        "packaging_level": level,
+        f"{prefix}_gtin": CARTON,
+        f"{prefix}_barcode_type": "ITF14",
+    }
+    gtin = _gtin(level=level, **data)
+    assert (gtin.value, gtin.symbology.name, gtin.packaging_level) == (CARTON, "ITF-14", level)
+    assert gtin.source == f"erp_projection:product_barcode.data.{prefix}_gtin"
+
+
+def test_cli_reports_carton_sources(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "projection.json"
+    barcode = _barcode(carton_gtin=CARTON, carton_barcode_type="ITF14")
+    save_projection(_with_barcode(barcode), path)
+    args = ["--projection", str(path), "--company", COMPANY, "--sku", "SKU-1"]
+    assert main([*args, "--level", "CARTON"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["gtin"], out["symbology"], out["packaging_level"]) == (CARTON, "ITF-14", "CARTON")
+    assert out["gtin_source"] == "erp_projection:product_barcode.data.carton_gtin"
+    assert out["barcode_type_source"] == "erp_projection:product_barcode.data.carton_barcode_type"
+    assert main([*args, "--level", "PALLET"]) == 2
+    assert "symbology_not_recorded_for_level:PALLET" in capsys.readouterr().err
 
 
 def test_erp_data_keys_do_not_overwrite_record_ids() -> None:
@@ -271,19 +388,28 @@ def test_raw_gtin_needs_an_explicit_symbology() -> None:
         gs1_symbol(EAN13, symbology="EAN13")
 
 
-def test_pinned_contract_is_1_4_0_with_product_barcode() -> None:
+def test_pinned_contract_is_1_5_0_with_product_barcode() -> None:
     root = ec.contract_root(REPO)
     ec.verify_vendored_contract(REPO)  # PackLab's own recomputation of the release hash
-    assert (ec.CONTRACT_VERSION, root.name) == ("1.4.0", "povu-ecosystem-1.4.0")
+    assert (ec.CONTRACT_VERSION, root.name) == ("1.5.0", "povu-ecosystem-1.5.0")
     assert ec.CONTRACT_CONTENT_SHA256 == (
-        "867fd5833a9ec1d95014134ac3567fe19e3086394fcbd98617c55c0d3daf90b6"
+        "d2995bc87a01092ae4203f42147627faf3407edc8686353c25e01c25361d2a11"
     )
+    assert "56b9aba2" in ec.CONTRACT_SOURCE
+    release = json.loads((root / "RELEASE.json").read_text("utf-8"))
+    assert {"version": "1.4.0", "released_at": "2026-12-04", "erp_commit": "937b5925",
+            "content_sha256": "867fd5833a9ec1d95014134ac3567fe19e3086394fcbd98617c55c0d3daf90b6",
+            } in release["previous"]  # fmt: skip
     assert ec.release_hash(root / "v1") == ec.CONTRACT_CONTENT_SHA256
     schema = json.loads((root / "v1" / "povu-contract.schema.json").read_text("utf-8"))
     entity = schema["$defs"]["entity"]
     assert "product_barcode" in entity["enum"]
     for kind in (*ERP_BARCODE_TYPES, *ERP_UNSUPPORTED_BARCODE_TYPES):
         assert kind in entity["description"]  # every ERP barcode_type is handled or refused
+    for field in ("carton_barcode_type", "pallet_barcode_type", "carton_gtin and data.pallet_gtin"):
+        assert f"data.{field}" in entity["description"]
+    assert "(GTIN-14, may be null)" in entity["description"]
+    assert "(same values as barcode_type; null or absent = not set" in entity["description"]
     for level in ("UNIT", "INNER_PACK", "CARTON", "PALLET"):
         assert level in entity["description"]
 
