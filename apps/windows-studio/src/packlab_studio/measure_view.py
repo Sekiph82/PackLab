@@ -1282,7 +1282,11 @@ class MeasureDesignView(QWidget):
         if not isinstance(design, md.DesignState):
             return
         dialog = ClosureThreadDialog(
-            design, self.actor.text().strip() or "owner", self._choose_directory, self
+            design,
+            self.actor.text().strip() or "owner",
+            self._choose_directory,
+            self,
+            saved_revision=lambda: None if self._saved is None else self._saved[0],
         )
         dialog.attached.connect(self._closure_attached)
         self.closure_dialog = dialog

@@ -18,6 +18,7 @@ import importlib
 import json
 import math
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,19 +63,7 @@ class ClosureThreadExport:
 
 def finish_from_model(model: DesignModelRevision) -> BottleFinishThread:
     """Rebuild (and re-validate) the finish recorded on ``model``; nothing else is read."""
-    if not isinstance(model, DesignModelRevision):
-        raise ClosureThreadError("design_model_revision_required")
-    value = next(
-        (
-            p.as_dict()["value"]
-            for p in model.parameters
-            if p.parameter_id == CLOSURE_THREAD_PARAMETER_ID
-        ),
-        None,
-    )
-    if not isinstance(value, dict) or value.get("contract") != CLOSURE_THREAD_CONTRACT:
-        raise ClosureThreadError("closure_thread_parameter_required")
-    recorded = value.get("bottle_finish")
+    recorded = _recorded_parameter(model).get("bottle_finish")
     try:
         assert isinstance(recorded, dict)
         names = BottleFinishThread.__dataclass_fields__.keys() - {
@@ -87,6 +76,22 @@ def finish_from_model(model: DesignModelRevision) -> BottleFinishThread:
         )
     except (AssertionError, KeyError, TypeError) as error:
         raise ClosureThreadError("closure_thread_parameter_malformed") from error
+
+
+def _recorded_parameter(model: DesignModelRevision) -> dict[str, Any]:
+    if not isinstance(model, DesignModelRevision):
+        raise ClosureThreadError("design_model_revision_required")
+    value = next(
+        (
+            p.as_dict()["value"]
+            for p in model.parameters
+            if p.parameter_id == CLOSURE_THREAD_PARAMETER_ID
+        ),
+        None,
+    )
+    if not isinstance(value, dict) or value.get("contract") != CLOSURE_THREAD_CONTRACT:
+        raise ClosureThreadError("closure_thread_parameter_required")
+    return value
 
 
 def closure_thread_bodies(
@@ -165,6 +170,8 @@ def export_closure_thread(
     stem: str = "closure-thread",
     segments_per_turn: int = 64,
     ring_segments: int = 128,
+    stale_codes: tuple[str, ...] | None = None,
+    source_revision_saved: bool | None = None,
 ) -> ClosureThreadExport:
     """Write ``<stem>.step``, ``<stem>.glb`` and ``<stem>.json`` create-only, deterministically."""
     if not isinstance(model, DesignModelRevision):
@@ -184,6 +191,13 @@ def export_closure_thread(
     if any(path.exists() for path in paths):
         raise ClosureThreadError("closure_thread_export_destination_exists")
     finish = finish_from_model(model)
+    recorded = _recorded_parameter(model)
+    # Per-value unit/scale/provenance exactly as attach_closure_thread recorded them.
+    provenance = {
+        name: {key: item[key] for key in ("unit", "scale_state", "provenance")}
+        for name, item in recorded["bottle_finish"].items()
+        if isinstance(item, dict)
+    }
     bodies = closure_thread_bodies(
         finish, segments_per_turn=segments_per_turn, ring_segments=ring_segments
     )
@@ -211,6 +225,14 @@ def export_closure_thread(
             "starts": finish.starts,
             "lead": lead,
         },
+        "bottle_finish_provenance": provenance,
+        "owner_measured": sorted(
+            name for name, item in provenance.items() if item["provenance"] == "OWNER_MEASUREMENT"
+        ),
+        "cap_thread": recorded.get("cap_thread"),
+        # None = the caller did not check (core has no project/revolved context here).
+        "stale_codes": None if stale_codes is None else list(stale_codes),
+        "source_revision_saved": source_revision_saved,
         "frame": "finish-local: z = bottle axis, z = 0 finish base, z = H finish top (seal "
         "plane); not placed on the Design Model axial frame",
         "thread_form": "SHARP_V_AXIAL_SECTION",
@@ -383,6 +405,8 @@ def _step_bytes(
             loft.AddWire(polygon(station))
         loft.CheckCompatibility(False)
         loft.Build()
+        if not loft.IsDone():
+            raise ClosureThreadError("closure_thread_loft_failed")
         shapes.append(loft.Shape())
     inner = finish.seal_diameter / 2 - finish.seal_land_width / 2
     outer = finish.seal_diameter / 2 + finish.seal_land_width / 2
@@ -401,7 +425,6 @@ def _step_bytes(
     step, ifselect = occ["STEPControl"], occ["IFSelect"]
     static = occ["Interface"].Interface_Static
     timestamp = _model_timestamp(created_at_utc)
-    temporary = folder / ".packlab-closure-thread.step.tmp"
     # Same lock as cad_step_export: OCCT write settings are process-global statics.
     with _STEP_EXPORT_LOCK:
         if not step.STEPControl_Controller.Init_s():
@@ -413,11 +436,19 @@ def _step_bytes(
         )
         if not previous[0] or not previous[1]:
             raise ClosureThreadError("closure_thread_step_static_parameters_unavailable")
+        # Unique name: never touches an existing file in the owner's folder.
+        with tempfile.NamedTemporaryFile(
+            prefix=".packlab-closure-thread-", suffix=".step", dir=folder, delete=False
+        ) as handle:
+            temporary = Path(handle.name)
         try:
-            static.SetCVal_s("write.step.unit", "MM")
-            static.SetCVal_s("write.step.product.name", STEP_PRODUCT_NAME)
             # One product with all bodies; an assembly would carry process-global NAUO ids.
-            static.SetIVal_s("write.step.assembly", 0)
+            if not (
+                static.SetCVal_s("write.step.unit", "MM")
+                and static.SetCVal_s("write.step.product.name", STEP_PRODUCT_NAME)
+                and static.SetIVal_s("write.step.assembly", 0)
+            ):
+                raise ClosureThreadError("closure_thread_step_option_configuration_failed")
             writer = step.STEPControl_Writer()
             if writer.Transfer(compound, step.STEPControl_AsIs) != ifselect.IFSelect_RetDone:
                 raise ClosureThreadError("closure_thread_step_transfer_failed")

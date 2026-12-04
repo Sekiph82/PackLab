@@ -55,7 +55,9 @@ The geometry comes only from the `BottleFinishThread` values recorded on the rev
   - The unit label is `MM`. The values are numerically the mm_unverified design values.
   - The product name is `closure-thread-mm-unverified-not-for-mould-use`.
   - The file is written as one product, not as an assembly, with the FILE_NAME timestamp taken from the model's `created_at_utc`. This keeps the output byte-identical across runs and processes.
-  - The OCCT write settings are changed under the same lock as `cad_step_export` and are restored afterwards.
+  - The OCCT write settings are changed under the same lock as `cad_step_export` and are restored afterwards. Each setting call is checked; a failure refuses with `closure_thread_step_option_configuration_failed`.
+  - A failed ridge loft refuses with `closure_thread_loft_failed`, and nothing is written. Studio shows `Refused: <code>`.
+  - The intermediate STEP is written to a uniquely named temporary file in the target folder, so an existing file is never overwritten.
   - After writing, the file is reopened with `STEPControl_Reader`. The export fails unless the reopened units are `millimetre` and the solid count is 1 + starts.
 - **GLB:**
   - The GLB is written by the existing `cad_mesh_export` GLB encoder.
@@ -69,6 +71,8 @@ The geometry comes only from the `BottleFinishThread` values recorded on the rev
   - `unit`/`coordinate_unit` = `mm_unverified` and `scale_state` = `metric-unverified`;
   - `tolerance_stack_applied: false`, `mold_use_authorized: false` and `not_for_mould_use: true`;
   - the review codes;
+  - `bottle_finish_provenance`: the unit, scale state and provenance (ENTERED or OWNER_MEASUREMENT) of each value, as recorded at attach time; `owner_measured` lists the owner-measured names; `cap_thread` is copied as recorded;
+  - `stale_codes` and `source_revision_saved`, as passed by the caller. Studio passes the current stale codes and whether the source revision is the one it last saved. `null` means the caller did not check;
   - the STEP and GLB SHA-256 values and the STEP reopen summary.
 - **Review codes:**
   - `thread_tooth_extends_above_finish_top` when half a tooth base is more than S;
@@ -94,7 +98,8 @@ The geometry comes only from the `BottleFinishThread` values recorded on the rev
 - **Independent readers:**
   - OCCT `STEPControl_Reader`: millimetre units, two solids, bounds ±T/2 and 0..H;
   - Open3D on the GLB: metre scale, and each closed body is watertight and orientable.
-- **Refusals:** a model without a closure parameter, and a destination that already exists.
+- **Refusals:** a model without a closure parameter, a destination that already exists, and a failed loft (patched). A user file with the old fixed temporary name is left untouched.
+- **Provenance:** the owner-measured name and the per-value provenance appear in the JSON and in the GLB extras.
 
 `tests/studio/test_closure_thread_view.py` runs offscreen Qt:
 

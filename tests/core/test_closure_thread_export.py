@@ -133,6 +133,18 @@ def test_export_writes_deterministic_step_glb_and_unverified_metadata(tmp_path) 
     assert metadata["tolerance_stack_applied"] is False
     assert metadata["physical_accuracy_validation_status"] == "DEFERRED_OWNER_VALIDATION"
     assert metadata["bottle_finish"]["pitch"] == FINISH.pitch
+    # Per-value provenance and owner-measured names survive into the export.
+    assert metadata["owner_measured"] == ["t_diameter"]
+    assert metadata["bottle_finish_provenance"]["t_diameter"]["provenance"] == ("OWNER_MEASUREMENT")
+    assert metadata["bottle_finish_provenance"]["pitch"] == {
+        "unit": "mm_unverified",
+        "scale_state": "metric-unverified",
+        "provenance": "ENTERED",
+    }
+    assert metadata["bottle_finish_provenance"]["flank_angle_degrees"]["unit"] == "degrees"
+    assert metadata["cap_thread"]["pitch"]["value"] == 0.3
+    assert metadata["stale_codes"] is None and metadata["source_revision_saved"] is None
+    assert b'"owner_measured":["t_diameter"]' in first.glb_path.read_bytes()
     assert metadata["step"]["sha256"] == first.step_sha256
     assert STEP_PRODUCT_NAME.encode() in first.step_path.read_bytes()
     assert b"not_for_mould_use" in first.glb_path.read_bytes()  # GLB node extras
@@ -172,6 +184,46 @@ def test_independent_readers_reopen_step_and_glb(tmp_path) -> None:
         part.remove_unreferenced_vertices()
         assert part.is_watertight(), record["name"]
         assert part.is_orientable(), record["name"]
+
+
+def test_loft_failure_refuses_with_a_stable_code_and_writes_nothing(tmp_path, monkeypatch) -> None:
+    offset = pytest.importorskip("OCP.BRepOffsetAPI")
+
+    class FailingLoft:
+        def __init__(self, *_args) -> None:
+            pass
+
+        def AddWire(self, _wire) -> None:  # noqa: N802 - OCCT method name
+            pass
+
+        def CheckCompatibility(self, _flag) -> None:  # noqa: N802
+            pass
+
+        def Build(self) -> None:  # noqa: N802
+            pass
+
+        def IsDone(self) -> bool:  # noqa: N802
+            return False
+
+    _, attachment = _attach()
+    monkeypatch.setattr(offset, "BRepOffsetAPI_ThruSections", FailingLoft)
+    with pytest.raises(ClosureThreadError, match="^closure_thread_loft_failed$"):
+        export_closure_thread(attachment.model, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_user_file_named_like_the_old_temp_file_is_never_touched(tmp_path) -> None:
+    _, attachment = _attach()
+    user_file = tmp_path / ".packlab-closure-thread.step.tmp"
+    user_file.write_bytes(b"owner data")
+    export_closure_thread(attachment.model, tmp_path)
+    assert user_file.read_bytes() == b"owner data"
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        ".packlab-closure-thread.step.tmp",
+        "closure-thread.glb",
+        "closure-thread.json",
+        "closure-thread.step",
+    ]
 
 
 def test_export_refuses_models_without_closure_parameter_and_flags_protruding_teeth(

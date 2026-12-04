@@ -81,6 +81,8 @@ class ClosureThreadDialog(QDialog):
         actor_id: str,
         choose_directory: Callable[[str], str],
         parent: QWidget | None = None,
+        *,
+        saved_revision: Callable[[], str | None] = lambda: None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("packlab.measure.closure-dialog")
@@ -88,6 +90,7 @@ class ClosureThreadDialog(QDialog):
         self.design = design
         self.actor_id = actor_id
         self.choose_directory = choose_directory
+        self.saved_revision = saved_revision  # revision id last saved by the view, if any
         self.attachment: ClosureThreadAttachment | None = None
         self.finish = {name: _spin(name, suffix, self) for name, _label, suffix in FINISH_FIELDS}
         self.starts = QSpinBox(self)
@@ -195,8 +198,16 @@ class ClosureThreadDialog(QDialog):
         if not directory:
             return
         try:
-            done = export_closure_thread(self.design.model, directory)
-        except (ClosureThreadError, OSError, ValueError) as error:
+            done = export_closure_thread(
+                self.design.model,
+                directory,
+                stale_codes=closure_thread_stale_codes(self._revolved()),
+                source_revision_saved=self.saved_revision() == self.design.model.revision_id,
+            )
+        except ClosureThreadError as error:
+            self.outcome.setText(tr("Refused: ") + str(error) + f" ({tr(UNVERIFIED_NOTE)})")
+            return
+        except (OSError, ValueError) as error:
             self.outcome.setText(tr("Export failed: ") + str(error))
             return
         self.outcome.setText(

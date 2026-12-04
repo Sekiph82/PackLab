@@ -6,6 +6,7 @@ wiring and refusal display, not physical accuracy.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from packlab_core.design_dimensions import DimensionAxis, create_overall_dimensi
 from packlab_core.design_operations import create_revolve_operation
 from packlab_core.design_profile import ProfilePoint
 from packlab_studio import measure_design as md
+from packlab_studio import package_families as pf
 from packlab_studio.closure_thread_view import ClosureThreadDialog
 from packlab_studio.measure_view import MeasureDesignView
 
@@ -73,6 +75,7 @@ def test_section_is_reachable_from_measure_design_and_valid_input_attaches(
     assert "mm_unverified, not for mould use" in dialog.unverified.text()
     assert not dialog.export_button.isEnabled()  # nothing attached yet
     _fill(dialog)
+    view.dirty = False  # _adopt above already marked it; the attach must mark it again
     dialog.attach_button.click()
     text = dialog.outcome.text()
     assert "Fit status: CLEARANCE" in text
@@ -89,7 +92,54 @@ def test_section_is_reachable_from_measure_design_and_valid_input_attaches(
     dialog.export_button.click()
     assert "Exported: closure-thread.step" in dialog.outcome.text(), dialog.outcome.text()
     assert sorted(path.suffix for path in tmp_path.iterdir()) == [".glb", ".json", ".step"]
+    metadata = json.loads((tmp_path / "closure-thread.json").read_text("ascii"))
+    assert metadata["stale_codes"] == []
+    assert metadata["source_revision_saved"] is False  # attached, not saved yet
     dialog.close()
+
+
+def test_closure_button_stays_disabled_for_a_lofted_family_design(app) -> None:
+    view = MeasureDesignView()
+    view.design = pf.create_standalone(
+        "tube",
+        pf.default_parameters("tube"),
+        project_id="00000000-0000-4000-8000-000000000000",
+        preset="",
+        actor_id="owner",
+    )
+    assert isinstance(view.design, pf.FamilyDesign)
+    view._sync_buttons()
+    assert not view.closure_button.isEnabled()
+    view.open_closure_dialog()  # a direct call is refused too
+    assert view.closure_dialog is None
+
+
+def test_loft_failure_is_shown_as_a_refusal_code(app, monkeypatch, tmp_path: Path) -> None:
+    import OCP.BRepOffsetAPI as offset
+
+    class FailingLoft:
+        def __init__(self, *_args) -> None:
+            pass
+
+        def AddWire(self, _wire) -> None:  # noqa: N802 - OCCT method name
+            pass
+
+        def CheckCompatibility(self, _flag) -> None:  # noqa: N802
+            pass
+
+        def Build(self) -> None:  # noqa: N802
+            pass
+
+        def IsDone(self) -> bool:  # noqa: N802
+            return False
+
+    dialog = ClosureThreadDialog(_state(build_revolve()[-1]), "owner", lambda _t: str(tmp_path))
+    _fill(dialog)
+    dialog.attach_button.click()
+    monkeypatch.setattr(offset, "BRepOffsetAPI_ThruSections", FailingLoft)
+    dialog.export_button.click()
+    assert dialog.outcome.text().startswith("Refused: closure_thread_loft_failed")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_invalid_input_and_cap_problems_show_the_codes(app) -> None:
