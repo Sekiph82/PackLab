@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import jsonschema
 import pytest
 
+from packlab_core import erp_contract as ec
 from packlab_core.erp_contract import SpecDimension, spec_content
 from packlab_core.pack_sustainability import (
     MassSource,
@@ -172,3 +177,52 @@ def test_plain_strings_are_converted_to_the_enums() -> None:
     part = PackComponent("c", "n", "PET", 1.0, "ESTIMATED", False)  # type: ignore[arg-type]
     assert part.material_family is MaterialFamily.PET and part.mass_source is MassSource.ESTIMATED
     assert pack_sustainability([part], 10.0)["figure_status"] == "ESTIMATE"
+
+
+def test_declared_recyclability_class_is_carried_into_a_schema_valid_release() -> None:
+    figures = pack_sustainability(_bottle_pack(), 1000.0, recyclability_class="  HDPE-2 ")
+    assert figures["recyclability_class"] == "HDPE-2"
+    undeclared = pack_sustainability(_bottle_pack(), 1000.0)
+    assert "recyclability_class" not in undeclared  # never inferred from the HDPE body
+    assert figures["revision_id"] != undeclared["revision_id"]
+    mapped = erp_sustainability(figures)
+    assert mapped == {"mass_per_pack_g": 48.0, "recyclability_class": "HDPE-2"}
+    assert "recyclability_class" not in erp_sustainability(undeclared)
+
+    content = spec_content(
+        company_id="00000000-0000-4000-8000-000000000001",
+        packaging_item={"id": "00000000-0000-4000-8000-000000000004", "code": "PK-BOTTLE"},
+        asset_id="bottle_1l",
+        revision_id="bottle:" + "a" * 64,
+        packlab_family="CARTON",
+        dimensions=[SpecDimension("height", 200.0, "measured", "metric_verified", 0.5, 0.5)],
+        sustainability=mapped,
+    )
+    assert content["sustainability"]["recyclability_class"] == "HDPE-2"
+    approval = {
+        "decision": "approved",
+        "approver": {
+            "user_id": "00000000-0000-4000-8000-000000000102",
+            "display_name": "Packaging engineer (synthetic)",
+            "role": "packaging_engineer",
+        },
+        "decided_at": "2026-11-30T09:00:00Z",
+        "content_sha256": ec.spec_digest(content),
+        "reason": "synthetic test approval",
+    }
+    message = ec.packaging_spec_release(
+        content, approval=approval, released_at="2026-11-30T09:00:00Z"
+    )
+    schema_path = ec.contract_root(Path(__file__).resolve().parents[2]) / "v1"
+    schema = json.loads((schema_path / "povu-contract.schema.json").read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(
+        {**schema, "$ref": "#/$defs/packaging_spec_release"},
+        format_checker=jsonschema.FormatChecker(),
+    )
+    assert list(validator.iter_errors(message)) == []
+
+
+@pytest.mark.parametrize("value", ["", "   ", "x" * 41, 2, True])
+def test_bad_recyclability_class_is_refused(value: object) -> None:
+    with pytest.raises(PackSustainabilityError, match="recyclability_class"):
+        pack_sustainability(_bottle_pack(), 1000.0, recyclability_class=value)  # type: ignore[arg-type]
