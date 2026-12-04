@@ -1,9 +1,11 @@
 """GS1 symbol from the ERP projection, placed on a Design Model label panel (PL-0518).
 
 1. GTIN source: the ERP product record's ``data.barcode`` in the local ERP projection
-   (``erp_sync``); ERP owns the GTIN (the owner's GS1 allocation). A missing product or
-   barcode, a non-digit value, a wrong length or a wrong GS1 mod-10 check digit is refused;
-   no GTIN is ever invented or defaulted.
+   (``erp_sync``); ERP owns the GTIN (the owner's GS1 allocation). The field path is an
+   assumption pending the ERP product-GS1 contract (``ProductGS1Config``); ERP
+   ``barcode_type`` is not read, the symbology follows the GTIN length. A missing product or
+   barcode, a non-digit value, a wrong length, an all-zero GTIN or a wrong GS1 mod-10 check
+   digit is refused; no GTIN is ever invented or defaulted.
 2. Symbol: GTIN-13 -> EAN-13, GTIN-12 -> UPC-A, GTIN-8 -> EAN-8, GTIN-14 -> ITF-14 (with a
    bearer frame). Module pattern and size at a magnification (see ``SYMBOLOGIES``).
 3. Placement on the lay-flat panel of a label dieline (``print_fit.panel_from_label_dieline``):
@@ -120,6 +122,8 @@ def validate_gtin(value: object) -> str:
         raise Gs1Error("gtin_characters_invalid")  # an int would have lost leading zeros
     if len(value) not in _BY_LENGTH:
         raise Gs1Error("gtin_length_invalid")
+    if not value.strip("0"):
+        raise Gs1Error("gtin_reserved")  # all zeros passes mod-10 but GS1 never allocates it
     if gs1_check_digit(value[:-1]) != int(value[-1]):
         raise Gs1Error("gtin_check_digit_invalid")
     return value
@@ -357,7 +361,7 @@ def place_gs1_symbol(
                           PROJECTED if project else LAY_FLAT, gap)
         )  # fmt: skip
     if radius is not None:
-        arc_mm = across if ladder else symbol.width_with_quiet_zones_mm
+        arc_mm = symbol.overall_mm[1 if ladder else 0]  # incl. quiet zones and ITF-14 frame
         angle = math.degrees(arc_mm / radius)
         ok = angle <= rules.max_barcode_wrap_angle_deg
         reason = None if ok else ("bar_length_arc_exceeded" if ladder else "use_ladder_orientation")

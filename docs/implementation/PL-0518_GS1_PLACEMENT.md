@@ -7,10 +7,15 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
 
 1. **GTIN source.** `gtin_from_projection(projection, sku)` reads the active ERP `product`
    record whose `sku` (or record id) matches from the local ERP projection (`erp_sync`,
-   `load_projection`/`records_of`) and takes `data.barcode` (ERP lead, contract 1.3.0). The
-   result keeps its provenance: `erp_projection:product.data.barcode`, the product record id and
-   version. PackLab never invents or defaults a GTIN; `place_gs1_symbol` accepts only a `Gtin`
-   read from the projection, not a typed-in string.
+   `load_projection`/`records_of`) and takes `data.barcode`. **Assumption pending the ERP
+   product-GS1 contract:** no ERP contract recorded in this repo defines a `product` entity or a
+   `barcode` field yet. The POVU audit (`docs/audits/POVU_590_PACKLAB_MATRIX.csv`, row 091) names
+   ERP `ProductGS1Config` (`gtin`, `barcode_type`, `packaging_level`) as the GS1 source; when that
+   contract is recorded the field path must be changed to it. ERP `barcode_type` and
+   `packaging_level` are not read yet: the symbology is inferred from the GTIN length (step 3).
+   The result keeps its provenance: `erp_projection:product.data.barcode`, the product record id
+   and version. PackLab never invents or defaults a GTIN; `place_gs1_symbol` refuses a plain
+   string (a nominal guard only, see Limits).
 2. **Validation.** GTIN-8/12/13/14, ASCII digits only, GS1 mod-10 check digit (weights 3,1,3,…
    from the right of the digits before the check digit).
 3. **Symbol.** Symbology choice (documented PackLab choice following GS1 general retail POS):
@@ -27,7 +32,8 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
    - `gs1_quiet_zone_left`, `gs1_quiet_zone_right`: per-side quiet zone in the module
      direction (EAN-13 11X/7X, UPC-A 9X/9X, EAN-8 7X/7X, ITF-14 10X/10X) to the panel edge or
      another element overlapping the bar area; projected to the front view on a picket-fence wrap;
-   - `gs1_symbol_wrap_arc` (wrap panels only);
+   - `gs1_symbol_wrap_arc` (wrap panels only; overall size including quiet zones and the ITF-14
+     bearer frame);
    - ITF-14: `gs1_bearer_frame_safe_margin` and `gs1_bearer_frame_no_overlap`.
    The placement passes only when both the PL-0519 report and every GS1 check pass. The
    PL-0519 quiet zone (11X on all four sides) is stricter than GS1 on the EAN-13 right side,
@@ -54,7 +60,7 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
 `erp_projection_missing` (CLI), `erp_product_missing_in_projection` (no active product with
 that SKU), `erp_product_ambiguous_in_projection`, `gtin_missing_in_erp_projection` (no/empty
 `barcode`, or a placement given a GTIN that was not read from the projection),
-`gtin_characters_invalid` (non-digit, non-ASCII, or a number instead of a string — a number
+`gtin_reserved` (all zeros), `gtin_characters_invalid` (non-digit, non-ASCII, or a number instead of a string — a number
 loses leading zeros), `gtin_length_invalid`, `gtin_check_digit_invalid`,
 `gs1_magnification_invalid`, `gs1_orientation_invalid`, `gs1_pattern_not_modular` (asking ITF-14
 for a module string). Placement findings are checks in the report, not exceptions.
@@ -73,15 +79,24 @@ Verify against the current edition before release; these are the values the code
 Cross-checks in the tests: EAN-13 at 100 % is 37.29 × 22.85 mm with quiet zones, EAN-8 26.73 ×
 18.23 mm, ITF-14 152.4 × 41.4 mm with the 4.83 mm bearer frame. EAN/UPC bar height scales with
 magnification; ITF-14 height is the fixed minimum and the bearer thickness is scaled with X
-(PackLab choice). Reference EAN-13 pattern: 4006381333931 (widely published example).
+(PackLab choice). Reference patterns typed by hand from the GS1 tables (not from the module):
+EAN-13 4006381333931 plus 13 GTIN-13s with leading digits 0-9 that use every L, G and R code and
+all ten parity rows, UPC-A 036000291452, EAN-8 96385074, ITF-14 15400141288763 and
+09590000000007 (narrow/wide sequences; together every ITF digit).
 
 ## Limits
 
 - Not a GS1 verification or ISO/IEC 15416 grading; no print, scan or symbol-contrast check.
 - No human-readable interpretation (HRI) digits and no extended guard bars are drawn; the
-  artwork must add them. Bar height excludes HRI.
+  artwork must add them. Bar height excludes HRI. A PASS reserves no space for HRI digits or
+  the guard-bar extension: the checked element is the bar area only, so the artwork must leave
+  room for them below the bars.
 - Height truncation, colour/substrate, print gain (bar width reduction) and other symbologies
   (GS1 DataMatrix, GS1 QR, GS1-128) are out of scope.
+- Known, not fixed (review V01 LOW-3, LOW-5): `Gtin` is a public dataclass, so the
+  "projection GTIN only" guard is nominal (a caller can construct one); and the reported ERP
+  record id/version come from `erp_sync.records_of`, where product data keys named `record_id`
+  or `version` override them (pre-existing in `erp_sync`).
 - Coordinates are the dieline's `mm_unverified`; physical accuracy depends on the Design Model.
 - Wrap limit is the PackLab practice value; GS1 placement guidance (which side, distance from
   edges on a pack) is not checked beyond the panel.

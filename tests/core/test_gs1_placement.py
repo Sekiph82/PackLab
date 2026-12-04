@@ -21,6 +21,7 @@ from packlab_core.gs1_placement import (
     place_gs1_symbol,
     validate_gtin,
 )
+from packlab_core.label_metric_surface_binding import LabelDielineRevision
 from packlab_core.print_fit import PrintElement, load_print_fit_rules
 
 COMPANY = "0b5c2f4e-7a1d-4e6b-9c3a-2f8e1d4c6a01"
@@ -64,6 +65,8 @@ def test_check_digit_valid(valid: str) -> None:
         (4006381333931, "gtin_characters_invalid"),  # an int has lost any leading zero
         (None, "gtin_missing_in_erp_projection"),
         ("", "gtin_missing_in_erp_projection"),
+        ("0000000000000", "gtin_reserved"),
+        ("00000000", "gtin_reserved"),
     ],
 )
 def test_refusals(value: object, code: str) -> None:
@@ -101,6 +104,61 @@ def test_ean13_module_pattern_reference() -> None:
     symbol = gs1_symbol(EAN13)
     assert symbol.pattern == expected and len(expected) == 95
     assert symbol.pattern.count("01") + symbol.pattern.startswith("1") == 30  # 30 bars
+
+
+# Independent reference tables typed from the GS1 General Specifications (not derived from
+# the module): EAN/UPC number sets A (L), B (G), C (R), the EAN-13 parity rows for the leading
+# digit, and the interleaved 2 of 5 narrow/wide patterns.
+REF_L = ("0001101", "0011001", "0010011", "0111101", "0100011",
+         "0110001", "0101111", "0111011", "0110111", "0001011")  # fmt: skip
+REF_G = ("0100111", "0110011", "0011011", "0100001", "0011101",
+         "0111001", "0000101", "0010001", "0001001", "0010111")  # fmt: skip
+REF_R = ("1110010", "1100110", "1101100", "1000010", "1011100",
+         "1001110", "1010000", "1000100", "1001000", "1110100")  # fmt: skip
+REF_PARITY = ("LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG",
+              "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL")  # fmt: skip
+# Valid GTIN-13s with leading digits 0-9; together they use every digit in L, G and R.
+EAN13_ALL_TABLES = (
+    "0123456789012", "1234567890128", "2345678901234", "3456789012340", "4567890123456",
+    "5678901234562", "6789012345678", "7890123456784", "8901234567890", "9012345678906",
+    "1987654321097", "2098765432103", "3109876543219",
+)  # fmt: skip
+
+
+def test_ean13_every_table_entry_against_reference() -> None:
+    used: set[tuple[str, str]] = set()
+    for gtin in EAN13_ALL_TABLES:
+        parity = REF_PARITY[int(gtin[0])]
+        left = "".join(
+            (REF_L if p == "L" else REF_G)[int(d)] for d, p in zip(gtin[1:7], parity, strict=True)
+        )
+        right = "".join(REF_R[int(d)] for d in gtin[7:])
+        assert gs1_symbol(gtin).pattern == "101" + left + "01010" + right + "101", gtin
+        used |= {(p, d) for d, p in zip(gtin[1:7], parity, strict=True)}
+        used |= {("R", d) for d in gtin[7:]}
+    assert {gtin[0] for gtin in EAN13_ALL_TABLES} == set("0123456789")  # all parity rows
+    assert used == {(s, d) for s in "LGR" for d in "0123456789"}  # every L, G, R code
+
+
+def test_upca_ean8_itf14_reference_patterns() -> None:
+    # UPC-A 036000291452: left 0 3 6 0 0 0 in set A, right 2 9 1 4 5 2 in set C
+    upc = ("101" "0001101" "0111101" "0101111" "0001101" "0001101" "0001101" "01010"
+           "1101100" "1110100" "1100110" "1011100" "1001110" "1101100" "101")  # fmt: skip
+    assert gs1_symbol("036000291452").pattern == upc
+    # EAN-8 96385074: left 9 6 3 8 in set A, right 5 0 7 4 in set C
+    ean8 = ("101" "0001011" "0101111" "0111101" "0110111" "01010"
+            "1001110" "1110010" "1000100" "1011100" "101")  # fmt: skip
+    assert gs1_symbol("96385074").pattern == ean8
+    # ITF-14 15400141288763: start nnnn, pairs (1,5) (4,0) (0,1) (4,1) (2,8) (8,7) (6,3) with
+    # bars from the first and spaces from the second digit interleaved, stop wnn
+    itf = ("nnnn" "wwnnnwnnwn" "nnnnwwnwwn" "nwnnwnwnnw" "nwnnwnnnww" "nwwnnnnwwn"
+           "wnnnnnwwnw" "nwwwwnnnnn" "wnn")  # fmt: skip
+    expected = tuple(2.5 if c == "w" else 1.0 for c in itf)
+    assert gs1_symbol("15400141288763").elements == expected
+    # ITF-14 09590000000007 adds digit 9: pairs (0,9) (5,9) (0,0) x4 (0,7)
+    itf9 = "nnnnnnnwwnwwnnwnnwwnnwnn" + "nnnnwwwwnn" * 4 + "nnnnwnwwnwwnn"
+    expected9 = tuple(2.5 if c == "w" else 1.0 for c in itf9)
+    assert gs1_symbol("09590000000007").elements == expected9
 
 
 @pytest.mark.parametrize(
@@ -243,3 +301,51 @@ def test_cli_reads_saved_projection(tmp_path: Path, capsys: pytest.CaptureFixtur
         == 2
     )
     assert "erp_projection_missing" in capsys.readouterr().err
+
+
+def _wrap(radius: float, height: float = 60.0) -> LabelDielineRevision:
+    circ = 2 * math.pi * radius
+    return _dieline(
+        "CYLINDRICAL_WRAP",
+        ((0.0, 0.0), (circ, 0.0), (circ, height), (0.0, height)),
+        radius_mm_unverified=radius,
+    )
+
+
+def test_picket_fence_quiet_zone_is_projected() -> None:
+    # 2.4 mm lay-flat right gap clears EAN-13's 7X (2.31 mm) but not seen from the front on R 50
+    near = PrintElement("t", "TEXT", 100 + 31.35 + 2.4, 22, 10, 5, x_height_mm=1.5)
+    placement = place_gs1_symbol(
+        _gtin(), _wrap(50.0), x_mm=100, y_mm=20, rules=RULES, other_elements=[near]
+    )
+    (right,) = [c for c in placement.gs1_checks if c.rule == "gs1_quiet_zone_right"]
+    seen = 50.0 * (math.sin((15.675 + 2.4) / 50.0) - math.sin(15.675 / 50.0))  # 2.264 mm
+    assert (right.passed, right.basis) == (False, "projected_front_mm")
+    assert right.measured == pytest.approx(seen)
+
+
+def test_ladder_quiet_zones_run_along_panel_y() -> None:
+    dieline = _dieline("PLANAR_RECTANGULAR", BACK)
+    # 2 mm below the symbol (left quiet zone needs 11X = 3.63 mm); plenty of room in x
+    low = place_gs1_symbol(_gtin(), dieline, x_mm=20, y_mm=2, orientation="LADDER", rules=RULES)
+    assert _results(low)["gs1_quiet_zone_left"] == (False, None)
+    assert _results(low)["gs1_quiet_zone_right"] == (True, None)
+    # text 2 mm above the bars overlapping across: the right quiet zone (7X = 2.31 mm) fails
+    above = PrintElement("t", "TEXT", 22, 10 + 31.35 + 2.0, 10, 5, x_height_mm=1.5)
+    high = place_gs1_symbol(
+        _gtin(), dieline, x_mm=20, y_mm=10, orientation="LADDER", rules=RULES,
+        other_elements=[above],
+    )  # fmt: skip
+    assert _results(high)["gs1_quiet_zone_right"] == (False, None)
+    assert _results(high)["gs1_quiet_zone_left"] == (True, None)
+
+
+def test_itf14_wrap_arc_includes_bearer_frame() -> None:
+    placement = place_gs1_symbol(
+        _gtin("15400141288763"), _wrap(400.0, 120.0), x_mm=100, y_mm=20, magnification=0.5,
+        rules=RULES,
+    )  # fmt: skip
+    (arc,) = [c for c in placement.gs1_checks if c.rule == "gs1_symbol_wrap_arc"]
+    width = placement.symbol.overall_mm[0]  # quiet zones plus both bearer bars: 76.204 mm
+    assert width == pytest.approx(76.204)
+    assert arc.measured == pytest.approx(math.degrees(width / 400.0))  # 10.9 deg, not 10.2
