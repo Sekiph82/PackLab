@@ -1321,9 +1321,10 @@ class ProjectManager:
         except (OSError, ProjectLayoutError, ProjectError) as error:
             self._remove_staging(staging)
             raise ProjectError("project creation failed") from error
+        lock = self._acquire_writer_lock(target)  # refused before closing the current one
         if self.metadata is not None:
             self.close(allow_active_jobs=True)
-        self._writer_lock = self._acquire_writer_lock(target)
+        self._writer_lock = lock
         self.layout = ProjectLayout.open(target)
         self.metadata, _ = self._read_authority(self.layout)
         self._open_history()

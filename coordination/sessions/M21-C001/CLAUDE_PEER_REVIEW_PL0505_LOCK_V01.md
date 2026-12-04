@@ -77,3 +77,29 @@ PL-0505 stays `[ ]` (Studio wiring of the sync agent, user-session background pr
 | `WeakValueDictionary` -> plain dict | killed (4 tests) |
 | no release in `close()` | killed |
 | drop `weakref.finalize` | survived (LOW-2, CPython closes on dealloc) |
+
+## V01-R1 (PR #140, head 40961bdc) - verdict PASS
+
+Independent review of the fix for LOW-1 (`new_project` took the new project's lock after
+`close()`). Diff inspected with `gh pr diff 140`; own findings, not builder/tester claims.
+
+- Correct: the lock is acquired before `close()`, so a refused lock leaves the current project
+  open. The target is freshly created, so it cannot share a held lock with the current project;
+  a lock refusal on a just-created folder is only possible through a race, and the new folder
+  then stays on disk (harmless, as before).
+- LOW-1 (R1, non-blocking): if `close(allow_active_jobs=True)` raises after the lock is taken
+  (`mark_clean_close` OSError, or a listener exception in `_notify`), the local `lock` is not
+  released explicitly. `open_project` does `try: close() except BaseException: lock.release();
+  raise`; `new_project` does not. Release then depends on refcount/GC: the traceback keeps the
+  frame (and `lock`) alive while the exception is referenced (Qt slot handlers, pytest excinfo),
+  so the new folder can stay locked until that is dropped. Not a leak past process end and not
+  reachable in the tested path; suggest mirroring open_project's try/except for consistency.
+- Test is not tautological: it monkeypatches the acquire to refuse and asserts the current
+  layout is unchanged; mutation (old order) fails it.
+
+Evidence: `test_project_writer_lock.py` + `test_project.py` + `test_real_app_startup.py` 60
+passed; writer-lock file re-run twice clean 6 passed; `ruff check` clean; `ruff format --check`
+on committed blobs of both files clean; `mypy project.py` no issues. Mutation (old order
+restored): `test_refused_new_project_keeps_the_current_project` FAILED as required;
+`test_lock_is_dropped_when_the_holder_process_dies` also failed once in that run and passed in
+all clean runs (subprocess timing, not related to the mutation; noted as a possible flake).
