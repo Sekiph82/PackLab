@@ -38,7 +38,9 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
      reported packaging level is the asked one. When the record's own `packaging_level` is
      the asked level and `data.gtin` is set, `gtin` + `barcode_type` must equal the level's
      GTIN + type; otherwise the ERP describes that level twice, differently, and the record is
-     refused with `erp_level_gtin_conflict:<level>` (no value is picked).
+     refused with `erp_level_gtin_conflict:<level>` (no value is picked). A call without a
+     level is treated as asking for the record's own level, so the same check runs there
+     (review V03-R1 LOW-2).
    - CARTON / PALLET with the type null or absent (every 1.4.x record): no carton/pallet symbol
      is derived; only the record's own `packaging_level` can be asked for (its `gtin` +
      `barcode_type`), any other level is refused with `symbology_not_recorded_for_level:<level>`.
@@ -107,7 +109,7 @@ that SKU), `erp_product_ambiguous_in_projection`, `erp_barcode_record_missing` (
 `packaging_level_invalid` (missing or outside the contract list),
 `symbology_not_recorded_for_level:<level>` (a symbol asked for a level other than the record's
 own, and for CARTON/PALLET the `carton_barcode_type` / `pallet_barcode_type` is null or absent),
-`erp_level_gtin_conflict:<level>` (a CARTON/PALLET record asked for its own level whose
+`erp_level_gtin_conflict:<level>` (a CARTON/PALLET record asked for its own level, or with no level, whose
 `gtin` / `barcode_type` differ from `carton_gtin` + `carton_barcode_type` / `pallet_gtin` +
 `pallet_barcode_type`),
 `gtin_does_not_match_barcode_type` (digit count differs from the recorded type, e.g. EAN13 or

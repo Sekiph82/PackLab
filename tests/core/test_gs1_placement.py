@@ -337,6 +337,35 @@ def test_contract_1_5_own_level_agreeing_values_succeed(level: str) -> None:
     assert gtin.source == f"erp_projection:product_barcode.data.{prefix}_gtin"
 
 
+@pytest.mark.parametrize("level", ["CARTON", "PALLET"])
+def test_contract_1_5_default_call_checks_own_level(level: str) -> None:
+    """Review V03-R1 LOW-2: without ``level`` a CARTON/PALLET record gets the same conflict
+    check as when its own level is asked for."""
+    prefix = level.lower()
+    data = {"gtin": PALLET, "packaging_level": level, f"{prefix}_gtin": CARTON}
+    with pytest.raises(Gs1Error, match=f"^erp_level_gtin_conflict:{level}$"):
+        _gtin(**{**data, f"{prefix}_barcode_type": "ITF14"})
+    gtin = _gtin(**{**data, "gtin": CARTON, f"{prefix}_barcode_type": "ITF14"})
+    assert (gtin.value, gtin.packaging_level) == (CARTON, level)
+
+
+@pytest.mark.parametrize("level", ["CARTON", "PALLET"])
+def test_contract_1_5_null_own_gtin_uses_level_fields(level: str) -> None:
+    """Review V03-R1 LOW-1: a CARTON/PALLET record with null data.gtin reads the level fields."""
+    prefix = level.lower()
+    data = {
+        "gtin": None,
+        "barcode_type": None,
+        "packaging_level": level,
+        f"{prefix}_gtin": CARTON,
+        f"{prefix}_barcode_type": "ITF14",
+    }
+    for asked in (level, None):
+        gtin = _gtin(level=asked, **data)
+        assert (gtin.value, gtin.symbology.name, gtin.packaging_level) == (CARTON, "ITF-14", level)
+        assert gtin.source == f"erp_projection:product_barcode.data.{prefix}_gtin"
+
+
 def test_cli_reports_carton_sources(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "projection.json"
     barcode = _barcode(carton_gtin=CARTON, carton_barcode_type="ITF14")

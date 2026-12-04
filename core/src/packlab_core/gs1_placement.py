@@ -195,18 +195,19 @@ def gtin_from_projection(projection: FeedProjection, sku: str, *, level: str | N
     if recorded not in PACKAGING_LEVELS:
         raise Gs1Error("packaging_level_invalid")
     gtin_field, type_field = "gtin", "barcode_type"
-    level_fields = LEVEL_FIELDS.get(level or "")
-    if level and level_fields and record.get(level_fields[1]) is not None:  # 1.5.0: null or
+    asked = level or recorded  # no level = the record's own level, same checks (V03-R1 LOW-2)
+    level_fields = LEVEL_FIELDS.get(asked)
+    if level_fields and record.get(level_fields[1]) is not None:  # 1.5.0: null or
         gtin_field, type_field = level_fields  # absent = not set in the ERP
         own = (record.get("gtin"), record.get("barcode_type"))
         if (
-            level == recorded
+            asked == recorded
             and own[0] is not None
             and record.get(gtin_field) is not None
             and own != (record.get(gtin_field), record.get(type_field))
         ):  # review V03 MEDIUM-1: the ERP describes this level twice, differently
-            raise Gs1Error(f"erp_level_gtin_conflict:{level}")
-        recorded = level  # carton_gtin/pallet_gtin is the item of the asked level
+            raise Gs1Error(f"erp_level_gtin_conflict:{asked}")
+        recorded = asked  # carton_gtin/pallet_gtin is the item of the asked level
     elif level is not None and level != recorded:
         raise Gs1Error(f"symbology_not_recorded_for_level:{level}")
     barcode_type = record.get(type_field)
