@@ -122,3 +122,88 @@ uses `records_of`.
 - Synthetic projections only. No live ERP feed was exercised against this head.
 - CI Python quality was pending when this record was written.
 - The ERP repo was read at `937b5925` only.
+
+## V02-R1: fix verification (head `fdf5d67161bf7788051be6c57b3b7c2e5a1ae6bd`)
+
+Scope: the PR's own fix commit, `1a428ef1..fdf5d671`. `1a428ef1` merges origin/main `dffece07`,
+which brings in the PL-0524 files only. #131 is still unmerged. The fix changes
+`gs1_placement.py`, `erp_sync.py`, the PL-0518 doc and `test_gs1_placement.py`.
+
+### Verdict: PASS (source, tests, docs)
+
+The release condition is the CI quality run: Windows Python Quality run 47296414820 on
+`fdf5d671` was pending when this section was written (CI NOT_VERIFIED). The coordinator
+should confirm it is green before acceptance. The Signing Material Guard run 47296414821
+passed.
+
+### Evidence (my own runs, fresh detached worktree)
+
+| Check | Result |
+|---|---|
+| `pytest tests/core/test_gs1_placement.py` | 60 passed |
+| Every test file that touches `erp_*`/the contract, plus `test_print_fit` | 365 passed |
+| `ruff check core apps server tools tests` | All checks passed |
+| `ruff format --check` on the 3 changed .py files (CI line-ending setting) | already formatted |
+| `mypy --no-incremental core apps server tools` | no issues in 360 source files |
+| `ci_data_safety --tracked --check-workflows`, and `--check-signing-secrets` | `PACKLAB_CI_DATA_GUARD=PASS` (both) |
+| `gh pr checks 133` (head `fdf5d671`) | signing-material scan pass; Python quality pending |
+
+### Callers of `records_of`
+
+`records_of` is shared, so I re-checked every caller. The production caller is
+`gs1_placement.py:169,178`, and it now uses `feed_record_id`/`feed_version`. The test callers
+are:
+- `test_erp_client.py:445` and `test_erp_sync.py:101-143`: they read `code` or count rows, so
+  the key rename does not affect them;
+- `test_gs1_placement.py`.
+
+No caller in core, apps, server or tools reads `record_id` or `version` from a `records_of` row.
+All of these suites pass.
+
+### Mutation probes (mine; each restored, tree clean afterwards)
+
+Killed (8):
+- R1: the level check turned off;
+- R2: falling back to `carton_gtin`/`pallet_gtin` when `gtin` is null;
+- R3: the `packaging_level` enum check loosened;
+- R4: INNER_PACK dropped from the levels;
+- R5: feed metadata placed before the payload (payload could override it);
+- R6: the payload `version` hidden again;
+- R9: the SKU matched against the payload `record_id`;
+- R10: the product version taken from the payload.
+
+Survived (2), both equivalent or harmless:
+- **R7** (report the requested level instead of the recorded one): an equivalent mutant. A level
+  that is not `None` must already equal the recorded one, or the call is refused.
+- **R8** (match `product_id` against the product payload's `id` field): equivalent in practice.
+  ERP feed payloads carry `id` equal to the record id. The test payloads carry no `id`, so the
+  mutant is not observable.
+
+### V02 findings
+
+| Finding | Status |
+|---|---|
+| MEDIUM-1, the unit `barcode_type` applied to carton/pallet GTINs | **Closed** (option a). `data.gtin` is always used with its `barcode_type` (`gs1_placement.py:196`). `carton_gtin`/`pallet_gtin` are never read; R2 confirms a null `gtin` is refused, with no fallback. Asking for another level gives `symbology_not_recorded_for_level:<level>`. The test that accepted a 13-digit carton GTIN is gone. The doc quotes the pinned schema text and no longer cites an unrecorded ERP-lead rule. |
+| LOW-1, `records_of` hides a payload `version` | **Closed.** Feed metadata is now `feed_record_id`/`feed_version`, set after the payload. A supplier_price `version` and a payload `record_id` survive, which `test_records_of_keeps_a_payload_version` pins. A payload key named `feed_*` cannot override the metadata (test at `:237-250`). |
+
+### Is INNER_PACK with its own gtin acceptable?
+
+Yes. ERP `ProductGS1Config` is one row per product. Its `packaging_level`, `gtin` and
+`barcode_type` describe the same trade item, and the contract calls `barcode_type` the
+"symbology of that GTIN". An INNER_PACK row's `gtin` and its recorded symbology are therefore
+read as recorded, with nothing inferred, and the level is reported.
+
+The contract text also calls `gtin` the "GTIN of the unit". If ERP meant "always the consumer
+unit", a CARTON or INNER_PACK row with a `gtin` would be an ERP data inconsistency, not a
+PackLab inference. I recommend that ERP clarifies this wording in a later 1.x release (INFO).
+
+### INFO
+
+- Doc `PL-0518_GS1_PLACEMENT.md` step 1 still says "`erp_sync` needed no change". That is true
+  for ingesting the entity, but `records_of` did change in this PR. Optional wording fix.
+- V01 LOW-3 (`Gtin` can be built by hand) is still disclosed in the doc limits.
+
+### Limits
+
+Synthetic projections only. CI Python quality was pending when this section was written. The ERP
+repo was not consulted again for R1 (no contract change since `937b5925`).
