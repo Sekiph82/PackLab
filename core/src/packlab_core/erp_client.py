@@ -76,7 +76,10 @@ class ErpCommandRejected(ErpRequestError):
     """ERP accepted and stored a command but answered ``status: rejected``. ``code`` is the
     contract code (409-type refusals -> version_conflict, 422-type -> validation_failed,
     forbidden); ``reason`` the PackLab reason (e.g. digest_mismatch, inspection_conflict,
-    unknown_dimension) and ``result`` the stored command_result. A replay returns the same."""
+    unknown_dimension) and ``result`` the stored command_result. A replay returns the same.
+
+    ``status`` is a code mapped from the contract code (409/422/403), not the wire status: the
+    ERP answered this stored ``rejected`` result with HTTP 200."""
 
     _STATUS = {"version_conflict": 409, "validation_failed": 422, "forbidden": 403}
 

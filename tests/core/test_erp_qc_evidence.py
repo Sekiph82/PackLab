@@ -121,6 +121,7 @@ def test_inspection_plan_takes_toleranced_dimensions_of_an_approved_release() ->
     [
         lambda r: r["approval"].update(decision="rejected"),
         lambda r: r["approval"].update(content_sha256="0" * 64),
+        lambda r: r.update(content_sha256="0" * 64),  # only the release's own digest is wrong
         lambda r: r["dimensions"][0]["nominal"].update(value="211"),  # content no longer digested
     ],
 )
@@ -129,6 +130,31 @@ def test_inspection_plan_refuses_an_unapproved_or_altered_release(change: Any) -
     change(release)
     with pytest.raises(ec.ErpContractError, match="needs_an_approved_release"):
         ec.inspection_plan(release)
+
+
+def test_inspection_plan_refuses_the_erp_stored_body_with_a_contract_error() -> None:
+    """The ERP stores artifacts as bare digest strings and no approval block: the plan comes
+    from PackLab's own approved release, and the ERP copy is refused, not a TypeError."""
+    stored = {k: v for k, v in RELEASE.items() if k != "approval"}
+    stored["artifacts"] = [a["content_sha256"] for a in RELEASE["artifacts"]]
+    with pytest.raises(ec.ErpContractError, match="needs_packlab_approved_release"):
+        ec.inspection_plan(stored)
+    with pytest.raises(ec.ErpContractError, match="artifacts_must_be_artifact_objects"):
+        ec.inspection_plan({**stored, "approval": RELEASE["approval"]})
+
+
+@pytest.mark.parametrize("size", [0, -1, True, "5", 2.0])
+def test_qc_payload_refuses_a_sample_size_that_is_not_a_positive_count(size: Any) -> None:
+    with pytest.raises(ec.ErpContractError, match="sample_size_must_be_a_positive_count"):
+        ec.qc_result_payload(
+            _plan(), [_reading()], inspection_id="i", inspected_at=NOW, synthetic=True,
+            sample_size=size,
+        )  # fmt: skip
+
+
+def test_qc_payload_refuses_empty_measurements() -> None:
+    with pytest.raises(ec.ErpContractError, match="measurements_required"):
+        ec.qc_result_payload(_plan(), [], inspection_id="i", inspected_at=NOW, synthetic=True)
 
 
 def test_qc_payload_validates_and_carries_no_verdict() -> None:
@@ -266,10 +292,14 @@ class FakeErp:
         if not _valid("packaging_qc_result_payload", p):
             raise _Refused(422, "The packaging payload does not match the contract.")
         if p["content_sha256"] != RELEASE["content_sha256"]:
-            raise _Refused(409, "The QC result names another content digest than the release.")
+            raise _Refused(
+                409, "The QC result names another content digest than the released specification."
+            )
         names = {d["name"] for d in RELEASE["dimensions"]}
         if any(m["name"] not in names for m in p["measurements"]):
-            raise _Refused(422, "A QC measurement names a dimension the release does not have.")
+            raise _Refused(
+                422, "A QC measurement names a dimension the released specification does not have."
+            )
         body = ec.canonical_sha256(p)
         if self.inspections.setdefault(p["inspection_id"], body) != body:
             raise _Refused(409, "This inspection id was already recorded with different content.")
@@ -324,6 +354,30 @@ def test_qc_refusals_map_to_stable_codes(
         client.send_qc_result(_cmd(other, intent_id="5f0c7a52-3d1e-4b7a-9a0e-6c2f4b1d8e32"))
     assert (caught.value.code, caught.value.status, caught.value.reason) == (code, status, reason)
     assert caught.value.retryable is False and caught.value.result["status"] == "rejected"
+
+
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [  # ERP 6b0dff2d backend/app/services/packaging_import.py refusals
+        ("version_conflict", "This release id was already imported with different content."),
+        ("validation_failed", "Every designed dimension needs a metric_verified measurement"
+         " with a calibration reference."),
+    ],
+)  # fmt: skip
+def test_non_qc_refusal_texts_get_no_qc_reason(code: str, detail: str) -> None:
+    result = {"status": "rejected", "error": {"code": code, "detail": detail}}
+    assert ec.command_refusal(result) == (code, code)
+
+
+def test_a_result_for_another_command_is_refused() -> None:
+    def opener(request: Any, timeout: float) -> _Response:
+        return _Response(200, {"command_id": "00000000-0000-4000-8000-000000000999",
+                               "status": "applied"})  # fmt: skip
+
+    client = ErpClient("https://erp.example", lambda: "synthetic-token", opener=opener)
+    with pytest.raises(ErpRequestError) as caught:
+        client.send_qc_result(_cmd(_qc()))
+    assert caught.value.code == "command_result_invalid"
 
 
 def test_missing_quality_create_is_forbidden_and_a_reused_key_conflicts() -> None:

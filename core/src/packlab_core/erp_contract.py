@@ -295,8 +295,13 @@ def spec_digest(content: Mapping[str, Any]) -> str:
     """ERP 1.2.0 digest of a packaging spec: canonical JSON of the release without
     SPEC_DIGEST_EXCLUDED, artifacts replaced by the sorted list of their content_sha256."""
     body = {k: v for k, v in content.items() if k not in SPEC_DIGEST_EXCLUDED}
+    artifacts = body.get("artifacts", [])
+    if not isinstance(artifacts, list) or not all(
+        isinstance(a, Mapping) and isinstance(a.get("content_sha256"), str) for a in artifacts
+    ):  # e.g. the ERP-stored body, whose artifacts are bare digest strings
+        raise ErpContractError("spec_artifacts_must_be_artifact_objects")
     # As ERP's own self-test does: an empty list when the release has no artifacts.
-    body["artifacts"] = sorted(a["content_sha256"] for a in body.get("artifacts", []))
+    body["artifacts"] = sorted(a["content_sha256"] for a in artifacts)
     return canonical_sha256(body)
 
 
@@ -478,13 +483,20 @@ class InspectionPlan:
 def inspection_plan(
     release: Mapping[str, Any], critical: Iterable[str] | None = None
 ) -> InspectionPlan:
-    """Inspection plan from an approved ``packaging_spec_release`` (as imported into the ERP).
+    """Inspection plan from PackLab's own stored, approved ``packaging_spec_release`` (the
+    message PackLab sent to the ERP), not from the ERP's stored copy: that copy keeps artifacts
+    as bare digest strings and has no approval block, and is refused here.
 
     Only an approved release whose approval and digest match its content is planned. Critical
     dimensions are those with both tolerances (``critical`` narrows them by name); a dimension
     without a tolerance cannot be judged and is refused when named."""
+    if not isinstance(release, Mapping) or not isinstance(release.get("approval"), Mapping):
+        raise ErpContractError(
+            "inspection_plan_needs_packlab_approved_release: no approval block"
+            " (the ERP-stored copy cannot be planned)"
+        )
     digest = spec_digest(release)
-    approval = release.get("approval") or {}
+    approval = release["approval"]
     if (
         release.get("content_sha256") != digest
         or approval.get("content_sha256") != digest
@@ -656,18 +668,26 @@ def revision_evidence_payload(
 
 
 # The command result carries only the contract code (409 -> version_conflict, 422 ->
-# validation_failed); the ERP's detail text names the actual refusal (ERP 6b0dff2d).
+# validation_failed); the ERP's detail text names the actual refusal. Full sentences of the
+# packaging_spec.qc_result refusals in ERP 6b0dff2d backend/app/services/ecosystem_commands.py,
+# so refusals of other commands (e.g. packaging_import) never get a QC reason.
 _REFUSAL_HINTS = (
-    ("content digest", "digest_mismatch"),
-    ("inspection id", "inspection_conflict"),
-    ("dimension", "unknown_dimension"),
-    ("release id", "unknown_release"),
+    (
+        "The QC result names another content digest than the released specification.",
+        "digest_mismatch",
+    ),
+    ("This inspection id was already recorded with different content.", "inspection_conflict"),
+    (
+        "A QC measurement names a dimension the released specification does not have.",
+        "unknown_dimension",
+    ),
+    ("No ERP packaging specification exists for this release id.", "unknown_release"),
 )
 
 
 def command_refusal(result: Mapping[str, Any]) -> tuple[str, str] | None:
     """(contract code, PackLab reason) of a rejected ``command_result``; None when not rejected.
-    The reason is the contract code unless the ERP detail names a known QC refusal."""
+    The reason is the contract code unless the ERP detail is a known QC refusal sentence."""
     if result.get("status") != "rejected":
         return None
     error = result.get("error") or {}

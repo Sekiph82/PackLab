@@ -1,7 +1,7 @@
 # PL-0520 / PL-0521: QC results and revision evidence to the ERP (contract 1.3.0)
 
-Status: client side implemented and tested against a mocked ERP transport (2026-12-04). Not
-accepted against a running 1.3.0 ERP yet (see Limits).
+Status: client side implemented and tested against a mocked ERP transport and checked once
+against the local rehearsal gate ERP (2026-12-04, see Limits).
 
 ## Contract
 
@@ -13,9 +13,11 @@ accepted against a running 1.3.0 ERP yet (see Limits).
 
 ## PL-0520 QC results (`packaging_spec.qc_result`)
 
-- `erp_contract.inspection_plan(release, critical=None)`: from an approved
-  `packaging_spec_release` (approval and digest must match its content). Critical dimensions are
-  the ones with both tolerances; naming one without a tolerance is refused.
+- `erp_contract.inspection_plan(release, critical=None)`: built from PackLab's own stored,
+  approved `packaging_spec_release` (the message PackLab sent), not from ERP data. Approval and
+  digest must match its content. The ERP-stored copy (artifacts as bare digest strings, no
+  approval block) is refused with `ErpContractError`. Critical dimensions are the ones with
+  both tolerances; naming one without a tolerance is refused.
 - `erp_contract.qc_result_payload(plan, measurements, inspection_id=, inspected_at=, synthetic=)`:
   raw readings only. There is no verdict, pass or fail field: the ERP judges the readings
   against the released tolerances. Each reading states its `scale_state`; `metric_verified`
@@ -26,11 +28,12 @@ accepted against a running 1.3.0 ERP yet (see Limits).
 - Idempotency: a retry with the same intent replays the stored result. The ERP also dedupes on
   `inspection_id`: same id with other content is `inspection_conflict`.
 - Refusals: the ERP stores a `rejected` command_result whose code is only `version_conflict`
-  (409-type) or `validation_failed` (422-type). `ErpCommandRejected` carries that code, the
-  HTTP-like status and a PackLab `reason` read from the ERP detail text:
+  (409-type) or `validation_failed` (422-type). `ErpCommandRejected` carries that code, a
+  status mapped from it (409/422/403; the wire answer was HTTP 200) and a PackLab `reason`:
   `digest_mismatch`, `inspection_conflict`, `unknown_dimension`, `unknown_release`, otherwise
-  the contract code (e.g. `forbidden` for a missing `quality.create`). The detail-text match
-  follows the ERP 6b0dff2d messages and falls back to the contract code if they change.
+  the contract code (e.g. `forbidden` for a missing `quality.create`). The reason is read only
+  from the full ERP 6b0dff2d `qc_result` refusal sentences, so refusals of other commands keep
+  the contract code; it falls back to the contract code if the sentences change.
 
 ## PL-0521 revision evidence (`packaging_spec.revision_evidence`)
 
@@ -53,9 +56,12 @@ PackLab imports releases through the dedicated `POST /api/v1/ecosystem/packaging
 ## Limits
 
 - Tests use synthetic values and a mocked transport; no physical inspection is claimed.
-- Live gate check (127.0.0.1:8270, 2026-12-04): token with `commands.write` issued and the route
-  reached, but both commands got 422 `validation_failed` before any rule ran. The same command
-  validates against the 1.3.0 schema and fails only the `type` enum of 1.2.1, so the gate
-  process most likely still runs the pre-1.3.0 contract. The full digest of the gate spec and
-  an ERP-linked issuer with `quality.create` were also not available to PackLab.
+- Live gate check: 2026-12-04, rehearsal gate ERP at 6b0dff2d, synthetic issuer with
+  quality-create only: qc_result applied (ERP verdict fail because readings metric_unverified;
+  idempotent replay returned same record), revision_evidence applied
+  (ECOSYSTEM_SOURCE_EVIDENCE audit), wrong digest rejected version_conflict/digest_mismatch,
+  release rows unchanged DRAFT. This supersedes the earlier 422 refusal, which came from a
+  gate still on the pre-1.3.0 contract.
+- Rehearsal gate only: no production ERP, no company identity provider acceptance, no real
+  calibrated instrument.
 - No Studio QC page and no automatic sending from the PackLab server yet.
