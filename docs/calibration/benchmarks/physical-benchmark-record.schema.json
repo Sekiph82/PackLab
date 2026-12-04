@@ -83,7 +83,8 @@
       "properties": {
         "ground_truth_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
         "dimension_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
-        "instrument_type": {"const": "caliper"},
+        "instrument_type": {"enum": ["caliper", "ruler", "tape"]},
+        "resolution_mm": {"type": "number", "exclusiveMinimum": 0},
         "value_mm": {"type": ["number", "null"], "exclusiveMinimum": 0},
         "repeated_readings_mm": {"type": "array", "minItems": 1, "items": {"type": "number", "exclusiveMinimum": 0}},
         "uncertainty_mm": {"type": ["number", "null"], "minimum": 0},
@@ -92,7 +93,13 @@
         "owner_reference": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/safeReference"}]},
         "measured_at_utc": {"type": ["string", "null"], "format": "date-time"},
         "unit": {"const": "mm"}
-      }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"instrument_type": {"enum": ["ruler", "tape"]}}, "required": ["instrument_type"]},
+          "then": {"required": ["resolution_mm"]}
+        }
+      ]
     },
     "sample": {
       "type": "object",

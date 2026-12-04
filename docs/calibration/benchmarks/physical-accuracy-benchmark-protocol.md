@@ -11,9 +11,14 @@ template and synthetic contract tests are not physical evidence.
    Keep one row for every attempted sample. A retry receives a new sample ID;
    retain the earlier rejected, invalid or missing-measurement row.
 2. Choose and record the physical dimension IDs for each object. Record
-   ground truth with a caliper in millimetres, including the owner-measured
-   value, repeated readings, uncertainty, caliper reference, calibration-record
-   reference, owner reference and UTC measurement time. Do not substitute
+   ground truth in millimetres with a caliper, ruler or tape (`instrument_type`),
+   including the owner-measured value, repeated readings, uncertainty, instrument
+   reference (`caliper_reference` field), calibration-record reference, owner
+   reference and UTC measurement time. A ruler or tape record must also give
+   `resolution_mm`, at least two readings, and an `uncertainty_mm` no smaller than
+   `resolution_mm / 2 + parallax allowance + half the reading spread`; it is coarse
+   verification only, never caliper-grade, and never supports mould use. See
+   `ruler-tape-owner-procedure.md` (caliper-free owner decision 2026-12-04). Do not substitute
    nominal CAD, packaging, or manufacturer values for a physical reading.
 3. Bind every scan and derived measurement to its stable scan ID/revision and
    measurement ID/revision. Missing links stay missing and keep the record

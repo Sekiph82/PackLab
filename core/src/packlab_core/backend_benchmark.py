@@ -584,6 +584,9 @@ def _physical_binding(
     if sample.category != case.package_class:
         return False, "physical_sample_class_mismatch"
     truth = sample.ground_truth
+    if not truth.caliper_grade:
+        # PHYSICAL_CALIPER authority cannot be backed by ruler/tape ground truth.
+        return False, "physical_ground_truth_not_caliper_grade"
     if truth.ground_truth_id != case.ground_truth_record_id:
         return False, "physical_ground_truth_id_mismatch"
     if case.ground_truth_dimensions_mm.get(truth.dimension_id) != truth.value_mm:
@@ -835,6 +838,7 @@ def load_physical_record(payload: Mapping[str, object]) -> PhysicalAccuracyBench
                     tuple(truth["repeated_readings_mm"]), truth["uncertainty_mm"],
                     truth["caliper_reference"], truth["calibration_record_reference"],
                     truth["owner_reference"], truth["measured_at_utc"], truth["unit"],
+                    truth.get("instrument_type", "caliper"), truth.get("resolution_mm"),
                 )  # fmt: skip
             samples.append(
                 PhysicalBenchmarkSample(

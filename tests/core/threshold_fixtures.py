@@ -47,6 +47,8 @@ def benchmark_fixture(
     seed: int = 221,
     errors: Mapping[str, Sequence[float]] | None = None,
     uncertainty_mm: Mapping[str, float] | None = None,
+    instrument_type: str = "caliper",
+    resolution_mm: float | None = None,
 ) -> tuple[PhysicalAccuracyBenchmarkRecord, list[BenchmarkMeasurementObservation]]:
     """Seeded synthetic record: caliper truth 100..200 mm, error ~ N(0.1, 0.2) mm unless given."""
 
@@ -81,6 +83,9 @@ def benchmark_fixture(
                         "ref:synthetic-cal",
                         "ref:synthetic-owner",
                         NOW,
+                        "mm",
+                        instrument_type,
+                        resolution_mm,
                     ),
                     None,
                 )
