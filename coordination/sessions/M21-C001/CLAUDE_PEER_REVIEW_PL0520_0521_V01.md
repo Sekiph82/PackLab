@@ -143,3 +143,47 @@ the gate.
 - No Studio QC page and no automatic sending from the PackLab server yet.
 - This review does not accept PL-0520/PL-0521 by itself; task closure stays with the
   coordinator after the required changes.
+
+---
+
+## V01-R1: fix verification (head 9c039bd0, diff 087428bf..9c039bd0)
+
+Same independent reviewer, fresh detached worktree; reviewed the diff and source myself.
+
+### Verdict: PASS
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 | FIXED | `erp_contract.py` `_REFUSAL_HINTS` now holds the four full `qc_result` refusal sentences; compared verbatim with ERP 6b0dff2d `ecosystem_commands.py` `_qc_result` messages (the stored detail is `_refusal(exc)` = `detail["message"]`): identical. New test `test_non_qc_refusal_texts_get_no_qc_reason` feeds both `packaging_import` texts and gets `(code, code)`. FakeErp texts aligned to the ERP sentences. |
+| F2 | FIXED | `inspection_plan` refuses input without an approval mapping (`inspection_plan_needs_packlab_approved_release`); `spec_digest` refuses non-list artifacts or non-object items (`spec_artifacts_must_be_artifact_objects`). Docstring and doc name PackLab's own stored approved release as the only source. Test covers both ERP-shaped variants. |
+| F3 | FIXED | `ErpCommandRejected` docstring and the doc state that `status` is mapped from the contract code and the wire answer was HTTP 200. |
+| F4 | FIXED | Limits rewritten with the live rehearsal-gate summary (no names/UUIDs), the 422 note marked superseded, rehearsal-only limits stated. |
+| F5 | FIXED | New tests: release-own-digest case, foreign `command_id` answer, sample_size (0, -1, True, "5", 2.0), empty measurements. |
+
+Shared `spec_digest` change, callers checked: `packaging_spec_release` (erp_contract.py:317),
+`inspection_plan`, `server/src/packlab_server/erp_publisher.py:141` (content built from
+`erp_spec` with artifacts replaced by the `_upload` artifact objects, or the key removed) and the
+tests in `test_erp_client.py`, `test_erp_contract.py`, `test_pack_sustainability.py`. All pass
+lists of artifact objects or omit the key, so valid callers are unaffected; the only new
+refusals are inputs that previously raised an untyped TypeError (string items, `None`) or a
+non-list iterable (tuple), which no caller produces. The ERP digest rule (`artifacts: []` when
+absent) is unchanged; the golden-fixture digest tests still pass.
+
+Mutation probes re-run (25 mutants, source restored after each, `git status` clean): 25 killed,
+0 survived. They are the 21 from V01 with M18 adapted to the new sentences, plus:
+dimension hint back to a substring, approval-block guard off, artifact-object check off, and a
+changed digest sentence. The four V01 survivors (M4, M15, M19, M20) are now killed.
+
+Runs (reviewer's own, Windows, repo venv): focused `tests/core/test_erp_*.py`,
+`tests/core/test_pack_sustainability.py`, `tests/server` -> 252 passed; `ruff check core apps
+server tools tests` pass; `ruff format --check` on the changed Python files: already formatted;
+`mypy --no-incremental core apps server tools`: no issues in 356 files;
+`tools.ci.ci_data_safety --tracked --check-workflows --check-signing-secrets`:
+PACKLAB_CI_DATA_GUARD=PASS.
+
+F6 (pre-existing flaky mock in `tests/core/test_erp_client.py`) and F7 (no `release.py`) remain
+INFO, outside this PR. Limits from V01 still apply (synthetic values, mocked transport plus one
+rehearsal-gate check; no production ERP, company IdP or calibrated instrument).
+
+GitHub Actions for 9c039bd0 (`gh pr checks 131`): Locked Python quality success (run
+47290615828); PackLab Signing Material Guard success (run 47290615698).
