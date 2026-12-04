@@ -208,18 +208,23 @@ class PackSustainabilityView(QWidget):
     def remove_component(self, row: int) -> None:
         for widget in self._cells.pop(row):
             self._grid.removeWidget(widget)
+            widget.hide()  # out of view and the accessibility tree now, not at the next loop
             widget.deleteLater()
         self._place_rows()
         self.recompute()
 
     def _place_rows(self) -> None:
-        """(Re)place every row in the grid; names and ids follow the row number."""
+        """(Re)place every row in the grid; names, ids and Tab order follow the row number."""
+        previous: QWidget = self.recyclability
         for row, cells in enumerate(self._cells):
             for col, widget in enumerate(cells):
                 text = tr("Remove component") if col == len(_COLUMNS) else tr(_COLUMNS[col])
                 widget.setObjectName(f"packlab.sustainability.r{row}.c{col}")
                 widget.setAccessibleName(f"{text} {row + 1}")
                 self._grid.addWidget(widget, row + 1, col)
+                QWidget.setTabOrder(previous, widget)
+                previous = widget
+        QWidget.setTabOrder(previous, self.add_button)
 
     def _rows(self) -> list[dict[str, Any]]:
         """What each row holds, in the shape ``add_component`` takes."""
@@ -248,6 +253,7 @@ class PackSustainabilityView(QWidget):
         while self._cells:
             for widget in self._cells.pop():
                 self._grid.removeWidget(widget)
+                widget.hide()
                 widget.deleteLater()
         for row in rows:
             self.add_component(row)
