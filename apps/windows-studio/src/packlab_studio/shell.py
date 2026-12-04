@@ -278,6 +278,14 @@ class StudioMainWindow(QMainWindow):
             # beside the diagnostics folder: tests with a temp diagnostics root stay isolated
             warehouse_data_root=None if diagnostics_root is None else Path(diagnostics_root).parent,
         )
+        # PL-0505: the warehouse sync state stays visible on every page
+        self.sync_indicator = QLabel("")
+        self.sync_indicator.setObjectName("packlab.status.sync")
+        self.sync_indicator.hide()
+        self.statusBar().addPermanentWidget(self.sync_indicator)
+        warehouse_page = self.route_stack.views.get(Route.WAREHOUSE)
+        if isinstance(warehouse_page, WarehouseView):
+            warehouse_page.sync_summary.connect(self._show_sync)
         self._default_project_root = (
             None if default_project_root is None else Path(default_project_root)
         )
@@ -576,6 +584,12 @@ class StudioMainWindow(QMainWindow):
         self.setWindowModified(True)
         self.save_indicator.setText(tr("Design Model: unsaved edits (autosave pending)"))
         self.autosave_timer.start()
+
+    def _show_sync(self, state: str) -> None:
+        text = tr("Warehouse sync: {state}").format(state=state) if state else ""
+        self.sync_indicator.setText(text)
+        self.sync_indicator.setAccessibleName(text)
+        self.sync_indicator.setVisible(bool(text))
 
     def autosave_draft(self) -> bool:
         """Write the unsaved Design Model draft to temp/ and checkpoint it for crash recovery."""

@@ -54,3 +54,34 @@ def test_manual_mask_correction_route_is_project_gated_and_composed_offscreen(mo
     assert window.route_stack.currentWidget() is view
     window.close()
     app.processEvents()
+
+
+def test_warehouse_sync_state_shows_in_the_status_bar(monkeypatch) -> None:
+    """PL-0505: the sync state of the Warehouse page is visible from every page."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from packlab_core.sync_loop import SyncStatus
+    from packlab_studio.app import create_application
+    from packlab_studio.warehouse_view import WarehouseView
+
+    class Loop:
+        def stop(self, timeout_s: float = 10.0) -> bool:
+            return True
+
+    app = create_application(["packlab-sync-status-test"])
+    window = StudioMainWindow()
+    warehouse = window.route_stack.views[Route.WAREHOUSE]
+    assert isinstance(warehouse, WarehouseView)
+    assert window.sync_indicator.isHidden()  # nothing to say before a sign-in
+    loop = Loop()
+    warehouse.loop = loop  # type: ignore[assignment]
+    warehouse._show_status((loop, SyncStatus(online=False, waiting=2)))
+    text = window.sync_indicator.text()
+    assert not window.sync_indicator.isHidden()
+    assert text.startswith("Warehouse sync: Offline") and "2 waiting." in text
+    assert window.sync_indicator.accessibleName() == text
+    warehouse._show_status((loop, SyncStatus(last_error="invalid_token")))  # sign-in expired
+    assert window.sync_indicator.text().endswith("sign in again.")
+    window._show_sync("")  # signed out / not syncing
+    assert window.sync_indicator.isHidden()
+    window.close()
+    app.processEvents()
