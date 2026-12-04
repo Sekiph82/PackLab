@@ -63,7 +63,10 @@ bucket answers `503 object_store_unavailable` and the client retries. An object 
 (e.g. after restoring an older backup) is fetched back from the bucket and checked against its
 SHA-256. The bucket must be private (no public read); the credentials need GetObject, PutObject
 and ListBucket on it (without ListBucket a missing key answers 403 and is simply written). With a
-bucket set, uploads are capped at 5 GiB (one PUT; no multipart yet). Versioning is fine; object
+bucket set, objects above 5 GiB go up as a multipart upload in 512 MiB parts (up to about 4.9 TiB), each part signed
+with its own SHA-256; a failed upload is aborted (also add a bucket lifecycle rule that expires
+incomplete multipart uploads, e.g. after 1 day), and multipart also needs AbortMultipartUpload
+on the bucket. Versioning is fine; object
 lock with default retention is not supported yet (it needs a checksum header PackLab does not
 send). The secret comes from the environment only. Only a mock bucket is tested.
 
