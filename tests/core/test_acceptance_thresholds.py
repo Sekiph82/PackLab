@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 from tests.core.threshold_fixtures import benchmark_fixture as _fixture
+from tests.core.threshold_fixtures import mix_in_ruler
 from tests.core.threshold_fixtures import owner_acceptance as _acceptance
 
 from packlab_core import acceptance_thresholds as at
@@ -96,6 +97,7 @@ def test_small_feature_group_reported_insufficient_without_threshold() -> None:
             "material": "HDPE",
             "feature_group": "wall_and_feature",
             "sample_count": 1,
+            "ground_truth_grade": "CALIPER",
             "status": "INSUFFICIENT_SAMPLES",
             "proposed_tolerance_mm": None,
         }
@@ -206,3 +208,32 @@ def test_observation_for_rejected_sample_and_duplicate_observation_refused() -> 
         derive_test_only_threshold_proposal([with_rejected], [*observations, extra])
     with pytest.raises(AcceptanceThresholdError, match="duplicate_observation_for_sample"):
         derive_test_only_threshold_proposal([record], [*observations, observations[0]])
+
+
+def test_ruler_ground_truth_is_coarse_and_floored_by_its_own_uncertainty() -> None:
+    record, observations = _fixture(
+        instrument_type="ruler",
+        resolution_mm=1.0,
+        uncertainty_mm=dict.fromkeys(("matte_bottle", "glossy_bottle", "jerrycan"), 0.75),
+    )
+    groups = at.derive_test_only_threshold_proposal([record], observations)["groups"]
+    assert isinstance(groups, list) and groups
+    for group in groups:
+        assert group["ground_truth_grade"] == "COARSE_RULER_TAPE"
+        assert group["caliper_floor_mm"] == 1.5 and group["proposed_tolerance_mm"] >= 1.5
+    caliper_record, caliper_obs = _fixture()
+    caliper_groups = at.derive_test_only_threshold_proposal([caliper_record], caliper_obs)
+    assert all(g["ground_truth_grade"] == "CALIPER" for g in caliper_groups["groups"])  # type: ignore[union-attr]
+
+
+def test_mixed_caliper_and_ruler_group_is_coarse_and_other_groups_stay_caliper() -> None:
+    record, observations = _fixture()
+    mixed = mix_in_ruler(record, "matte_bottle", 3)
+    groups = at.derive_test_only_threshold_proposal([mixed], observations)["groups"]
+    assert isinstance(groups, list)
+    by_category = {g["category"]: g for g in groups}
+    matte = by_category["matte_bottle"]
+    assert matte["ground_truth_grade"] == "COARSE_RULER_TAPE"
+    assert matte["caliper_floor_mm"] >= 2 * 0.75 and matte["proposed_tolerance_mm"] >= 1.5
+    for category in ("glossy_bottle", "jerrycan"):
+        assert by_category[category]["ground_truth_grade"] == "CALIPER"

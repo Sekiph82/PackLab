@@ -10,6 +10,7 @@ import pytest
 from tests.core.threshold_fixtures import (
     benchmark_fixture,
     design_model,
+    mix_in_ruler,
     owner_acceptance,
     scan_master,
 )
@@ -120,6 +121,7 @@ def test_default_evidence_reports_every_applicable_reason() -> None:
         "scale_provenance_missing",
         "printed_mat_ruler_record_missing_or_unverified",
         "thresholds_not_accepted",
+        "ground_truth_not_caliper_grade",
         "measurement_tolerance_unavailable",
         "partial_coverage",
         "surface_texture_qa_not_passed",
@@ -153,6 +155,40 @@ def test_forged_accepted_dict_probe_cannot_supply_thresholds(
     monkeypatch.setattr(at, "PL0220_PHYSICAL_BENCHMARK_STATUS", LIFTED)
     reasons = _reasons(_best_case(threshold_inputs=forged))
     assert "thresholds_not_accepted" in reasons and reasons != []
+
+
+def test_ruler_or_tape_ground_truth_never_reaches_mold_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Caliper-free owner path: thresholds may be accepted but mould use stays refused."""
+
+    monkeypatch.setattr(at, "PL0220_PHYSICAL_BENCHMARK_STATUS", LIFTED)
+    for instrument in ("ruler", "tape"):
+        record, observations = benchmark_fixture(
+            evidence_kind="OWNER_EXECUTED_PHYSICAL",
+            scale_state=ScaleState.METRIC_VERIFIED,
+            instrument_type=instrument,
+            resolution_mm=1.0,
+            uncertainty_mm=dict.fromkeys(("matte_bottle", "glossy_bottle", "jerrycan"), 1.0),
+        )
+        proposal = at.derive_threshold_proposal([record], observations)
+        inputs = ThresholdAcceptanceInputs(
+            [record], observations, proposal, owner_acceptance(proposal)
+        )
+        assert _reasons(_best_case(threshold_inputs=inputs)) == ["ground_truth_not_caliper_grade"]
+
+
+def test_mixed_caliper_and_ruler_ground_truth_never_reaches_mold_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(at, "PL0220_PHYSICAL_BENCHMARK_STATUS", LIFTED)
+    record, observations = benchmark_fixture(
+        evidence_kind="OWNER_EXECUTED_PHYSICAL", scale_state=ScaleState.METRIC_VERIFIED
+    )
+    mixed = mix_in_ruler(record, "jerrycan", 1)
+    proposal = at.derive_threshold_proposal([mixed], observations)
+    inputs = ThresholdAcceptanceInputs([mixed], observations, proposal, owner_acceptance(proposal))
+    assert _reasons(_best_case(threshold_inputs=inputs)) == ["ground_truth_not_caliper_grade"]
 
 
 def test_logic_reaches_eligible_only_with_gate_lifted_and_never_authorizes(

@@ -121,6 +121,9 @@ objects per class.
    each class (matte bottle, glossy/reflective bottle, and jerrycan or handled asymmetric
    package). Do not commit confidential Kenya supplier scans or images to this public repository.
 2. **Ground truth.** Measure each object with a calibrated caliper using the M09/M17 procedure.
+   Ruler/tape records (`docs/calibration/benchmarks/ruler-tape-owner-procedure.md`) cannot bind
+   a `PHYSICAL_CALIPER` case: the harness refuses them with
+   `physical_ground_truth_not_caliper_grade`.
    Record the result as a `PhysicalAccuracyBenchmarkRecord` with status `READY_FOR_AUDIT`,
    `ACCEPTED` samples and full environment metadata. Serialize it with
    `serialize_physical_benchmark_record` and keep the file outside Git.

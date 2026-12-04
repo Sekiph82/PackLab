@@ -117,7 +117,9 @@ Simulation alone never closes it.
    before their dimensions count.
 5. Compare the extent RC95 and the surface p95 with the PL-0221 thresholds once those are
    accepted. Compare the per-scan dimensions with caliper ground truth from the PL-0220
-   benchmark record.
+   benchmark record. Without a caliper, ruler/tape ground truth may be used for a coarse
+   comparison at its own recorded uncertainty only (never reported as caliper-grade; see
+   `docs/calibration/benchmarks/ruler-tape-owner-procedure.md`).
 
 **Evidence that closes PL-0222:**
 

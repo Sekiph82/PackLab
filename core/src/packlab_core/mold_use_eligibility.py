@@ -86,6 +86,7 @@ EXCLUSION_REASONS = (
     "scale_provenance_missing",
     "printed_mat_ruler_record_missing_or_unverified",
     "thresholds_not_accepted",
+    "ground_truth_not_caliper_grade",
     "measurement_tolerance_unavailable",
     "measurement_subject_mismatch",
     "measurement_exceeds_accepted_tolerance",
@@ -228,6 +229,10 @@ def evaluate_mold_use_eligibility(evidence: MoldUseEvidence) -> dict[str, object
     tolerances = _accepted_tolerances(evidence.threshold_inputs)
     if tolerances is None:
         reasons.add("thresholds_not_accepted")
+    if not _caliper_grade_ground_truth(evidence.threshold_inputs):
+        # Kept strict on purpose: ruler/tape ground truth is coarse verification only and can
+        # never support mould use, however the thresholds came out (owner decision 2026-12-04).
+        reasons.add("ground_truth_not_caliper_grade")
     if not evidence.measurements:
         reasons.add("measurement_tolerance_unavailable")
     allowed_categories = (
@@ -303,6 +308,18 @@ def _accepted_tolerances(
         for g in groups
         if isinstance(g, Mapping) and g.get("status") == "THRESHOLD_PROPOSED"
     }
+
+
+def _caliper_grade_ground_truth(inputs: ThresholdAcceptanceInputs | None) -> bool:
+    if not isinstance(inputs, ThresholdAcceptanceInputs):
+        return False
+    truths = [
+        getattr(sample, "ground_truth", None)
+        for record in inputs.records
+        for sample in getattr(record, "samples", ())
+        if getattr(sample, "disposition", None) == "ACCEPTED"
+    ]
+    return bool(truths) and all(getattr(t, "caliper_grade", False) is True for t in truths)
 
 
 def _ruler_verified(report: Mapping[str, object] | None) -> bool:

@@ -1,9 +1,11 @@
 """PL-0221 V1 acceptance-threshold derivation from owner-executed physical benchmarks.
 
-Input is the PL-0220 ``PhysicalAccuracyBenchmarkRecord`` contract (caliper ground truth per
-ACCEPTED sample) plus one PackLab measurement observation per ACCEPTED sample. Errors
+Input is the PL-0220 ``PhysicalAccuracyBenchmarkRecord`` contract (caliper, ruler or tape
+ground truth per ACCEPTED sample) plus one PackLab measurement observation per ACCEPTED sample. Errors
 ``measured - caliper`` are grouped per (package category, material, feature group) and a
 documented statistical rule turns each sufficiently sampled group into a proposed tolerance.
+The instrument uncertainty floor makes a ruler/tape group coarse by construction; such a group
+is labelled ``COARSE_RULER_TAPE`` and is never reported as caliper-grade.
 
 The output is only a digest-bound proposal (``PROPOSED_PENDING_OWNER_ACCEPTANCE``). An owner
 acceptance record is the only way to an ACCEPTED threshold set, and acceptance re-derives the
@@ -73,12 +75,13 @@ RULE = {
     "k_factor": "Howe (1969) with Wilson-Hilferty chi-square quantile",
     "coverage_proportion": COVERAGE_PROPORTION,
     "confidence_level": CONFIDENCE_LEVEL,
-    "caliper_floor": "CALIPER_COVERAGE_FACTOR * max(caliper uncertainty_mm in group)",
+    "caliper_floor": "CALIPER_COVERAGE_FACTOR * max(ground-truth instrument uncertainty_mm in group)",
+    "ground_truth_grade": "CALIPER only if every group sample is caliper-measured, else COARSE_RULER_TAPE",
     "caliper_coverage_factor": CALIPER_COVERAGE_FACTOR,
     "rounding": "ceil to 0.01 mm",
     "minimum_samples_per_group": MIN_SAMPLES_PER_GROUP,
     "group_key": "(benchmark category, material family, feature group)",
-    "error_definition": "packlab_measured_mm - caliper_value_mm",
+    "error_definition": "packlab_measured_mm - ground_truth_value_mm",
 }
 
 
@@ -273,7 +276,7 @@ def _derive(
         if key in paired:
             raise AcceptanceThresholdError("duplicate_observation_for_sample")
         paired[key] = item
-    groups: dict[tuple[str, str, str], list[tuple[float, float]]] = {}
+    groups: dict[tuple[str, str, str], list[tuple[float, float, bool]]] = {}
     for record in by_record.values():
         for sample in record.samples:
             key = (record.record_id, sample.sample_id)
@@ -303,6 +306,7 @@ def _derive(
                 (
                     float(found.measured_value_mm) - truth.value_mm,
                     float(truth.uncertainty_mm or 0.0),
+                    truth.caliper_grade,
                 )
             )
     if paired:
@@ -335,15 +339,18 @@ def _derive(
 
 
 def _group_result(
-    key: tuple[str, str, str], values: list[tuple[float, float]]
+    key: tuple[str, str, str], values: list[tuple[float, float, bool]]
 ) -> dict[str, object]:
     category, material, feature_group = key
-    errors = [error for error, _u in values]
+    errors = [error for error, _u, _c in values]
     result: dict[str, object] = {
         "category": category,
         "material": material,
         "feature_group": feature_group,
         "sample_count": len(errors),
+        "ground_truth_grade": (
+            "CALIPER" if all(c for _e, _u, c in values) else "COARSE_RULER_TAPE"
+        ),
     }
     if len(errors) < MIN_SAMPLES_PER_GROUP:
         return result | {"status": "INSUFFICIENT_SAMPLES", "proposed_tolerance_mm": None}
@@ -352,7 +359,7 @@ def _group_result(
     k = tolerance_factor(len(errors))
     parametric = abs(mean) + k * std
     max_abs = max(abs(error) for error in errors)
-    floor = CALIPER_COVERAGE_FACTOR * max(u for _e, u in values)
+    floor = CALIPER_COVERAGE_FACTOR * max(u for _e, u, _c in values)
     tolerance = math.ceil(max(parametric, max_abs, floor) * 100.0 - 1e-9) / 100.0
     return result | {
         "status": "THRESHOLD_PROPOSED",

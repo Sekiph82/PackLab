@@ -17,6 +17,13 @@ RECORD_STATUSES = ("OWNER_REQUIRED", "READY_FOR_AUDIT")
 _SAFE_REFERENCE = re.compile(r"^(?:sha256:[0-9a-f]{64}|ref:[A-Za-z0-9_-]{1,64})$")
 _SAMPLE_ID = re.compile(r"^SAMPLE-[A-Z0-9_-]{1,64}$")
 _RECORD_ID = re.compile(r"^(?:UNRECORDED-OWNER-ASSIGNED|BENCH-[A-Z0-9_-]{1,64})$")
+# Ground-truth instruments (owner decision 2026-12-04: no caliper available). Only "caliper" is
+# caliper-grade; ruler/tape records are coarse verification at their own reading uncertainty.
+INSTRUMENT_TYPES = ("caliper", "ruler", "tape")
+CALIPER_GRADE_INSTRUMENT = "caliper"
+# Reading allowance on top of half the smallest division: eye parallax over a steel/plastic rule
+# edge; for a tape, parallax plus hook play and sag over a curved bottle surface.
+PARALLAX_ALLOWANCE_MM = {"caliper": 0.0, "ruler": 0.25, "tape": 0.5}
 
 
 class PhysicalBenchmarkError(ValueError):
@@ -91,8 +98,23 @@ class CaliperGroundTruth:
     owner_reference: str | None
     measured_at_utc: str | None
     unit: str = "mm"
+    instrument_type: str = CALIPER_GRADE_INSTRUMENT
+    resolution_mm: float | None = None  # smallest division; required for ruler/tape
 
     def __post_init__(self) -> None:
+        if self.instrument_type not in INSTRUMENT_TYPES:
+            raise PhysicalBenchmarkError("benchmark_ground_truth_instrument_type_unsupported")
+        if self.resolution_mm is not None and not _positive_finite(self.resolution_mm):
+            raise PhysicalBenchmarkError("benchmark_ground_truth_resolution_invalid")
+        if self.instrument_type != CALIPER_GRADE_INSTRUMENT and self.resolution_mm is None:
+            raise PhysicalBenchmarkError("benchmark_ground_truth_resolution_required")
+        if (
+            self.instrument_type == CALIPER_GRADE_INSTRUMENT
+            and self.resolution_mm is not None
+            and self.resolution_mm >= 0.1
+        ):
+            # A ruler relabelled as a caliper (resolution 0.1 mm or coarser) is refused.
+            raise PhysicalBenchmarkError("benchmark_ground_truth_caliper_resolution_too_coarse")
         for name in ("ground_truth_id", "dimension_id"):
             value = getattr(self, name)
             if not isinstance(value, str) or not _safe_token(value):
@@ -113,12 +135,31 @@ class CaliperGroundTruth:
                 raise PhysicalBenchmarkError(f"benchmark_ground_truth_{name}_unsafe")
         if self.measured_at_utc is not None and not _rfc3339_utc(self.measured_at_utc):
             raise PhysicalBenchmarkError("benchmark_ground_truth_timestamp_invalid")
+        if (
+            self.instrument_type != CALIPER_GRADE_INSTRUMENT
+            and self.uncertainty_mm is not None
+            and self.uncertainty_mm < self.minimum_uncertainty_mm - 1e-9
+        ):
+            # A ruler/tape reading can never claim tighter than its own reading uncertainty.
+            raise PhysicalBenchmarkError("benchmark_ground_truth_uncertainty_understated")
+
+    @property
+    def caliper_grade(self) -> bool:
+        return self.instrument_type == CALIPER_GRADE_INSTRUMENT
+
+    @property
+    def minimum_uncertainty_mm(self) -> float:
+        """Reading uncertainty implied by the instrument and the repeated readings."""
+
+        return instrument_reading_uncertainty_mm(
+            self.instrument_type, self.resolution_mm, self.repeated_readings_mm
+        )
 
     @property
     def complete(self) -> bool:
         return (
             self.value_mm is not None
-            and bool(self.repeated_readings_mm)
+            and len(self.repeated_readings_mm) >= (1 if self.caliper_grade else 2)
             and self.uncertainty_mm is not None
             and self.caliper_reference is not None
             and self.calibration_record_reference is not None
@@ -127,10 +168,10 @@ class CaliperGroundTruth:
         )
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "ground_truth_id": self.ground_truth_id,
             "dimension_id": self.dimension_id,
-            "instrument_type": "caliper",
+            "instrument_type": self.instrument_type,
             "value_mm": self.value_mm,
             "repeated_readings_mm": list(self.repeated_readings_mm),
             "uncertainty_mm": self.uncertainty_mm,
@@ -140,6 +181,10 @@ class CaliperGroundTruth:
             "measured_at_utc": self.measured_at_utc,
             "unit": self.unit,
         }
+        # Omitted when unset so pre-existing caliper record digests stay unchanged.
+        if self.resolution_mm is not None:
+            payload["resolution_mm"] = self.resolution_mm
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,6 +360,21 @@ def blank_physical_benchmark_record() -> PhysicalAccuracyBenchmarkRecord:
         BenchmarkEnvironment(),
         samples,
     )
+
+
+def instrument_reading_uncertainty_mm(
+    instrument_type: str, resolution_mm: float | None, readings_mm: tuple[float, ...]
+) -> float:
+    """resolution/2 + parallax allowance + half the spread of the repeated readings (mm).
+
+    Linear sum (conservative). A caliper without a declared resolution contributes only the
+    reading spread; its declared uncertainty_mm remains the owner's calibrated value.
+    """
+
+    if instrument_type not in INSTRUMENT_TYPES:
+        raise PhysicalBenchmarkError("benchmark_ground_truth_instrument_type_unsupported")
+    spread = (max(readings_mm) - min(readings_mm)) / 2.0 if readings_mm else 0.0
+    return (resolution_mm or 0.0) / 2.0 + PARALLAX_ALLOWANCE_MM[instrument_type] + spread
 
 
 def serialize_physical_benchmark_record(record: PhysicalAccuracyBenchmarkRecord) -> bytes:

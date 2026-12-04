@@ -51,6 +51,7 @@ None of them is ignored.
 | `scale_provenance_missing` | No provenance ID, or the Scan Master and Design Model IDs disagree | manifest `scale_provenance_id`; `DesignModelRevision.scale_provenance_id` |
 | `printed_mat_ruler_record_missing_or_unverified` | No PL-0223 report with the right contract and a valid `report_sha256` whose `owner_ruler_check.status` is `WITHIN_PROVISIONAL_PRINT_TOLERANCE` with record and instrument references | `print_scale_sensitivity.run_print_scale_sensitivity` output |
 | `thresholds_not_accepted` | Re-running `accept_threshold_proposal` on the supplied records, observations, proposal and owner acceptance does not yield ACCEPTED with inner status `PROPOSED_PENDING_OWNER_ACCEPTANCE` and `simulation_only=false` | `acceptance_thresholds` (PL-0221) |
+| `ground_truth_not_caliper_grade` | No threshold inputs, or any ACCEPTED benchmark sample in them has ruler/tape ground truth. Kept strict on purpose (owner decision 2026-12-04, caliper-free path): ruler/tape evidence is coarse verification and never supports mould use | `CaliperGroundTruth.instrument_type` / `.caliper_grade` |
 | `measurement_tolerance_unavailable` | No measurement, no accepted tolerance for its (category, material, feature group), or no expanded uncertainty | PL-0221 groups; `MeasurementToleranceCheck` |
 | `measurement_subject_mismatch` | A measurement's material differs from the subject material. Also applies if its benchmark category does not match the package family: bottle allows `matte_bottle`/`glossy_bottle`, jerrycan allows `jerrycan`, and other families allow none | `MeasurementToleranceCheck` vs `MoldUseEvidence.material` and package family |
 | `measurement_exceeds_accepted_tolerance` | Expanded uncertainty is larger than the accepted group tolerance (equal passes) | PL-0221 `proposed_tolerance_mm` |
@@ -104,10 +105,11 @@ accepted. Tests lift it with `monkeypatch` only to exercise the logic.
 
 1. Execute PL-0220. Produce `PhysicalAccuracyBenchmarkRecord`s with status
    `READY_FOR_AUDIT` that cover matte bottle, glossy bottle and jerrycan. Each ACCEPTED
-   sample needs complete caliper ground truth:
+   sample needs complete ground truth (caliper; or ruler/tape with `resolution_mm`, at least
+   two readings and an uncertainty no smaller than its reading uncertainty):
    - value and repeated readings;
    - uncertainty;
-   - caliper and calibration-record references;
+   - instrument (`caliper_reference`) and calibration-record references;
    - owner reference and timestamp.
 2. For each ACCEPTED sample, record one `BenchmarkMeasurementObservation` containing:
    - the same measurement ID, revision and `dimension_id`;
@@ -142,11 +144,11 @@ accepted. Tests lift it with `monkeypatch` only to exercise the logic.
 
 The benchmark data is grouped by (benchmark category, material family, feature group). The
 feature group is one of `overall_dimension`, `neck_finish` or `wall_and_feature`. The error
-is `e = PackLab measured mm - caliper mm`. Each group with at least 10 samples gets this
+is `e = PackLab measured mm - ground-truth mm`. Each group with at least 10 samples gets this
 proposed tolerance:
 
 ```
-T = ceil_0.01mm( max( |mean(e)| + k * stdev(e),  max|e|,  2 * max(caliper uncertainty_mm) ) )
+T = ceil_0.01mm( max( |mean(e)| + k * stdev(e),  max|e|,  2 * max(instrument uncertainty_mm) ) )
 ```
 
 - `k` is the two-sided normal tolerance factor for 95 % coverage at 95 % confidence.
@@ -157,6 +159,10 @@ T = ceil_0.01mm( max( |mean(e)| + k * stdev(e),  max|e|,  2 * max(caliper uncert
 - `max|e|` keeps the threshold from being tighter than any observed error.
 - The caliper floor keeps the threshold from being tighter than the reference can verify. It
   treats `uncertainty_mm` as a standard uncertainty with coverage factor 2.
+- Each group reports `ground_truth_grade`: `CALIPER` only if every sample is
+  caliper-measured, else `COARSE_RULER_TAPE`. A ruler/tape uncertainty is a worst-case
+  reading bound (half division + parallax allowance + half spread), so doubling it is
+  deliberately conservative; a 1 mm ruler gives a floor of at least 1.5 mm.
 - A group with fewer than 10 samples is reported as `INSUFFICIENT_SAMPLES` and gets no
   threshold.
 

@@ -74,14 +74,19 @@ def _relabel_as_physical(
             "disposition": "ACCEPTED",
             "ground_truth_id": case.ground_truth_record_id,
             "disposition_reason": None,
+            "uncertainty_mm": 0.02,
+            "instrument_type": "caliper",
+            "resolution_mm": None,
+            "readings": (height,),
         }
         fields.update(sample_override(case) if sample_override else {})
         samples[sid] = PhysicalBenchmarkSample(
             sid, fields["category"], fields["disposition"], scan_of(case) if scan_of else f"scan-{sid}",  # type: ignore[arg-type]
             "scan-rev-1", f"meas-{sid}", "meas-rev-1", "ref:evidence",
             CaliperGroundTruth(
-                fields["ground_truth_id"], "height", height, (height,), 0.02,  # type: ignore[arg-type]
-                "ref:caliper", "ref:cal", "ref:owner", "2026-11-19T00:00:00Z",
+                fields["ground_truth_id"], "height", height, fields["readings"], fields["uncertainty_mm"],  # type: ignore[arg-type]
+                "ref:caliper", "ref:cal", "ref:owner", "2026-11-19T00:00:00Z", "mm",
+                fields["instrument_type"], fields["resolution_mm"],  # type: ignore[arg-type]
             ),
             fields["disposition_reason"],  # type: ignore[arg-type]
         )  # fmt: skip
@@ -326,6 +331,15 @@ def test_baseline_failure_or_band_failure_is_not_comparable() -> None:
         ),
         ({"category": "jerrycan"}, "physical_sample_class_mismatch"),
         ({"ground_truth_id": "gt-other"}, "physical_ground_truth_id_mismatch"),
+        (
+            {
+                "instrument_type": "ruler",
+                "resolution_mm": 1.0,
+                "uncertainty_mm": 0.75,
+                "readings": (150.0, 150.0),
+            },
+            "physical_ground_truth_not_caliper_grade",
+        ),
     ],
 )
 def test_each_physical_binding_gate_fails_closed(override: dict[str, object], reason: str) -> None:
@@ -574,3 +588,22 @@ def test_loaders_fail_closed() -> None:
         bb.load_benchmark_input({**payload, "contract": "other"})
     with pytest.raises(err, match="input_malformed"):
         bb.load_benchmark_input({**payload, "runs": [{"case_id": "x"}]})
+
+
+def test_ruler_record_round_trips_through_loader_without_becoming_caliper() -> None:
+    _cases, runs = _better()
+    _bound, _runs, record = _relabel_as_physical(
+        _cases,
+        runs,
+        sample_override=lambda c: {
+            "instrument_type": "tape",
+            "resolution_mm": 1.0,
+            "uncertainty_mm": 1.0,
+            "readings": (150.0, 150.0),
+        },
+    )
+    serialized = json.loads(serialize_physical_benchmark_record(record))
+    loaded = bb.load_physical_record(serialized)
+    assert loaded.record_digest == record.record_digest
+    truth = loaded.samples[0].ground_truth
+    assert truth is not None and truth.instrument_type == "tape" and not truth.caliper_grade
