@@ -1,0 +1,27 @@
+PackLab - Proprietary, internal use only
+
+Copyright (c) 2026 the PackLab project owner (GitHub: Sekiph82). All rights
+reserved. The owner's legal name and any separate company legal entity are not
+stated or verified by this file.
+
+PackLab means the project-originated source code, scripts, documentation,
+assets and builds in this repository. Third-party components are not covered
+by this file; they keep their own licences, which are listed with their terms
+and open gates in docs/architecture/DEPENDENCY_LICENSE_REGISTER.md. Nothing in
+this file changes or overrides those licences.
+
+PackLab is not offered for sale. The copyright holder permits the organisation
+the owner is setting up in Kenya (the POVU organisation), and personnel the
+owner authorises, to use, copy and modify PackLab for that organisation's
+internal operations only, on computers the owner controls or manages for that
+organisation. The installer carries the matching notice
+tools/packaging/windows_licenses/PackLab-PROPRIETARY-INTERNAL-USE.txt.
+
+No other licence is granted. In particular, no one else may use, copy, modify,
+distribute, sublicense or sell PackLab, except for the limited rights that
+GitHub's Terms of Service give users of a public repository (viewing and
+forking on GitHub). Redistribution outside the internal operation described
+above is not authorised.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. Dimensional
+results are estimates unless they are recorded as physically verified.
