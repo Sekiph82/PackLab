@@ -46,6 +46,9 @@ def test_erp_golden_invalid_fixtures(path: Path) -> None:
 
 
 def _measured(name: str, value: float) -> ec.SpecDimension:
+    # SYNTHETIC contract-test fixture: the "metric_verified" state and CAL-CALIPER-07 are invented
+    # so the releasable path can be exercised. Never use it for a release sent to any ERP (gate
+    # rehearsals included); use provenance="designed", scale_state="not_applicable" with tolerances.
     return ec.SpecDimension(
         name=name,
         nominal_mm=value,
