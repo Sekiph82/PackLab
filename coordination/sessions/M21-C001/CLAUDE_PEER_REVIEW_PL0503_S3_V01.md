@@ -82,3 +82,51 @@ These are the reviewer's own findings, not builder/tester claims.
   extra spaces), quote-safe set change (hex keys/bucket only). Mock bucket verifies
   signatures with the same function, so request canonicalization is only self-consistent;
   the two published vectors anchor the signer. Real bucket remains an external gate.
+
+## V01-R1 (head aa7c5e16) - CHANGES_REQUIRED
+
+Re-review of fix commit `aa7c5e16` (diff `c1a7c05b..aa7c5e16`), reviewer-run evidence only.
+
+### Fix status
+- M1 FIXED: `fetch_to` uses `mkstemp(dir, suffix=".fetch")`; `object_path` serializes
+  fetches under `_fetch_lock` with an `is_file()` re-check; replace refused while the target
+  exists is tolerated; partial removed in `finally`.
+- M2 FIXED: `begin_upload` answers 413 `upload_too_large_for_object_store` above 5 GiB when a
+  mirror is set (test kills the mutation). `put_object` is bounded by `MAX_OBJECT_BYTES`.
+- M3 PARTIALLY FIXED (see R1-M1): `_check_assets` is local-only; prefetch happens before
+  `idempotent` only when the command request itself has an `assets` key.
+- L1 FIXED (HTTPException caught in `_request`, `fetch_to`, store; response closed).
+- L2 FIXED (HEAD 403 -> PUT; `no_list_right` test kills the mutation).
+- L3 FIXED as documentation (rights, 5 GiB cap, object lock unsupported).
+- L4 FIXED ("@" in netloc refused; mutation killed).
+
+### New findings
+- R1-M1 (Medium) `api.py:227-230` + `api.py:152-156`: `_command` prefetches
+  `request.get("assets")`, but `PUT /v1/items/{id}/draft` passes
+  `{"item": item_id, "draft": body}`, so the assets of a draft update are never prefetched.
+  After a restore, updating a draft with a locally-lost asset now answers a permanent
+  `404 object_not_found` although the bucket has it (V01 head fetched it). Only `POST
+  /v1/items` (request = body) is covered. Fix: prefetch the parsed `_shas(body)` explicitly for
+  both routes (e.g. pass assets to `_command`), and add an API-level test for create and
+  draft update; the store-level test calls `prefetch` by hand, so the API wiring is untested
+  (mutation R7 below survives).
+- R1-L1 (Low) `store.py` `prefetch` swallows every `StoreError`, including 503
+  `object_store_unavailable`; with the bucket down, a command naming a locally-lost asset gets
+  non-retryable `404 object_not_found` instead of retryable 503. Let 503 propagate (ignore only
+  400/404).
+- R1-L2 (Low) The concurrency test does not pin the lock: removing `_fetch_lock`, removing the
+  in-lock re-check, or reverting to a fixed partial name with the lock kept all pass (timing
+  dependent, Windows). Behaviour is correct by reading; note only.
+- R1-L3 (Low/info) `_fetch_lock` is global: one slow/blackholed bucket download (up to 60 s
+  per socket op, up to 5 GiB) delays all other fetch-backs and the API reads/prefetches that
+  wait for them; the library DB lock is no longer involved. Marked `ponytail:`; acceptable.
+
+### Evidence (reviewer-run)
+- `tests/server tests/ci/test_library_backup.py tests/core/test_design_library.py`: 164 passed.
+- ruff check clean; `ruff format --check` on committed blobs of all changed Python files clean;
+  mypy `server/src/packlab_server` clean.
+- Mutations (tests/server): killed R4 no 5 GiB cap, R5 HEAD-403 not tolerated, R8
+  `_check_assets` downloading again, R9 old userinfo check. Survived: R1 fixed partial name
+  (lock kept), R2 no `_fetch_lock`, R3 no in-lock re-check, R6 HTTPException not caught in
+  `_request` (store catches it too; connection then not closed), R7 API `prefetch` call
+  removed, R10 response not closed in `fetch_to`.
