@@ -72,6 +72,7 @@ the approval to the content digest and posts `packaging_spec_release`.
 
 ## Not done here (stays open)
 
-- QC results are not sent to ERP: contract 1.2.1 has no inspection message.
+- QC results: contract 1.3.0 adds `packaging_spec.qc_result` (PL-0520, see
+  `docs/implementation/PL-0520_0521_ERP_QC_AND_REVISION_EVIDENCE.md`); not wired into this publisher.
 - Real ERP, real IdP and service-account registration (E3/E4); physical accuracy evidence.
 - The Studio pages for production and QC (UI is outside this change).
