@@ -9,44 +9,115 @@ from typing import Any
 
 import pytest
 
+from packlab_core import label_metric_surface_binding as lmsb
+from packlab_core.label_artwork import ingest_label_artwork
+from packlab_core.label_metric_surface_binding import (
+    LabelDielineRevision,
+    LabelMetricSurfaceBinding,
+)
 from packlab_core.print_fit import (
     CONFIRMED,
     DEFAULT_RULES_JSON,
+    LAY_FLAT,
     PLACEHOLDER,
+    PROJECTED,
     PrintElement,
     PrintFitError,
+    PrintFitRules,
     PrintPanel,
     PrintQcReference,
+    _digest,
     check_print_fit,
     load_print_fit_rules,
     panel_from_label_dieline,
     record_print_qc_reference,
+    verify_print_qc_reference,
 )
 
-ART = "a" * 64
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="1" height="1"/></svg>'
 
 
-def _text(eid: str, x: float, y: float, w: float, h: float, cap: float = 1.5) -> PrintElement:
-    return PrintElement(eid, "TEXT", x, y, w, h, cap_height_mm=cap)
+def _text(
+    eid: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    cap: float | None = 1.6,
+    xh: float | None = 1.2,
+) -> PrintElement:
+    return PrintElement(eid, "TEXT", x, y, w, h, cap_height_mm=cap, x_height_mm=xh)
 
 
 def _bar(eid: str, x: float, y: float, w: float, h: float, xd: float = 0.33) -> PrintElement:
     return PrintElement(eid, "BARCODE", x, y, w, h, x_dim_mm=xd)
 
 
-def _results(report: Any) -> dict[tuple[str, str | None], tuple[bool, float]]:
+def _results(report: Any) -> dict[tuple[str, str | None], tuple[bool, float | None]]:
     return {(c.rule, c.element_id): (c.passed, c.measured) for c in report.checks}
+
+
+def _confirmed() -> PrintFitRules:
+    return replace(load_print_fit_rules(), status=CONFIRMED, confirmed_by="label owner")
+
+
+def _dieline(
+    mode: str, vertices: tuple[tuple[float, float], ...], **params: float
+) -> LabelDielineRevision:
+    """A real LabelDielineRevision built without OCP, using the module's own identity hashes."""
+    xs, ys = [p[0] for p in vertices], [p[1] for p in vertices]
+    extents = (min(xs), min(ys), max(xs), max(ys))
+    width, height = extents[2] - extents[0], extents[3] - extents[1]
+    binding_fields: dict[str, Any] = {
+        "zone_id": "zone-1",
+        "placement_revision_id": "placement-1",
+        "source_design_model_revision_id": "dm-1",
+        "source_brep_revision_id": "brep-1",
+        "source_brep_geometry_sha256": "c" * 64,
+        "parent_kind": "BODY",
+        "parent_authority_revision_id": "parent-1",
+        "analysis_revision_id": "analysis-1",
+        "analysis_region_id": "region-1",
+        "mapping_mode": mode,
+        "host_width_mm_unverified": width,
+        "host_height_mm_unverified": height,
+        "mapping_parameters": tuple(params.items()),
+        "limitations": (),
+    }
+    binding_id = "label-metric-surface-binding:" + lmsb._digest(
+        lmsb._binding_identity(SimpleNamespace(**binding_fields))  # type: ignore[arg-type]
+    )
+    binding = LabelMetricSurfaceBinding(revision_id=binding_id, **binding_fields)
+    fields: dict[str, Any] = {
+        "binding": binding,
+        "zone_id": "zone-1",
+        "placement_revision_id": "placement-1",
+        "mapping_mode": mode,
+        "coordinate_unit": "mm_unverified",
+        "boundary_vertices": vertices,
+        "winding": "COUNTERCLOCKWISE",
+        "width": width,
+        "height": height,
+        "extents": extents,
+        "limitations": (),
+    }
+    revision = "label-dieline:" + lmsb._digest(lmsb._dieline_identity(SimpleNamespace(**fields)))  # type: ignore[arg-type]
+    return LabelDielineRevision(revision_id=revision, **fields)
+
+
+BACK = ((-100.0, 0.0), (0.0, 0.0), (0.0, 60.0), (-100.0, 60.0))
 
 
 def test_default_rules_are_marked_placeholders() -> None:
     rules = load_print_fit_rules()
     assert rules.status == PLACEHOLDER and rules.confirmed_by is None
+    assert rules.min_text_cap_height_mm > 0 and rules.min_text_x_height_mm > 0
     report = check_print_fit(PrintPanel("p", 100.0, 60.0), [], rules).as_dict()
     assert report["label_owner_rules_confirmed"] is False
     assert report["print_fit_verified"] is False
 
 
-def test_rules_load_from_file_and_refuse_bad_json(tmp_path: Path) -> None:
+def test_rules_load_from_file_and_refuse_bad_input(tmp_path: Path) -> None:
     data = json.loads(DEFAULT_RULES_JSON) | {"status": CONFIRMED, "confirmed_by": "label owner"}
     path = tmp_path / "rules.json"
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -55,113 +126,231 @@ def test_rules_load_from_file_and_refuse_bad_json(tmp_path: Path) -> None:
         data | {"status": CONFIRMED, "confirmed_by": None},
         data | {"safe_margin_mm": -1},
         data | {"safe_margin_mm": True},
+        data | {"safe_margin_mm": 10**400},
         data | {"extra": 1},
         data | {"contract": "other"},
     ):
         with pytest.raises(PrintFitError):
             load_print_fit_rules(json.dumps(bad))
-    with pytest.raises(PrintFitError):
-        load_print_fit_rules("{not json")
+    text = json.dumps(data)
+    for raw in (
+        "{not json",
+        text.replace('"safe_margin_mm": 2.0', '"safe_margin_mm": 1e999'),
+        text[:-1] + ', "safe_margin_mm": 3.0}',
+    ):
+        with pytest.raises(PrintFitError):
+            load_print_fit_rules(raw)
+    for build in (
+        lambda: PrintPanel(5, 10.0, 10.0),  # type: ignore[arg-type]
+        lambda: PrintElement(5, "TEXT", 0, 0, 1, 1, cap_height_mm=1.0),  # type: ignore[arg-type]
+        lambda: PrintElement("b", "BARCODE", 0, 0, 1, 1, x_dim_mm=0.3, cap_height_mm=1.0),
+        lambda: PrintElement("t", "TEXT", 0, 0, 1, 1, x_dim_mm=0.3),
+        lambda: PrintPanel("p", 10.0, float("inf")),
+    ):
+        with pytest.raises(PrintFitError):
+            build()
 
 
-def test_flat_panel_checks_report_measured_mm() -> None:
+def test_flat_panel_checks_report_measured_mm_at_exact_limits() -> None:
     rules = load_print_fit_rules()
     elements = [
-        _text("ok", 5, 5, 40, 10),
-        _text("small", 5, 40, 30, 5, cap=1.0),
-        _bar("bc", 50, 20, 30, 20),
+        _text("ok", 5, 5, 40, 10),  # cap 1.6 / x 1.2 equal the limits
+        _text("small", 5, 40, 30, 5, cap=1.0, xh=None),
+        _bar("bc", 47.5, 20, 30, 20, xd=0.25),
     ]
     got = _results(check_print_fit(PrintPanel("p", 100.0, 60.0), elements, rules))
     assert got[("min_panel_area", None)] == (True, 6000.0)
-    assert got[("min_text_cap_height", "ok")] == (True, 1.5)
+    assert got[("min_text_cap_height", "ok")] == (True, 1.6)
+    assert got[("min_text_x_height", "ok")] == (True, 1.2)
     assert got[("min_text_cap_height", "small")] == (False, 1.0)
+    assert got[("min_text_x_height", "small")] == (False, None)
     assert got[("safe_margin", "ok")] == (True, 5.0)
-    assert got[("min_barcode_x_dim", "bc")] == (True, 0.33)
-    # nearest: "ok" text is 5 mm left and 5 mm below (diagonal), panel edges 20 mm.
+    assert got[("min_barcode_x_dim", "bc")] == (True, 0.25)
+    # "ok" ends at x 45 -> 2.5 mm gap, but 5 mm below: clear diagonal = max(2.5, 5) = 5.
     assert got[("barcode_quiet_zone", "bc")] == (True, 5.0)
+    edge = _results(
+        check_print_fit(PrintPanel("p", 100.0, 60.0), [_bar("e", 2.5, 2.5, 20, 10)], rules)
+    )
+    assert edge[("barcode_quiet_zone", "e")] == (True, 2.5)
+    margin = _results(
+        check_print_fit(PrintPanel("p", 100.0, 60.0), [_text("m", 2.0, 30, 5, 5)], rules)
+    )
+    assert margin[("safe_margin", "m")] == (True, 2.0)
+    zero = replace(rules, min_text_x_height_mm=0.0)
+    only_cap = _results(check_print_fit(PrintPanel("p", 100.0, 60.0), elements[1:2], zero))
+    assert ("min_text_x_height", "small") not in only_cap
 
 
-def test_quiet_zone_safe_margin_and_area_failures() -> None:
+def test_missing_metric_failure_carries_a_reason() -> None:
+    report = check_print_fit(
+        PrintPanel("p", 100.0, 60.0), [_text("t", 5, 5, 9, 9, xh=None)], load_print_fit_rules()
+    )
+    (check,) = [c for c in report.checks if c.rule == "min_text_x_height"]
+    assert not check.passed and check.reason == "metric_not_declared"
+
+
+def test_quiet_zone_overlap_safe_margin_and_area_failures() -> None:
     rules = load_print_fit_rules()
-    elements = [_text("t", 5, 20, 43.5, 10), _bar("bc", 50, 20, 30, 20), _text("edge", 99, 1, 5, 5)]
+    elements = [
+        _text("t", 5, 20, 43.5, 10),
+        _bar("bc", 50, 20, 30, 20),
+        _text("edge", 99, 1, 5, 5),
+        _text("over", 40, 25, 5, 5),
+    ]
     report = check_print_fit(PrintPanel("p", 100.0, 60.0), elements, rules)
     got = _results(report)
     assert got[("barcode_quiet_zone", "bc")] == (False, pytest.approx(1.5))
     assert got[("safe_margin", "edge")] == (False, -4.0)
+    assert got[("no_element_overlap", "t")] == (False, -5.0)  # "over" sits inside "t"
+    assert got[("no_element_overlap", "edge")][0] is True
     assert not report.passed
     tiny = _results(check_print_fit(PrintPanel("p", 30.0, 40.0), [], rules))
     assert tiny[("min_panel_area", None)] == (False, 1200.0)
 
 
 def test_wrapped_panel_foreshortens_horizontal_quiet_zone_and_bars() -> None:
-    rules = load_print_fit_rules()
     radius = 20.0
+    rules = replace(load_print_fit_rules(), max_barcode_wrap_angle_deg=math.degrees(10 / radius))
     panel = PrintPanel("p", 2 * math.pi * radius, 60.0, wrap_radius_mm=radius)
     elements = [_bar("bc", 40, 20, 10, 20), _text("t", 52.6, 20, 10, 10)]
     flat = _results(check_print_fit(replace(panel, wrap_radius_mm=None), elements, rules))
     assert flat[("barcode_quiet_zone", "bc")] == (True, pytest.approx(2.6))
-    got = _results(check_print_fit(panel, elements, rules))
+    report = check_print_fit(panel, elements, rules)
+    got = _results(report)
     projected = radius * (math.sin(7.6 / radius) - math.sin(5 / radius))
     assert got[("barcode_quiet_zone", "bc")] == (False, pytest.approx(projected))
+    (qz,) = [c for c in report.checks if c.rule == "barcode_quiet_zone"]
+    assert qz.basis == PROJECTED and qz.lay_flat_measured == pytest.approx(2.6)
+    # wrap angle exactly at its limit passes
     assert got[("max_barcode_wrap_angle", "bc")] == (True, pytest.approx(math.degrees(0.5)))
     assert got[("min_barcode_x_dim", "bc")][1] == pytest.approx(0.33 * math.cos(0.25))
     wide = _results(check_print_fit(panel, [_bar("w", 40, 20, 30, 20)], rules))
     assert wide[("max_barcode_wrap_angle", "w")][0] is False
     assert wide[("min_barcode_x_dim", "w")] == (False, pytest.approx(0.33 * math.cos(0.75)))
+    # panel edge (seam) clear space is also projected: 2.6 mm lay-flat fails when wrapped
+    edge = check_print_fit(panel, [_bar("e", 2.6, 20, 10, 20)], rules)
+    (eqz,) = [c for c in edge.checks if c.rule == "barcode_quiet_zone"]
+    assert (eqz.passed, eqz.measured) == (False, pytest.approx(projected))
+    assert check_print_fit(
+        replace(panel, wrap_radius_mm=None), [_bar("e", 2.6, 20, 10, 20)], rules
+    ).passed
+    flat_qz = [
+        c for c in check_print_fit(replace(panel, wrap_radius_mm=None), elements, rules).checks
+    ]
+    assert {c.basis for c in flat_qz} == {LAY_FLAT}
 
 
-def test_panel_from_cylindrical_label_dieline_keeps_radius() -> None:
-    binding = SimpleNamespace(mapping_parameters=(("radius_mm_unverified", 20.0), ("axis", "Z")))
-    dieline = SimpleNamespace(
-        revision_id="label-dieline:x",
-        mapping_mode="CYLINDRICAL_WRAP",
-        binding=binding,
-        width=125.6,
-        height=60.0,
+def test_panel_from_real_label_dieline() -> None:
+    back = panel_from_label_dieline(_dieline("PLANAR_RECTANGULAR", BACK))
+    assert (back.width_mm, back.height_mm, back.origin_x_mm, back.wrap_radius_mm) == (
+        100.0,
+        60.0,
+        -100.0,
+        None,
     )
-    panel = panel_from_label_dieline(dieline)  # type: ignore[arg-type]
-    assert (panel.panel_id, panel.width_mm, panel.wrap_radius_mm) == (
-        "label-dieline:x",
-        125.6,
-        20.0,
+    circ = 2 * math.pi * 20.0
+    wrap = _dieline(
+        "CYLINDRICAL_WRAP",
+        ((0.0, 0.0), (circ, 0.0), (circ, 60.0), (0.0, 60.0)),
+        radius_mm_unverified=20.0,
     )
-    dieline.mapping_mode = "PLANAR_RECTANGULAR"
-    assert panel_from_label_dieline(dieline).wrap_radius_mm is None  # type: ignore[arg-type]
+    assert panel_from_label_dieline(wrap).wrap_radius_mm == 20.0
+    for mode in ("PLANAR_DISC", "PRISM_PERIMETER_WRAP"):
+        with pytest.raises(PrintFitError, match="unsupported_mapping_mode"):
+            panel_from_label_dieline(_dieline(mode, BACK, outer_radius_mm_unverified=30.0))
+    with pytest.raises(PrintFitError):
+        panel_from_label_dieline(SimpleNamespace())  # type: ignore[arg-type]
 
 
-def test_print_qc_reference_is_bound_and_immutable() -> None:
-    confirmed = replace(load_print_fit_rules(), status=CONFIRMED, confirmed_by="label owner")
-    panel = PrintPanel("label-dieline:x", 100.0, 60.0)
-    passing = check_print_fit(panel, [_text("t", 5, 5, 40, 10)], confirmed)
+def test_print_qc_reference_is_bound_to_inputs_and_immutable() -> None:
+    artwork, dieline, rules = (
+        ingest_label_artwork(SVG),
+        _dieline("PLANAR_RECTANGULAR", BACK),
+        _confirmed(),
+    )
+    elements = [_text("t", 5, 5, 40, 10)]
     record = record_print_qc_reference(
-        artwork_sha256=ART, dieline_revision_id="label-dieline:x", report=passing, approved_by="qa"
+        artwork=artwork, dieline=dieline, elements=elements, rules=rules, approved_by="qa"
     )
-    assert record.rules_version == "placeholder-0" and record.rules_sha256 == confirmed.sha256
+    assert record.artwork_sha256 == artwork.content_sha256 and record.rules_status == CONFIRMED
+    verify_print_qc_reference(
+        record, artwork=artwork, dieline=dieline, elements=elements, rules=rules
+    )
     stored = json.loads(json.dumps(record.as_dict()))
     assert PrintQcReference.from_dict(stored) == record
     with pytest.raises(PrintFitError):
         PrintQcReference.from_dict(stored | {"artwork_sha256": "b" * 64})
     with pytest.raises(AttributeError):
         record.artwork_sha256 = "b" * 64  # type: ignore[misc]
+    for change in (
+        {"elements": [_text("t", 6, 5, 40, 10)]},
+        {"artwork": ingest_label_artwork(SVG.replace(b'"1"', b'"2"'))},
+        {
+            "dieline": _dieline(
+                "PLANAR_RECTANGULAR", ((0.0, 0.0), (100.0, 0.0), (100.0, 60.0), (0.0, 60.0))
+            )
+        },
+        {"rules": replace(rules, safe_margin_mm=1.0)},
+    ):
+        inputs: dict[str, Any] = {
+            "artwork": artwork,
+            "dieline": dieline,
+            "elements": elements,
+            "rules": rules,
+        }
+        with pytest.raises(PrintFitError, match="mismatch"):
+            verify_print_qc_reference(record, **(inputs | change))
     with pytest.raises(PrintFitError, match="not_confirmed"):
         record_print_qc_reference(
-            artwork_sha256=ART,
-            dieline_revision_id="label-dieline:x",
-            report=check_print_fit(panel, [], load_print_fit_rules()),
+            artwork=artwork,
+            dieline=dieline,
+            elements=elements,
+            rules=load_print_fit_rules(),
             approved_by="qa",
         )
-    failing = check_print_fit(panel, [_text("t", 5, 5, 40, 10, cap=0.5)], confirmed)
-    for kwargs in (
-        {"report": failing},
-        {"dieline_revision_id": "label-dieline:other"},
-        {"artwork_sha256": "not-a-sha"},
+    for bad in (
+        {"elements": [_text("t", 5, 5, 40, 10, cap=0.5)]},
+        {"artwork": "a" * 64},
         {"approved_by": " "},
     ):
         args: dict[str, Any] = {
-            "artwork_sha256": ART,
-            "dieline_revision_id": "label-dieline:x",
-            "report": passing,
+            "artwork": artwork,
+            "dieline": dieline,
+            "elements": elements,
+            "rules": rules,
             "approved_by": "qa",
-        } | kwargs
+        } | bad
         with pytest.raises(PrintFitError):
             record_print_qc_reference(**args)
+
+
+def _forge(record: PrintQcReference, **changes: str) -> dict[str, Any]:
+    body = {
+        k: v for k, v in record.as_dict().items() if k not in ("contract", "revision_id")
+    } | changes
+    return body | {
+        "revision_id": "print-qc-reference:"
+        + _digest({"contract": "packlab.print-qc-reference.v1"} | body)
+    }
+
+
+def test_forged_records_are_refused() -> None:
+    artwork, dieline, elements = (
+        ingest_label_artwork(SVG),
+        _dieline("PLANAR_RECTANGULAR", BACK),
+        [_text("t", 5, 5, 40, 10)],
+    )
+    record = record_print_qc_reference(
+        artwork=artwork, dieline=dieline, elements=elements, rules=_confirmed(), approved_by="qa"
+    )
+    with pytest.raises(PrintFitError, match="not_confirmed"):
+        PrintQcReference(**_forge(record, rules_status=PLACEHOLDER))
+    with pytest.raises(PrintFitError, match="not_passing"):
+        PrintQcReference(**_forge(record, geometric_result="FAIL"))
+    # A self-consistent forgery with a made-up report hash passes the integrity check (the
+    # record is not an authenticated approval) but is caught when re-derived from its inputs.
+    forged = PrintQcReference(**_forge(record, report_sha256="d" * 64))
+    with pytest.raises(PrintFitError, match="mismatch"):
+        verify_print_qc_reference(
+            forged, artwork=artwork, dieline=dieline, elements=elements, rules=_confirmed()
+        )
