@@ -114,6 +114,47 @@ def test_closure_button_stays_disabled_for_a_lofted_family_design(app) -> None:
     assert view.closure_dialog is None
 
 
+def test_disabled_closure_button_says_why(app) -> None:
+    from packlab_studio import i18n
+
+    view = MeasureDesignView()
+    button = view.closure_button
+    assert not button.isEnabled()
+    assert button.toolTip() == "No Design Model yet: fit one first (4. Fit Design Model)."
+    assert button.accessibleDescription() == button.toolTip()
+    assert view.closure_hint.text() == button.toolTip()  # visible without hovering
+    assert not view.closure_hint.isHidden()
+    view.design = pf.create_standalone(
+        "tube",
+        pf.default_parameters("tube"),
+        project_id="00000000-0000-4000-8000-000000000000",
+        preset="",
+        actor_id="owner",
+    )
+    view._sync_buttons()
+    assert not button.isEnabled()
+    lofted = (
+        "Only available for round (revolved) bodies; this Design Model is non-round "
+        "(lofted). Fit a round Design Model first."
+    )
+    assert button.toolTip() == lofted
+    assert button.accessibleDescription() == lofted
+    assert view.closure_hint.text() == lofted
+    try:
+        i18n.set_language("tr")
+        view._sync_buttons()
+        assert button.toolTip().startswith("Yalnızca yuvarlak (dönel) gövdelerde kullanılabilir")
+        assert view.closure_hint.text() == button.toolTip()
+    finally:
+        i18n.set_language("en")
+    view._adopt(_state(build_revolve()[-1]))
+    view._sync_buttons()
+    assert button.isEnabled()
+    assert button.toolTip() == ""
+    assert button.accessibleDescription() == ""
+    assert view.closure_hint.isHidden()
+
+
 def test_loft_failure_is_shown_as_a_refusal_code(app, monkeypatch, tmp_path: Path) -> None:
     import OCP.BRepOffsetAPI as offset
 
