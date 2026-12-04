@@ -13,19 +13,19 @@ from typing import Any, cast
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
-    QHeaderView,
+    QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
-    QTableWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -89,19 +89,18 @@ class PackSustainabilityView(QWidget):
         form.addRow(tr("Product net mass per pack"), self.product_mass)
         form.addRow(tr("Recyclability class (declared)"), self.recyclability)
 
-        self.table = QTableWidget(0, len(_COLUMNS))
-        self.table.setObjectName("packlab.sustainability.components")
-        self.table.setHorizontalHeaderLabels([tr(c) for c in _COLUMNS])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setMinimumHeight(160)
+        # A grid of plain widgets, not a QTableWidget: Qt does not expose table cell widgets
+        # to UI Automation, so screen readers could not reach the inputs (real-app check).
+        self.components = QGroupBox(tr("Components of one sales pack"))
+        self.components.setObjectName("packlab.sustainability.components")
+        self._grid = QGridLayout(self.components)
+        for col, text in enumerate(_COLUMNS):
+            self._grid.addWidget(QLabel(tr(text)), 0, col)
+        self._grid.setColumnStretch(0, 1)
+        self._cells: list[tuple[QWidget, ...]] = []
         self.add_button = QPushButton(tr("Add component"))
         self.add_button.setObjectName("packlab.sustainability.add")
-        self.remove_button = QPushButton(tr("Remove selected"))
-        self.remove_button.setObjectName("packlab.sustainability.remove")
         self.add_button.clicked.connect(lambda: self.add_component())
-        self.remove_button.clicked.connect(self._remove_selected)
 
         self.summary = WrapLabel("")
         self.summary.setObjectName("packlab.sustainability.summary")
@@ -120,7 +119,6 @@ class PackSustainabilityView(QWidget):
 
         rows = QHBoxLayout()
         rows.addWidget(self.add_button)
-        rows.addWidget(self.remove_button)
         rows.addStretch(1)
         files = QHBoxLayout()
         files.addWidget(self.save_button)
@@ -138,7 +136,7 @@ class PackSustainabilityView(QWidget):
             )
         )
         column.addLayout(form)
-        column.addWidget(self.table)
+        column.addWidget(self.components)
         column.addLayout(rows)
         column.addWidget(self.summary)
         column.addWidget(self.release)
@@ -160,8 +158,7 @@ class PackSustainabilityView(QWidget):
 
     def add_component(self, component: dict[str, Any] | None = None) -> int:
         c = component or {}
-        row = self.table.rowCount()
-        self.table.insertRow(row)
+        row = len(self._cells)
         name = QLineEdit(str(c.get("name") or ""))
         name.setPlaceholderText(tr("e.g. bottle, cap, label"))
         material = QComboBox()
@@ -187,11 +184,11 @@ class PackSustainabilityView(QWidget):
         recycled.setSpecialValueText(tr("not declared"))
         pct = c.get("recycled_content_pct")
         recycled.setValue(_NOT_DECLARED if pct is None else float(pct))
-        cells = (name, material, mass, units, source, contact, recycled)
-        for col, widget in enumerate(cells):
-            widget.setObjectName(f"packlab.sustainability.r{row}.c{col}")
-            widget.setAccessibleName(f"{tr(_COLUMNS[col])} {row + 1}")
-            self.table.setCellWidget(row, col, widget)
+        remove = QPushButton(tr("Remove"))
+        cells = (name, material, mass, units, source, contact, recycled, remove)
+        self._cells.append(cells)
+        remove.clicked.connect(lambda: self.remove_component(self._cells.index(cells)))
+        self._place_rows()
         name.textChanged.connect(self.recompute)
         for combo in (material, source):
             combo.currentIndexChanged.connect(self.recompute)
@@ -201,19 +198,34 @@ class PackSustainabilityView(QWidget):
         self.recompute()
         return row
 
-    def _remove_selected(self) -> None:
-        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
-        if not rows and self.table.currentRow() >= 0:
-            rows = [self.table.currentRow()]
-        for row in rows:
-            self.table.removeRow(row)
+    def row_count(self) -> int:
+        return len(self._cells)
+
+    def cell(self, row: int, col: int) -> QWidget:
+        """Column ``col`` (see ``_COLUMNS``; 7 = the row's Remove button) of row ``row``."""
+        return self._cells[row][col]
+
+    def remove_component(self, row: int) -> None:
+        for widget in self._cells.pop(row):
+            self._grid.removeWidget(widget)
+            widget.deleteLater()
+        self._place_rows()
         self.recompute()
+
+    def _place_rows(self) -> None:
+        """(Re)place every row in the grid; names and ids follow the row number."""
+        for row, cells in enumerate(self._cells):
+            for col, widget in enumerate(cells):
+                text = tr("Remove component") if col == len(_COLUMNS) else tr(_COLUMNS[col])
+                widget.setObjectName(f"packlab.sustainability.r{row}.c{col}")
+                widget.setAccessibleName(f"{text} {row + 1}")
+                self._grid.addWidget(widget, row + 1, col)
 
     def _rows(self) -> list[dict[str, Any]]:
         """What each row holds, in the shape ``add_component`` takes."""
         out = []
-        for row in range(self.table.rowCount()):
-            cell = self.table.cellWidget
+        for row in range(len(self._cells)):
+            cell = self.cell
             pct = cast(QDoubleSpinBox, cell(row, 6)).value()
             out.append(
                 {
@@ -233,7 +245,10 @@ class PackSustainabilityView(QWidget):
         return [PackComponent(**row) for row in self._rows()]
 
     def _fill(self, rows: list[dict[str, Any]], product_mass: float, klass: str) -> None:
-        self.table.setRowCount(0)
+        while self._cells:
+            for widget in self._cells.pop():
+                self._grid.removeWidget(widget)
+                widget.deleteLater()
         for row in rows:
             self.add_component(row)
         self.product_mass.setValue(product_mass)
@@ -267,9 +282,9 @@ class PackSustainabilityView(QWidget):
             tr("Recycled content (of declared mass): ")
             + (tr("not declared") if recycled is None else f"{recycled:.1f} %")
             + " ("
-            + tr("declared for ")
-            + f"{figures['recycled_content_declaration_coverage_pct']:.1f} % "
-            + tr("of the pack mass")
+            + tr("declared for {pct} % of the pack mass").format(
+                pct=f"{figures['recycled_content_declaration_coverage_pct']:.1f}"
+            )
             + ")",
             tr("Recyclability class: ") + (klass or tr("not declared")),
             tr("Status: ")
