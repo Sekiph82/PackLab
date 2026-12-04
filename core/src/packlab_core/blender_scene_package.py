@@ -246,6 +246,33 @@ def create_blender_scene_package(
     manifest_bytes = _canonical_json(manifest) + b"\n"
     if len(manifest_bytes) > MAX_SCENE_PACKAGE_BYTES:
         raise BlenderScenePackageError("blender_scene_package_size_limit_exceeded")
+    return _package(manifest_bytes)
+
+
+def load_blender_scene_package(manifest_bytes: bytes) -> BlenderScenePackage:
+    """Rebuild the package of a manifest written by ``create_blender_scene_package``.
+
+    Only an unchanged canonical manifest of this contract is accepted; the runner is always
+    PackLab's own fixed scene runner, never one read from disk.
+    """
+    try:
+        document = json.loads(manifest_bytes)
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise BlenderScenePackageError("blender_scene_package_manifest_invalid") from error
+    if (
+        len(manifest_bytes) > MAX_SCENE_PACKAGE_BYTES
+        or not isinstance(document, dict)
+        or set(document) != {"body", "content_sha256"}
+        or not isinstance(document["body"], dict)
+        or document["body"].get("contract") != BLENDER_SCENE_PACKAGE_CONTRACT
+        or _digest(document["body"]) != document["content_sha256"]
+        or _canonical_json(document) + b"\n" != manifest_bytes
+    ):
+        raise BlenderScenePackageError("blender_scene_package_manifest_invalid")
+    return _package(manifest_bytes)
+
+
+def _package(manifest_bytes: bytes) -> BlenderScenePackage:
     runner_script = BLENDER_SCENE_RUNNER.encode("utf-8")
     package_id = "blender-scene-package:" + _digest(
         {
@@ -1196,4 +1223,5 @@ __all__ = [
     "MAX_SCENE_OBJECTS",
     "ProjectAssetReference",
     "create_blender_scene_package",
+    "load_blender_scene_package",
 ]
