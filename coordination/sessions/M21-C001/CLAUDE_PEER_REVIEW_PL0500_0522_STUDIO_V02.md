@@ -65,3 +65,16 @@ Env: repo venv, `PYTHONPATH=core/src;server/src;apps/windows-studio/src;tests/st
 
 Limits: offscreen Qt accessibility only; real Windows UI Automation (Narrator / Inspect)
 was not exercised by this reviewer.
+
+
+## V03 (PR #141, head 394ba1b0)
+
+Reviewer: CLAUDE_PEER_REVIEW (independent; own findings, not CHATGPT_AUDIT or CODEX_PEER_REVIEW). Base 12c919ce.
+
+Verdict: PASS
+
+- LOW-1 (Tab order): `_place_rows` chains recyclability -> every cell in row-major order -> add_button via `QWidget.setTabOrder`. Spin boxes and combos resolve through their focus proxy, so the nested line edits stay adjacent and the chain is intact. Remove and refill re-run `_place_rows`, so nothing is left stale.
+- LOW-2 (hide before deleteLater): `hide()` is added in `remove_component` and in the refill loop. A hidden widget hands focus on at once. Newly added rows are not affected, because the layout shows them.
+- Checks (run by me in worktree rev141): focused pytest (test_pack_sustainability_view, test_project_writer_lock, test_project, test_studio_visual_polish) gave 43 passed. ruff format and ruff check on the committed blobs are clean. mypy on the two source files is clean.
+- Mutation: removing `hide()` makes the new test fail. Removing both setTabOrder calls makes it fail. Removing only the per-widget `setTabOrder(previous, widget)` line is NOT caught (18 passed), because the final link to add_button still holds and Qt's default creation-order chain already equals row order in these scenarios.
+- LOW-3 (test strength, non-blocking): the Tab assertion cannot tell a missing per-cell chain from a correct one. A test that adds a row, reorders or removes a middle row, and then compares the chain would discriminate.
