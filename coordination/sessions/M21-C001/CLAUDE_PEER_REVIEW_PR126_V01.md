@@ -7,10 +7,10 @@ Reviewed head SHA: d8114d6cede9ead3973cb18855e5be0dbddcf482 (diff vs origin/main
 
 ## Evidence (live DB)
 packaging_specs (2 rows, both status DRAFT, 0 rows with status<>DRAFT):
-- 01826ceb-1cd7-4459-9e3a-af1545575274 | source_revision_id carton-case:0000...0 | needs_first_article 0 | approver_subject = owner subject 5c783de2-... | content_sha256 dc0a1da28fbe...41d3b
+- 01826ceb-1cd7-4459-9e3a-af1545575274 | source_revision_id carton-case:0000...0 | needs_first_article 0 | approver_subject = owner subject <owner IdP subject> | content_sha256 dc0a1da28fbe...41d3b
 - 25e00f78-bcb2-45dc-a51b-0b146426e27a | release_id c3f66e21-0500-4b47-b374-99a69dadfc63 | source_revision_id carton-case:1111...1 | needs_first_article 2 | approver_subject = owner subject | content_sha256 3f1db7c611eb...c46be14
 
-identity_links for subject 5c783de2-6ff4-47bd-ae18-078cab7f338d: issuer http://localhost:8180/realms/povu, linked to users.username povu_owner.
+identity_links for subject <owner IdP subject>: issuer http://localhost:8180/realms/povu, linked to users.username povu_owner.
 
 Import 2 release_body: both dimensions (inside_length 248 mm, inside_width 207.8 mm) have tolerance_minus/plus 0.5 mm, evidence provenance=designed, scale_state=not_applicable; artifacts list holds one sha256 (b8f3d8c9...a6813). Matches the record.
 Import 1 release_body: both dimensions provenance=measured, scale_state=metric_verified, calibration_ref CAL-CALIPER-07. Matches the record's correction (false label, superseded).
