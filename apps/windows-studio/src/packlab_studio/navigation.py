@@ -53,6 +53,7 @@ from .labels_view import LabelsView
 from .mask_correction import MaskCorrectionView
 from .measure_view import MeasureDesignView
 from .model_viewer import ModelViewerView
+from .pack_sustainability_view import PackSustainabilityView
 from .package_families_view import PackageFamiliesView
 from .packaging_library_browser import PackagingLibraryBrowserView
 from .shipping_case_view import ShippingCaseView
@@ -74,6 +75,7 @@ class Route(StrEnum):
     LABELS = "labels"
     PACKAGE_FAMILIES = "package-families"
     SHIPPING_CASE = "shipping-case"
+    PACK_SUSTAINABILITY = "pack-sustainability"
     WAREHOUSE = "warehouse"
     DESIGN_LIBRARY = "design-library"
 
@@ -140,6 +142,11 @@ ROUTE_TEXT: dict[Route, tuple[str, str, QStyle.StandardPixmap]] = {
         "Design a corrugated shipping case around the product and export its dieline.",
         QStyle.StandardPixmap.SP_DriveHDIcon,
     ),
+    Route.PACK_SUSTAINABILITY: (
+        "Pack Sustainability",
+        "Declare pack components, masses, recycled content and recyclability class.",
+        QStyle.StandardPixmap.SP_FileDialogDetailedView,
+    ),
     Route.DESIGN_LIBRARY: (
         "Design Library",
         "Server drafts: check out, edit, save without overwriting others, and release.",
@@ -175,7 +182,7 @@ NAVIGATION_GROUPS: tuple[tuple[str, tuple[Route, ...]], ...] = (
             Route.DESIGN_LIBRARY,
         ),
     ),
-    ("Production", (Route.SHIPPING_CASE, Route.EXPORTS)),
+    ("Production", (Route.SHIPPING_CASE, Route.PACK_SUSTAINABILITY, Route.EXPORTS)),
     ("Warehouse", (Route.WAREHOUSE,)),
     ("App", (Route.SETTINGS,)),
 )
@@ -595,6 +602,9 @@ ROUTE_FACTORIES: dict[Route, RouteFactory] = {
         s.get("project_manager"), job_manager=s.get("job_manager")
     ),
     Route.SHIPPING_CASE: lambda s: ShippingCaseView(s.get("case_destination_provider")),
+    Route.PACK_SUSTAINABILITY: lambda s: PackSustainabilityView(
+        s.get("sustainability_save_provider"), s.get("sustainability_open_provider")
+    ),
     Route.WAREHOUSE: lambda s: WarehouseView(s.get("warehouse_data_root")),
     # same data root: the server address and issuer typed on either page are shared
     Route.DESIGN_LIBRARY: lambda s: DesignLibraryView(s.get("warehouse_data_root")),
