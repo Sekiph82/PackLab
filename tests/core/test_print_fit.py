@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from packlab_core import label_metric_surface_binding as lmsb
+from packlab_core import print_fit
 from packlab_core.label_artwork import ingest_label_artwork
 from packlab_core.label_metric_surface_binding import (
     LabelDielineRevision,
@@ -28,6 +29,8 @@ from packlab_core.print_fit import (
     PrintQcReference,
     _digest,
     check_print_fit,
+    export_print_fit_rules,
+    load_effective_print_fit_rules,
     load_print_fit_rules,
     panel_from_label_dieline,
     record_print_qc_reference,
@@ -57,8 +60,29 @@ def _results(report: Any) -> dict[tuple[str, str | None], tuple[bool, float | No
     return {(c.rule, c.element_id): (c.passed, c.measured) for c in report.checks}
 
 
+# The pre-2026-12-04 placeholder rules: geometry tests below are written against these values,
+# and they show that a PLACEHOLDER rules file from an older record still loads.
+LEGACY_RULES = {
+    "contract": "packlab.print-fit-rules.v1",
+    "rules_version": "placeholder-0",
+    "status": PLACEHOLDER,
+    "confirmed_by": None,
+    "min_text_cap_height_mm": 1.6,
+    "min_text_x_height_mm": 1.2,
+    "min_panel_area_mm2": 1500.0,
+    "barcode_quiet_zone_mm": 2.5,
+    "min_barcode_x_dim_mm": 0.25,
+    "safe_margin_mm": 2.0,
+    "max_barcode_wrap_angle_deg": 30.0,
+}
+
+
+def _legacy() -> PrintFitRules:
+    return load_print_fit_rules(json.dumps(LEGACY_RULES))
+
+
 def _confirmed() -> PrintFitRules:
-    return replace(load_print_fit_rules(), status=CONFIRMED, confirmed_by="label owner")
+    return replace(_legacy(), status=CONFIRMED, confirmed_by="label owner")
 
 
 def _dieline(
@@ -108,13 +132,167 @@ def _dieline(
 BACK = ((-100.0, 0.0), (0.0, 0.0), (0.0, 60.0), (-100.0, 60.0))
 
 
-def test_default_rules_are_marked_placeholders() -> None:
+STANDARD = {
+    "min_text_cap_height_mm": 0.0,
+    "min_text_x_height_mm": 1.2,
+    "min_panel_area_mm2": 1500.0,
+    "barcode_quiet_zone_mm": 3.63,
+    "min_barcode_x_dim_mm": 0.264,
+    "safe_margin_mm": 3.0,
+    "max_barcode_wrap_angle_deg": 30.0,
+}
+
+
+def test_default_rules_are_owner_confirmed_standard_values() -> None:
     rules = load_print_fit_rules()
+    assert rules.status == CONFIRMED
+    assert rules.rules_version == "standard-defaults-2026-12-04"
+    assert rules.confirmed_by is not None and rules.confirmed_by.startswith(
+        "OWNER (chat 2026-12-04"
+    )
+    assert {k: getattr(rules, k) for k in STANDARD} == STANDARD
+    # cap height 0 = not required: a text element declaring only x-height is checked on x-height
+    report = check_print_fit(
+        PrintPanel("p", 100.0, 60.0), [_text("t", 5, 5, 40, 10, cap=None)], rules
+    )
+    assert {c.rule for c in report.checks if c.element_id == "t"} == {
+        "safe_margin",
+        "min_text_x_height",
+    }
+    data = report.as_dict()
+    assert data["rules_version"] == "standard-defaults-2026-12-04"
+    assert data["rules_sha256"] == rules.sha256 and data["rules_status"] == CONFIRMED
+    assert data["label_owner_rules_confirmed"] is True and data["print_fit_verified"] is False
+    assert "placeholder" not in json.dumps(data).lower()
+
+
+def test_legacy_placeholder_rules_still_load_and_are_reported_as_such() -> None:
+    rules = _legacy()
     assert rules.status == PLACEHOLDER and rules.confirmed_by is None
-    assert rules.min_text_cap_height_mm > 0 and rules.min_text_x_height_mm > 0
     report = check_print_fit(PrintPanel("p", 100.0, 60.0), [], rules).as_dict()
     assert report["label_owner_rules_confirmed"] is False
-    assert report["print_fit_verified"] is False
+    assert report["rules_version"] == "placeholder-0" and report["rules_status"] == PLACEHOLDER
+
+
+def test_effective_rules_override_file_wins_and_is_validated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = tmp_path / "config" / "print-fit-rules.json"
+    monkeypatch.setattr(print_fit, "print_fit_rules_override_path", lambda: local)
+    assert load_effective_print_fit_rules() == load_print_fit_rules()  # no local file: defaults
+    edited = json.loads(DEFAULT_RULES_JSON) | {"rules_version": "owner-1", "safe_margin_mm": 4.0}
+    local.parent.mkdir()
+    local.write_text(json.dumps(edited), encoding="utf-8")
+    rules = load_effective_print_fit_rules()
+    assert (rules.rules_version, rules.safe_margin_mm) == ("owner-1", 4.0)
+    report = check_print_fit(PrintPanel("p", 100.0, 60.0), [], rules).as_dict()
+    assert (report["rules_version"], report["rules_sha256"]) == ("owner-1", rules.sha256)
+    assert rules.sha256 != load_print_fit_rules().sha256
+    explicit = tmp_path / "explicit.json"
+    explicit.write_text(json.dumps(edited | {"rules_version": "owner-2"}), encoding="utf-8")
+    assert load_effective_print_fit_rules(explicit).rules_version == "owner-2"
+    for bad, code in (
+        (edited | {"safe_margin_mm": -1}, "print_fit_rule_invalid:safe_margin_mm"),
+        (edited | {"status": "MAYBE"}, "print_fit_rules_status_invalid"),
+        (edited | {"confirmed_by": None}, "print_fit_rules_confirmation_without_owner"),
+        (edited | {"note": "x"}, "print_fit_rules_fields_mismatch"),
+    ):
+        local.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(PrintFitError, match=code):
+            load_effective_print_fit_rules()
+    with pytest.raises(PrintFitError, match="override_unreadable"):
+        load_effective_print_fit_rules(tmp_path / "missing.json")
+    # something at the owner-local path that is not a readable file is refused, not ignored
+    local.unlink()
+    local.mkdir()
+    with pytest.raises(PrintFitError, match="override_unreadable"):
+        load_effective_print_fit_rules()
+
+
+def test_default_rules_at_their_exact_limits() -> None:
+    rules, panel = load_print_fit_rules(), PrintPanel("p", 100.0, 60.0)
+
+    def bar(x: float, xd: float) -> dict[str, tuple[bool, float | None]]:
+        got = _results(check_print_fit(panel, [_bar("b", x, 10, 30, 20, xd=xd)], rules))
+        return {r: v for (r, _), v in got.items()}
+
+    assert bar(3.63, 0.264)["barcode_quiet_zone"] == (True, 3.63)
+    assert bar(3.62, 0.264)["barcode_quiet_zone"] == (False, 3.62)
+    assert bar(3.63, 0.264)["min_barcode_x_dim"] == (True, 0.264)
+    assert bar(3.63, 0.263)["min_barcode_x_dim"] == (False, 0.263)
+    margin = {
+        x: _results(check_print_fit(panel, [_text("t", x, 10, 40, 10, cap=None)], rules))
+        for x in (3.0, 2.99)
+    }
+    assert margin[3.0][("safe_margin", "t")] == (True, 3.0)
+    assert margin[2.99][("safe_margin", "t")] == (False, 2.99)
+
+
+def test_quiet_zone_scales_with_the_x_dimension() -> None:
+    rules, panel = load_print_fit_rules(), PrintPanel("p", 100.0, 60.0)
+
+    def qz(x: float, xd: float) -> tuple[bool, float]:
+        report = check_print_fit(panel, [_bar("b", x, 10, 30, 20, xd=xd)], rules)
+        (check,) = [c for c in report.checks if c.rule == "barcode_quiet_zone"]
+        return check.passed, check.limit
+
+    assert qz(3.63, 0.33) == (True, 3.63)  # 100 %: 11X equals the rule value exactly
+    assert qz(3.62, 0.33) == (False, 3.63)
+    assert qz(4.0, 0.495) == (False, 5.445)  # 150 %: 4.0 mm clear is not enough
+    assert qz(5.44, 0.495) == (False, 5.445)
+    assert qz(5.445, 0.495) == (True, 5.445)
+
+
+def test_print_qc_reference_records_with_the_built_in_defaults() -> None:
+    artwork, dieline, rules = (
+        ingest_label_artwork(SVG),
+        _dieline("PLANAR_RECTANGULAR", BACK),
+        load_print_fit_rules(),
+    )
+    elements = [_text("t", 5, 5, 40, 10, cap=None), _bar("b", 50, 10, 30, 20, xd=0.33)]
+    record = record_print_qc_reference(
+        artwork=artwork, dieline=dieline, elements=elements, rules=rules, approved_by="qa"
+    )
+    assert (record.rules_version, record.rules_status) == (
+        "standard-defaults-2026-12-04",
+        CONFIRMED,
+    )
+    assert record.rules_sha256 == rules.sha256
+    verify_print_qc_reference(
+        record, artwork=artwork, dieline=dieline, elements=elements, rules=rules
+    )
+
+
+def test_override_path_is_next_to_the_user_config() -> None:
+    from packlab_core.config import user_config_path
+
+    assert print_fit.print_fit_rules_override_path() == user_config_path().with_name(
+        "print-fit-rules.json"
+    )
+
+
+def test_export_writes_editable_rules_and_refuses_to_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(print_fit, "print_fit_rules_override_path", lambda: tmp_path / "none.json")
+    target = tmp_path / "rules.json"
+    assert print_fit.main(["--export-rules", str(target)]) == 0
+    assert load_print_fit_rules(target) == load_print_fit_rules()
+    before = target.read_bytes()
+    assert print_fit.main(["--export-rules", str(target)]) == 2
+    assert "export_target_exists" in capsys.readouterr().err
+    assert target.read_bytes() == before
+    with pytest.raises(PrintFitError, match="export_target_exists"):
+        export_print_fit_rules(target, _legacy())
+    # --rules exports a given file; its values round-trip unchanged
+    other = tmp_path / "copy.json"
+    assert print_fit.main(["--rules", str(target), "--export-rules", str(other)]) == 0
+    assert load_print_fit_rules(other).sha256 == load_print_fit_rules().sha256
+    assert print_fit.main(["--export-rules", str(tmp_path / "no-such-folder" / "r.json")]) == 2
+    assert "export_target_unwritable" in capsys.readouterr().err
+    # a folder target: PermissionError on Windows ("unwritable"), EEXIST on POSIX ("exists")
+    assert print_fit.main(["--export-rules", str(tmp_path)]) == 2
+    assert "error: print_fit_rules_export_target_" in capsys.readouterr().err
 
 
 def test_rules_load_from_file_and_refuse_bad_input(tmp_path: Path) -> None:
@@ -135,11 +313,22 @@ def test_rules_load_from_file_and_refuse_bad_input(tmp_path: Path) -> None:
     text = json.dumps(data)
     for raw in (
         "{not json",
-        text.replace('"safe_margin_mm": 2.0', '"safe_margin_mm": 1e999'),
+        text.replace('"safe_margin_mm": 3.0', '"safe_margin_mm": 1e999'),
         text[:-1] + ', "safe_margin_mm": 3.0}',
     ):
         with pytest.raises(PrintFitError):
             load_print_fit_rules(raw)
+    for raw in (
+        text.replace('"safe_margin_mm": 3.0', '"safe_margin_mm": ' + "9" * 5000),  # ValueError
+        "[" * 200_000,  # RecursionError
+    ):
+        with pytest.raises(PrintFitError, match="print_fit_rules_not_json"):
+            load_print_fit_rules(raw)
+    # rule errors raised inside the parse keep their own code
+    with pytest.raises(PrintFitError, match="contract_mismatch"):
+        load_print_fit_rules(json.dumps(data | {"contract": "other"}))
+    with pytest.raises(PrintFitError, match="duplicate_key"):
+        load_print_fit_rules(text[:-1] + ', "safe_margin_mm": 3.0}')
     for build in (
         lambda: PrintPanel(5, 10.0, 10.0),  # type: ignore[arg-type]
         lambda: PrintElement(5, "TEXT", 0, 0, 1, 1, cap_height_mm=1.0),  # type: ignore[arg-type]
@@ -152,7 +341,7 @@ def test_rules_load_from_file_and_refuse_bad_input(tmp_path: Path) -> None:
 
 
 def test_flat_panel_checks_report_measured_mm_at_exact_limits() -> None:
-    rules = load_print_fit_rules()
+    rules = _legacy()
     elements = [
         _text("ok", 5, 5, 40, 10),  # cap 1.6 / x 1.2 equal the limits
         _text("small", 5, 40, 30, 5, cap=1.0, xh=None),
@@ -169,7 +358,7 @@ def test_flat_panel_checks_report_measured_mm_at_exact_limits() -> None:
     # "ok" ends at x 45 -> 2.5 mm gap, but 5 mm below: clear diagonal = max(2.5, 5) = 5.
     assert got[("barcode_quiet_zone", "bc")] == (True, 5.0)
     edge = _results(
-        check_print_fit(PrintPanel("p", 100.0, 60.0), [_bar("e", 2.5, 2.5, 20, 10)], rules)
+        check_print_fit(PrintPanel("p", 100.0, 60.0), [_bar("e", 2.5, 2.5, 20, 10, xd=0.2)], rules)
     )
     assert edge[("barcode_quiet_zone", "e")] == (True, 2.5)
     margin = _results(
@@ -183,14 +372,14 @@ def test_flat_panel_checks_report_measured_mm_at_exact_limits() -> None:
 
 def test_missing_metric_failure_carries_a_reason() -> None:
     report = check_print_fit(
-        PrintPanel("p", 100.0, 60.0), [_text("t", 5, 5, 9, 9, xh=None)], load_print_fit_rules()
+        PrintPanel("p", 100.0, 60.0), [_text("t", 5, 5, 9, 9, xh=None)], _legacy()
     )
     (check,) = [c for c in report.checks if c.rule == "min_text_x_height"]
     assert not check.passed and check.reason == "metric_not_declared"
 
 
 def test_quiet_zone_overlap_safe_margin_and_area_failures() -> None:
-    rules = load_print_fit_rules()
+    rules = _legacy()
     elements = [
         _text("t", 5, 20, 43.5, 10),
         _bar("bc", 50, 20, 30, 20),
@@ -210,9 +399,12 @@ def test_quiet_zone_overlap_safe_margin_and_area_failures() -> None:
 
 def test_wrapped_panel_foreshortens_horizontal_quiet_zone_and_bars() -> None:
     radius = 20.0
-    rules = replace(load_print_fit_rules(), max_barcode_wrap_angle_deg=math.degrees(10 / radius))
+    # X 0.23 keeps the 11X quiet zone (2.53 mm) under the 2.6 mm lay-flat gap used below.
+    rules = replace(
+        _legacy(), max_barcode_wrap_angle_deg=math.degrees(10 / radius), min_barcode_x_dim_mm=0.2
+    )
     panel = PrintPanel("p", 2 * math.pi * radius, 60.0, wrap_radius_mm=radius)
-    elements = [_bar("bc", 40, 20, 10, 20), _text("t", 52.6, 20, 10, 10)]
+    elements = [_bar("bc", 40, 20, 10, 20, xd=0.23), _text("t", 52.6, 20, 10, 10)]
     flat = _results(check_print_fit(replace(panel, wrap_radius_mm=None), elements, rules))
     assert flat[("barcode_quiet_zone", "bc")] == (True, pytest.approx(2.6))
     report = check_print_fit(panel, elements, rules)
@@ -223,16 +415,16 @@ def test_wrapped_panel_foreshortens_horizontal_quiet_zone_and_bars() -> None:
     assert qz.basis == PROJECTED and qz.lay_flat_measured == pytest.approx(2.6)
     # wrap angle exactly at its limit passes
     assert got[("max_barcode_wrap_angle", "bc")] == (True, pytest.approx(math.degrees(0.5)))
-    assert got[("min_barcode_x_dim", "bc")][1] == pytest.approx(0.33 * math.cos(0.25))
-    wide = _results(check_print_fit(panel, [_bar("w", 40, 20, 30, 20)], rules))
+    assert got[("min_barcode_x_dim", "bc")][1] == pytest.approx(0.23 * math.cos(0.25))
+    wide = _results(check_print_fit(panel, [_bar("w", 40, 20, 30, 20, xd=0.23)], rules))
     assert wide[("max_barcode_wrap_angle", "w")][0] is False
-    assert wide[("min_barcode_x_dim", "w")] == (False, pytest.approx(0.33 * math.cos(0.75)))
+    assert wide[("min_barcode_x_dim", "w")] == (False, pytest.approx(0.23 * math.cos(0.75)))
     # panel edge (seam) clear space is also projected: 2.6 mm lay-flat fails when wrapped
-    edge = check_print_fit(panel, [_bar("e", 2.6, 20, 10, 20)], rules)
+    edge = check_print_fit(panel, [_bar("e", 2.6, 20, 10, 20, xd=0.23)], rules)
     (eqz,) = [c for c in edge.checks if c.rule == "barcode_quiet_zone"]
     assert (eqz.passed, eqz.measured) == (False, pytest.approx(projected))
     assert check_print_fit(
-        replace(panel, wrap_radius_mm=None), [_bar("e", 2.6, 20, 10, 20)], rules
+        replace(panel, wrap_radius_mm=None), [_bar("e", 2.6, 20, 10, 20, xd=0.23)], rules
     ).passed
     flat_qz = [
         c for c in check_print_fit(replace(panel, wrap_radius_mm=None), elements, rules).checks
@@ -305,7 +497,7 @@ def test_print_qc_reference_is_bound_to_inputs_and_immutable() -> None:
             artwork=artwork,
             dieline=dieline,
             elements=elements,
-            rules=load_print_fit_rules(),
+            rules=_legacy(),
             approved_by="qa",
         )
     for bad in (
