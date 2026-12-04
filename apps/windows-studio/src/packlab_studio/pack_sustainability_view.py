@@ -101,7 +101,6 @@ class PackSustainabilityView(QWidget):
             header.setWordWrap(True)  # long Turkish headers take two lines, not a scrollbar
             self._grid.addWidget(header, 0, col)
         self._grid.setColumnStretch(0, 1)  # spare width goes to the component name
-        self._grid.setColumnStretch(0, 1)
         self._cells: list[tuple[QWidget, ...]] = []
         self.add_button = QPushButton(tr("Add component"))
         self.add_button.setObjectName("packlab.sustainability.add")

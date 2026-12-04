@@ -270,5 +270,6 @@ def test_grade_and_colour_edits_recompute_and_are_trimmed(
     after = view.figures
     assert after is not None and after["revision_id"] != before["revision_id"]
     assert after["components"][0]["material_grade"] == "blow moulding"  # type: ignore[index]
-    view.cell(0, 8).setText("natural")
+    view.cell(0, 8).setText("  natural ")
     assert view.figures is not None and view.figures["revision_id"] != after["revision_id"]
+    assert view.figures["components"][0]["colour"] == "natural"  # type: ignore[index]
