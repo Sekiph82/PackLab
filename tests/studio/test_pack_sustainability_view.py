@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
+
+from packlab_core.pack_sustainability import PackComponent, erp_sustainability, pack_sustainability
+from packlab_studio import i18n
+from packlab_studio.navigation import ROUTE_TEXT, Route
+from packlab_studio.pack_sustainability_view import PackSustainabilityView
+
+
+@pytest.fixture()
+def app() -> QApplication:
+    from packlab_studio.app import create_application
+
+    return create_application(["packlab-test"])
+
+
+BOTTLE = {
+    "name": "Bottle",
+    "material_family": "HDPE",
+    "mass_g": 30.0,
+    "mass_source": "WEIGHED",
+    "product_contact": True,
+    "recycled_content_pct": 25.0,
+}
+CAP = {
+    "name": "Cap",
+    "material_family": "PP",
+    "mass_g": 3.0,
+    "mass_source": "SUPPLIER_DECLARED",
+    "product_contact": True,
+    "recycled_content_pct": None,
+}
+
+
+def _view(tmp_path: Path, name: str = "decl.json") -> PackSustainabilityView:
+    path = str(tmp_path / name)
+    return PackSustainabilityView(lambda *_: path, lambda *_: path)
+
+
+def test_page_matches_core_figures_and_release_block(app: QApplication, tmp_path: Path) -> None:
+    view = _view(tmp_path)
+    assert view.figures is None and not view.save_button.isEnabled()
+    assert "add at least one component" in view.summary.text()
+    view.add_component(BOTTLE)
+    view.add_component(CAP)
+    view.recyclability.setText(" HDPE-2 ")
+
+    core = pack_sustainability(
+        [
+            PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, recycled_content_pct=25.0),
+            PackComponent("c2", "Cap", "PP", 3.0, "SUPPLIER_DECLARED", True),
+        ],
+        500.0,
+        recyclability_class="HDPE-2",
+    )
+    assert view.figures == core
+    # the cap's recycled content is not declared, so the release carries no recycled %
+    assert view.erp_block == erp_sustainability(core)
+    assert view.erp_block == {"mass_per_pack_g": 33.0, "recyclability_class": "HDPE-2"}
+    assert "Pack mass: 33.00 g" in view.summary.text()
+    assert "HDPE-2" in view.release.text()
+
+    view.table.cellWidget(1, 6).setValue(0.0)  # 0 % is a declaration, not "not declared"
+    assert view.erp_block is not None and view.erp_block["recycled_content_percent"] == 22.73
+
+
+def test_estimated_mass_is_shown_but_not_releasable(app: QApplication, tmp_path: Path) -> None:
+    view = _view(tmp_path)
+    view.add_component({**BOTTLE, "mass_source": "ESTIMATED"})
+    assert view.figures is not None and view.figures["figure_status"] == "ESTIMATE"
+    assert view.erp_block is None
+    assert "weighed or supplier-declared" in view.release.text()
+    view.table.cellWidget(0, 2).setValue(0.0)
+    assert view.figures is None and "greater than zero" in view.summary.text()
+
+
+def test_save_and_open_round_trip(app: QApplication, tmp_path: Path) -> None:
+    view = _view(tmp_path)
+    view.add_component(BOTTLE)
+    view.add_component({**CAP, "recycled_content_pct": 10.0})
+    view.recyclability.setText("PP-5 cap, HDPE-2 body")
+    view.save_button.click()
+    saved = json.loads((tmp_path / "decl.json").read_text("utf-8"))
+    assert saved["revision_id"] == view.figures["revision_id"]  # type: ignore[index]
+    assert saved["erp_sustainability"] == view.erp_block
+    assert "Declaration saved" in view.status.text()
+
+    other = _view(tmp_path)
+    other.open_button.click()
+    assert other.figures == view.figures
+    assert "Declaration opened" in other.status.text()
+
+    (tmp_path / "bad.json").write_text('{"contract": "something-else"}', "utf-8")
+    bad = PackSustainabilityView(lambda *_: None, lambda *_: str(tmp_path / "bad.json"))
+    bad.open_button.click()
+    assert "Cannot open" in bad.status.text() and bad.table.rowCount() == 0
+
+
+def test_remove_selected_row(app: QApplication, tmp_path: Path) -> None:
+    view = _view(tmp_path)
+    view.add_component(BOTTLE)
+    view.add_component(CAP)
+    view.table.selectRow(0)
+    view.remove_button.click()
+    assert view.table.rowCount() == 1 and view.figures is not None
+    assert view.figures["pack_mass_g"] == 3.0
+
+
+def test_page_texts_are_translated(app: QApplication, tmp_path: Path) -> None:
+    title, description, _icon = ROUTE_TEXT[Route.PACK_SUSTAINABILITY]
+    view = _view(tmp_path)
+    view.add_component(BOTTLE)
+    texts = {title, description}
+    texts |= {lbl.text() for lbl in view.findChildren(QLabel) if lbl.text()}
+    texts |= {b.text() for b in view.findChildren(QAbstractButton) if b.text()}
+    texts |= {view.table.horizontalHeaderItem(c).text() for c in range(view.table.columnCount())}
+    texts -= {view.summary.text(), view.release.text(), view.status.text()}
+    assert texts - set(i18n.TURKISH) == set()
+    for code in ("components_required", "estimated_mass_not_releasable"):
+        from packlab_studio.pack_sustainability_view import _REFUSALS
+
+        assert _REFUSALS[code] in i18n.TURKISH

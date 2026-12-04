@@ -1,0 +1,362 @@
+"""Pack Sustainability route (PL-0500, PL-0522): declare the components of one sales pack, their
+masses, recycled content and the pack's recyclability class; see the figures and the
+``sustainability`` block a spec release would carry. All arithmetic and checks come from
+``packlab_core.pack_sustainability``; nothing here is inferred, certified or an LCA.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QTableWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from packlab_core.pack_sustainability import (
+    PACK_SUSTAINABILITY_CONTRACT,
+    MassSource,
+    MaterialFamily,
+    PackComponent,
+    PackSustainabilityError,
+    erp_sustainability,
+    pack_sustainability,
+)
+
+from .i18n import tr
+from .wrap_label import WrapLabel
+
+PathProvider = Callable[[str, str], str | None]  # (suggested name, filter) -> path
+_NOT_DECLARED = -1.0  # recycled-content spin box value shown as "not declared"
+_COLUMNS = (
+    "Component",
+    "Material",
+    "Mass per unit (g)",
+    "Units per pack",
+    "Mass source",
+    "Touches product",
+    "Recycled content (%)",
+)
+_SOURCES = {
+    MassSource.WEIGHED: "Weighed",
+    MassSource.SUPPLIER_DECLARED: "Supplier declared",
+    MassSource.ESTIMATED: "Estimated",
+}
+
+
+class PackSustainabilityView(QWidget):
+    def __init__(
+        self,
+        save_provider: PathProvider | None = None,
+        open_provider: PathProvider | None = None,
+    ) -> None:
+        super().__init__()
+        self.setObjectName("packlab.route.pack-sustainability")
+        self._save_path = save_provider or _ask_save_path
+        self._open_path = open_provider or _ask_open_path
+        self.figures: dict[str, object] | None = None
+        self.erp_block: dict[str, object] | None = None
+
+        self.product_mass = QDoubleSpinBox()
+        self.product_mass.setObjectName("packlab.sustainability.product-mass")
+        self.product_mass.setRange(0.0, 1_000_000.0)
+        self.product_mass.setDecimals(1)
+        self.product_mass.setSuffix(" g")
+        self.product_mass.setValue(500.0)
+        self.recyclability = QLineEdit()
+        self.recyclability.setObjectName("packlab.sustainability.recyclability-class")
+        self.recyclability.setMaxLength(40)
+        self.recyclability.setPlaceholderText(tr("not declared"))
+        self.recyclability.setAccessibleName(tr("Recyclability class (declared)"))
+        form = QFormLayout()
+        form.addRow(tr("Product net mass per pack"), self.product_mass)
+        form.addRow(tr("Recyclability class (declared)"), self.recyclability)
+
+        self.table = QTableWidget(0, len(_COLUMNS))
+        self.table.setObjectName("packlab.sustainability.components")
+        self.table.setHorizontalHeaderLabels([tr(c) for c in _COLUMNS])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setMinimumHeight(160)
+        self.add_button = QPushButton(tr("Add component"))
+        self.add_button.setObjectName("packlab.sustainability.add")
+        self.remove_button = QPushButton(tr("Remove selected"))
+        self.remove_button.setObjectName("packlab.sustainability.remove")
+        self.add_button.clicked.connect(lambda: self.add_component())
+        self.remove_button.clicked.connect(self._remove_selected)
+
+        self.summary = WrapLabel("")
+        self.summary.setObjectName("packlab.sustainability.summary")
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.release = WrapLabel("")
+        self.release.setObjectName("packlab.sustainability.release-block")
+        self.release.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.save_button = QPushButton(tr("Save declaration (JSON)…"))
+        self.save_button.setObjectName("packlab.sustainability.save")
+        self.open_button = QPushButton(tr("Open declaration…"))
+        self.open_button.setObjectName("packlab.sustainability.open")
+        self.save_button.clicked.connect(self._save)
+        self.open_button.clicked.connect(self._open)
+        self.status = WrapLabel("")
+        self.status.setObjectName("packlab.sustainability.status")
+
+        rows = QHBoxLayout()
+        rows.addWidget(self.add_button)
+        rows.addWidget(self.remove_button)
+        rows.addStretch(1)
+        files = QHBoxLayout()
+        files.addWidget(self.save_button)
+        files.addWidget(self.open_button)
+        files.addStretch(1)
+        body = QWidget()
+        column = QVBoxLayout(body)
+        column.addWidget(
+            WrapLabel(
+                tr(
+                    "Declare what one sales pack is made of. The figures are arithmetic on "
+                    "these declarations: not a life-cycle assessment, EPR filing or certified "
+                    "claim. The recyclability class is what you declare; PackLab never infers it."
+                )
+            )
+        )
+        column.addLayout(form)
+        column.addWidget(self.table)
+        column.addLayout(rows)
+        column.addWidget(self.summary)
+        column.addWidget(self.release)
+        column.addLayout(files)
+        column.addWidget(self.status)
+        column.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+
+        self.product_mass.valueChanged.connect(self.recompute)
+        self.recyclability.textChanged.connect(self.recompute)
+        self.recompute()
+
+    # --- rows -------------------------------------------------------------------------------
+
+    def add_component(self, component: dict[str, Any] | None = None) -> int:
+        c = component or {}
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        name = QLineEdit(str(c.get("name") or ""))
+        name.setPlaceholderText(tr("e.g. bottle, cap, label"))
+        material = QComboBox()
+        for family in MaterialFamily:
+            material.addItem(str(family), str(family))
+        material.setCurrentIndex(max(0, material.findData(c.get("material_family", "HDPE"))))
+        mass = QDoubleSpinBox()
+        mass.setRange(0.0, 100_000.0)
+        mass.setDecimals(2)
+        mass.setValue(float(c.get("mass_g") or 0.0))
+        units = QSpinBox()
+        units.setRange(1, 10_000)
+        units.setValue(int(c.get("units_per_pack") or 1))
+        source = QComboBox()
+        for value, text in _SOURCES.items():
+            source.addItem(tr(text), str(value))
+        source.setCurrentIndex(max(0, source.findData(c.get("mass_source", "WEIGHED"))))
+        contact = QCheckBox()
+        contact.setChecked(bool(c.get("product_contact", False)))
+        recycled = QDoubleSpinBox()
+        recycled.setRange(_NOT_DECLARED, 100.0)
+        recycled.setDecimals(1)
+        recycled.setSpecialValueText(tr("not declared"))
+        pct = c.get("recycled_content_pct")
+        recycled.setValue(_NOT_DECLARED if pct is None else float(pct))
+        cells = (name, material, mass, units, source, contact, recycled)
+        for col, widget in enumerate(cells):
+            widget.setObjectName(f"packlab.sustainability.r{row}.c{col}")
+            widget.setAccessibleName(f"{tr(_COLUMNS[col])} {row + 1}")
+            self.table.setCellWidget(row, col, widget)
+        name.textChanged.connect(self.recompute)
+        for combo in (material, source):
+            combo.currentIndexChanged.connect(self.recompute)
+        for spin in (mass, units, recycled):
+            spin.valueChanged.connect(self.recompute)
+        contact.toggled.connect(self.recompute)
+        self.recompute()
+        return row
+
+    def _remove_selected(self) -> None:
+        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+        if not rows and self.table.currentRow() >= 0:
+            rows = [self.table.currentRow()]
+        for row in rows:
+            self.table.removeRow(row)
+        self.recompute()
+
+    def _components(self) -> list[PackComponent]:
+        out = []
+        for row in range(self.table.rowCount()):
+            cell = self.table.cellWidget
+            name = cast(QLineEdit, cell(row, 0))
+            material = cast(QComboBox, cell(row, 1))
+            mass = cast(QDoubleSpinBox, cell(row, 2))
+            units = cast(QSpinBox, cell(row, 3))
+            source = cast(QComboBox, cell(row, 4))
+            contact = cast(QCheckBox, cell(row, 5))
+            pct = cast(QDoubleSpinBox, cell(row, 6)).value()
+            out.append(
+                PackComponent(
+                    component_id=f"c{row + 1}",
+                    name=name.text(),
+                    material_family=material.currentData(),
+                    mass_g=mass.value(),
+                    mass_source=source.currentData(),
+                    product_contact=contact.isChecked(),
+                    recycled_content_pct=None if pct <= _NOT_DECLARED else pct,
+                    units_per_pack=units.value(),
+                )
+            )
+        return out
+
+    # --- figures ----------------------------------------------------------------------------
+
+    def recompute(self) -> None:
+        self.figures = self.erp_block = None
+        self.status.setText("")  # an earlier "saved" line belongs to earlier inputs
+        klass = self.recyclability.text().strip() or None
+        try:
+            figures = pack_sustainability(
+                self._components(), self.product_mass.value(), recyclability_class=klass
+            )
+        except PackSustainabilityError as exc:
+            code = str(exc)
+            self.summary.setText(tr("Cannot compute: ") + tr(_REFUSALS.get(code, code)))
+            self.release.setText("")
+            self.save_button.setEnabled(False)
+            return
+        self.figures = figures
+        split = figures["material_mass_share_pct"]
+        assert isinstance(split, dict)
+        recycled = figures["recycled_content_pct_of_declared_mass"]
+        lines = [
+            tr("Pack mass: ") + f"{figures['pack_mass_g']:.2f} g",
+            tr("Pack-to-product ratio: ") + f"{figures['pack_to_product_ratio']:.4f}",
+            tr("Material split: ") + ", ".join(f"{k} {v:.1f} %" for k, v in split.items()),
+            tr("Recycled content (of declared mass): ")
+            + (tr("not declared") if recycled is None else f"{recycled:.1f} %")
+            + " ("
+            + tr("declared for ")
+            + f"{figures['recycled_content_declaration_coverage_pct']:.1f} % "
+            + tr("of the pack mass")
+            + ")",
+            tr("Recyclability class: ") + (klass or tr("not declared")),
+            tr("Status: ")
+            + (tr("DECLARED") if figures["figure_status"] == "DECLARED" else tr("ESTIMATE")),
+            tr("Revision: ") + str(figures["revision_id"]),
+        ]
+        self.summary.setText("\n".join(lines))
+        try:
+            self.erp_block = erp_sustainability(figures)
+        except PackSustainabilityError as exc:
+            code = str(exc)
+            self.release.setText(tr("Not releasable: ") + tr(_REFUSALS.get(code, code)))
+        else:
+            self.release.setText(
+                tr("Spec release sustainability block: ")
+                + json.dumps(self.erp_block, sort_keys=True, ensure_ascii=False)
+            )
+        self.save_button.setEnabled(True)
+
+    # --- files ------------------------------------------------------------------------------
+
+    def _save(self) -> None:
+        if self.figures is None:
+            return
+        suffix = str(self.figures["revision_id"]).split(":")[-1][:12]
+        path = self._save_path(f"pack-sustainability-{suffix}.json", "JSON (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        document = dict(self.figures)
+        if self.erp_block is not None:
+            document["erp_sustainability"] = self.erp_block
+        try:
+            Path(path).write_text(
+                json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False), "utf-8"
+            )
+        except OSError as exc:
+            self.status.setText(tr("Save failed: ") + str(exc))
+            return
+        self.status.setText(tr("Declaration saved: ") + str(path))
+
+    def _open(self) -> None:
+        path = self._open_path("", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            document = json.loads(Path(path).read_text("utf-8"))
+            if not isinstance(document, dict) or document.get("contract") != (
+                PACK_SUSTAINABILITY_CONTRACT
+            ):
+                raise ValueError(tr("not a PackLab pack sustainability declaration"))
+            components = document["components"]
+            mass = float(document["product_net_mass_g"])
+            if not isinstance(components, list):
+                raise ValueError(tr("not a PackLab pack sustainability declaration"))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.status.setText(tr("Cannot open: ") + str(exc))
+            return
+        self.table.setRowCount(0)
+        for component in components:
+            self.add_component(component if isinstance(component, dict) else {})
+        self.product_mass.setValue(mass)
+        self.recyclability.setText(str(document.get("recyclability_class") or ""))
+        self.recompute()
+        self.status.setText(tr("Declaration opened: ") + str(path))
+
+
+_REFUSALS = {
+    "components_required": "add at least one component.",
+    "component_id_and_name_required": "every component needs a name.",
+    "mass_must_be_positive": "every component mass must be greater than zero.",
+    "product_mass_must_be_positive": "the product net mass must be greater than zero.",
+    "recyclability_class_must_be_printable_text": (
+        "the recyclability class must be printable text."
+    ),
+    "recyclability_class_must_be_1_to_40_characters": (
+        "the recyclability class must be 1 to 40 characters."
+    ),
+    "estimated_mass_not_releasable": (
+        "a component mass is estimated; a release needs weighed or supplier-declared masses."
+    ),
+}
+
+
+def _ask_save_path(suggested: str, file_filter: str) -> str | None:
+    path, _ = QFileDialog.getSaveFileName(None, tr("Save declaration"), suggested, file_filter)
+    return path or None
+
+
+def _ask_open_path(suggested: str, file_filter: str) -> str | None:
+    path, _ = QFileDialog.getOpenFileName(None, tr("Open declaration"), suggested, file_filter)
+    return path or None
+
+
+__all__ = ["PackSustainabilityView"]
