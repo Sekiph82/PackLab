@@ -140,3 +140,69 @@ no room for them. State this in the doc, or add an optional HRI allowance.
 - The GS1 values were checked from my knowledge, not against the current published edition.
 - The CI quality run had not finished when this review was written.
 - No Studio entry exists. The task scope says core and CLI only.
+
+## V01-R1: fix verification (head `d6b8f727dca30a78287a6267adba57f38c191955`)
+
+I checked the diff `5d29d48f..d6b8f727` myself, in a fresh detached worktree. Beyond my V01
+record, it changes `gs1_placement.py` (+8/-4), the doc (+22/-9) and the tests (+106).
+
+### Verdict: PASS (source, tests, docs)
+
+The release condition is the CI quality run: Windows Python Quality run 47287732961 on
+`d6b8f727` was still pending when this section was written (CI NOT_VERIFIED). The coordinator
+should confirm it is green before marking PL-0518 accepted. The Signing Material Guard run
+47287732994 passed.
+
+### Evidence (my own runs)
+
+| Command | Result |
+|---|---|
+| `pytest tests/core/test_gs1_placement.py` | 31 passed |
+| `pytest test_gs1_placement.py test_print_fit.py test_erp_sync.py` | 53 passed |
+| `ruff check core apps server tools tests` | All checks passed |
+| `ruff format --check` (CI line-ending setting, 2 files) | already formatted |
+| `mypy --no-incremental core apps server tools` | no issues in 357 source files |
+| `python -m tools.ci.ci_data_safety --repository . --tracked --check-workflows`, and with `--check-signing-secrets` | `PACKLAB_CI_DATA_GUARD=PASS` (both) |
+| `gh pr checks 130` (head `d6b8f727`) | signing-material scan pass; Python Quality pending |
+| New test reference tables `REF_L`/`REF_G`/`REF_R` and both ITF-14 narrow/wide strings, compared with my own encoder (L built from the ISO element-width table, 2-of-5 from weights 1-2-4-7-0) | all equal. The test tables are independent of the module, not copied from it. |
+
+### Mutation probes (re-run, each restored; tree clean afterwards)
+
+- **My original 11 V01 probes: all killed now.** Earlier the M4, M5, M7, M8, M9, M10 and M11
+  probes survived; they no longer do.
+- **Three new probes, all killed:**
+  - going back to the old wrap arc (without the bearer frame);
+  - removing the `gtin_reserved` refusal;
+  - swapping the arc axes.
+- **Single-character sweep, done in process:** I replaced each table with a mutant and re-ran
+  the three reference-pattern tests. 0 survivors:
+  - `_L`: 70 mutants
+  - `_G`: 70 mutants
+  - `_R`: 70 mutants
+  - `_EAN13_PARITY`: 60 mutants
+  - `_ITF`: 50 mutants
+
+### Status of the V01 findings
+
+| Finding | Status |
+|---|---|
+| MEDIUM-1 encoding tables not pinned | **Closed.** 13 GTIN-13s with leading digits 0-9 are tested; the test asserts that every L/G/R code is used. Hard-coded reference patterns for UPC-A and EAN-8; ITF-14 sequences for 15400141288763 and 09590000000007 (all ten digits). |
+| MEDIUM-2 ERP contract citation | **Closed.** "Contract 1.3.0" is removed. The doc and docstring now say `data.barcode` is an assumption pending the ERP `ProductGS1Config` contract (row 091), and that `barcode_type`/`packaging_level` are not read. |
+| LOW-1 GS1 quiet-zone checks not tested | **Closed.** One test covers the projected picket-fence gap: 2.4 mm lay-flat is seen as 2.264 mm, below 7X, so the check fails on the `projected_front_mm` basis. Another covers ladder quiet zones along panel y. |
+| LOW-2 ITF-14 arc without the bearer frame | **Closed.** `gs1_placement.py:364` now uses `overall_mm[1 if ladder else 0]` (76.204 mm, 10.9 deg in the test). |
+| LOW-3 nominal `Gtin` guard | **Open, disclosed** in the doc Limits. Acceptable for LOW. |
+| LOW-4 all-zero GTIN | **Closed.** `gtin_reserved` at `gs1_placement.py:125-126`; tested for 13 and 8 digits. |
+| LOW-5 provenance overwritten by data keys | **Open, disclosed** in the doc Limits. The cause is pre-existing in `erp_sync`. Acceptable for LOW; a follow-up belongs to `erp_sync`. |
+| LOW-6 no space reserved for HRI/guards | **Closed** with a doc note in Limits. |
+
+### New observations: none blocking
+
+- The ladder arc now also includes the ITF-14 bearer bars (`overall_mm[1]` = bar height +
+  2 x bearer). This is consistent and conservative.
+- The `gtin_reserved` check runs before the check-digit check, so an all-zero value gets the
+  more specific code. Correct.
+
+### Limits
+
+Same as V01. Additionally, CI Python Quality was not complete at this head when this section
+was written.
