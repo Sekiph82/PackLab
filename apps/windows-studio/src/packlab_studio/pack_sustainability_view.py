@@ -53,6 +53,8 @@ _COLUMNS = (
     "Mass source",
     "Touches product",
     "Recycled content (%)",
+    "Grade",  # PL-0499 engineering material fields, as declared
+    "Colour",
 )
 _SOURCES = {
     MassSource.WEIGHED: "Weighed",
@@ -95,7 +97,10 @@ class PackSustainabilityView(QWidget):
         self.components.setObjectName("packlab.sustainability.components")
         self._grid = QGridLayout(self.components)
         for col, text in enumerate(_COLUMNS):
-            self._grid.addWidget(QLabel(tr(text)), 0, col)
+            header = QLabel(tr(text))
+            header.setWordWrap(True)  # long Turkish headers take two lines, not a scrollbar
+            self._grid.addWidget(header, 0, col)
+        self._grid.setColumnStretch(0, 1)  # spare width goes to the component name
         self._grid.setColumnStretch(0, 1)
         self._cells: list[tuple[QWidget, ...]] = []
         self.add_button = QPushButton(tr("Add component"))
@@ -176,6 +181,12 @@ class PackSustainabilityView(QWidget):
         for value, text in _SOURCES.items():
             source.addItem(tr(text), str(value))
         source.setCurrentIndex(max(0, source.findData(c.get("mass_source", "WEIGHED"))))
+        for combo in (material, source):  # not as wide as the longest choice: fits 1280 px
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(8)
+        name.setMinimumWidth(90)
         contact = QCheckBox()
         contact.setChecked(bool(c.get("product_contact", False)))
         recycled = QDoubleSpinBox()
@@ -184,12 +195,19 @@ class PackSustainabilityView(QWidget):
         recycled.setSpecialValueText(tr("not declared"))
         pct = c.get("recycled_content_pct")
         recycled.setValue(_NOT_DECLARED if pct is None else float(pct))
+        grade = QLineEdit(str(c.get("material_grade") or ""))
+        grade.setPlaceholderText(tr("e.g. blow moulding"))
+        colour = QLineEdit(str(c.get("colour") or ""))
+        colour.setPlaceholderText(tr("e.g. natural"))
+        for field in (grade, colour):
+            field.setMaxLength(80)
         remove = QPushButton(tr("Remove"))
-        cells = (name, material, mass, units, source, contact, recycled, remove)
+        cells = (name, material, mass, units, source, contact, recycled, grade, colour, remove)
         self._cells.append(cells)
         remove.clicked.connect(lambda: self.remove_component(self._cells.index(cells)))
         self._place_rows()
-        name.textChanged.connect(self.recompute)
+        for field in (name, grade, colour):
+            field.textChanged.connect(self.recompute)
         for combo in (material, source):
             combo.currentIndexChanged.connect(self.recompute)
         for spin in (mass, units, recycled):
@@ -202,7 +220,7 @@ class PackSustainabilityView(QWidget):
         return len(self._cells)
 
     def cell(self, row: int, col: int) -> QWidget:
-        """Column ``col`` (see ``_COLUMNS``; 7 = the row's Remove button) of row ``row``."""
+        """Column ``col`` (see ``_COLUMNS``; 9 = the row's Remove button) of row ``row``."""
         return self._cells[row][col]
 
     def remove_component(self, row: int) -> None:
@@ -242,6 +260,8 @@ class PackSustainabilityView(QWidget):
                     "mass_source": cast(QComboBox, cell(row, 4)).currentData(),
                     "product_contact": cast(QCheckBox, cell(row, 5)).isChecked(),
                     "recycled_content_pct": None if pct < 0.0 else pct,  # below 0: not declared
+                    "material_grade": cast(QLineEdit, cell(row, 7)).text().strip() or None,
+                    "colour": cast(QLineEdit, cell(row, 8)).text().strip() or None,
                 }
             )
         return out

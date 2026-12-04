@@ -81,11 +81,14 @@ def test_estimated_mass_is_shown_but_not_releasable(app: QApplication, tmp_path:
 
 def test_save_and_open_round_trip(app: QApplication, tmp_path: Path) -> None:
     view = _view(tmp_path)
-    view.add_component(BOTTLE)
+    view.add_component({**BOTTLE, "material_grade": "blow moulding", "colour": "natural"})
     view.add_component({**CAP, "recycled_content_pct": 10.0})
     view.recyclability.setText("PP-5 cap, HDPE-2 body")
     view.save_button.click()
     saved = json.loads((tmp_path / "decl.json").read_text("utf-8"))
+    bottle, cap = saved["components"]
+    assert (bottle["material_grade"], bottle["colour"]) == ("blow moulding", "natural")  # PL-0499
+    assert (cap["material_grade"], cap["colour"]) == (None, None)  # empty = not declared
     assert saved["revision_id"] == view.figures["revision_id"]  # type: ignore[index]
     assert saved["erp_sustainability"] == view.erp_block
     assert "Declaration saved" in view.status.text()
@@ -93,6 +96,7 @@ def test_save_and_open_round_trip(app: QApplication, tmp_path: Path) -> None:
     other = _view(tmp_path)
     other.open_button.click()
     assert other.figures == view.figures
+    assert (other.cell(0, 7).text(), other.cell(0, 8).text()) == ("blow moulding", "natural")
     assert "Declaration opened" in other.status.text()
 
     (tmp_path / "bad.json").write_text('{"contract": "something-else"}', "utf-8")
@@ -105,7 +109,7 @@ def test_remove_selected_row(app: QApplication, tmp_path: Path) -> None:
     view = _view(tmp_path)
     view.add_component(BOTTLE)
     view.add_component(CAP)
-    view.cell(0, 7).click()  # the first row's Remove button
+    view.cell(0, 9).click()  # the first row's Remove button
     assert view.row_count() == 1 and view.figures is not None
     assert view.figures["pack_mass_g"] == 3.0
 
@@ -179,6 +183,12 @@ def test_open_refuses_a_non_text_recyclability_class(app: QApplication, tmp_path
     [
         (PackComponent("bottle", "Bottle", "HDPE", 30.125, "WEIGHED", True), None),
         (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, units_per_pack=2**31), None),
+        # PL-0499 (review PL0499_STUDIO_V01 LOW-2): what the page cannot show is refused
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, material_code="M-1"), None),
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, material_grade=" x "), None),
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, material_grade=""), None),
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, colour=5), None),  # type: ignore[arg-type]
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, colour="x" * 81), None),
     ],
 )
 def test_open_refuses_values_the_page_cannot_show_exactly(
@@ -217,16 +227,16 @@ def test_every_row_input_is_a_named_widget_reachable_by_accessibility(
     view = _view(tmp_path)
     view.add_component(BOTTLE)
     view.add_component(CAP)
-    view.cell(0, 7).click()
+    view.cell(0, 9).click()
     for row in range(view.row_count()):
-        for col in range(8):
+        for col in range(10):
             widget = view.cell(row, col)
             assert widget.objectName() == f"packlab.sustainability.r{row}.c{col}"
             assert widget.accessibleName().endswith(f" {row + 1}")
             parent = widget.parentWidget()
             assert parent is view.components  # a plain child of the group, not a table cell
     assert view.cell(0, 0).text() == "Cap"
-    assert isinstance(view.cell(0, 7), QWidget)
+    assert isinstance(view.cell(0, 9), QWidget)
 
 
 def test_removed_rows_vanish_at_once_and_tab_follows_the_rows(
@@ -239,7 +249,7 @@ def test_removed_rows_vanish_at_once_and_tab_follows_the_rows(
     removed = view.cell(0, 0)
     view.remove_component(0)
     assert removed.isHidden()  # before the deferred delete runs
-    expected = [view.cell(r, c) for r in range(view.row_count()) for c in range(8)]
+    expected = [view.cell(r, c) for r in range(view.row_count()) for c in range(10)]
     wanted = set(map(id, expected))
     chain, widget = [], view.recyclability.nextInFocusChain()
     while widget is not view.add_button:
@@ -247,3 +257,18 @@ def test_removed_rows_vanish_at_once_and_tab_follows_the_rows(
             chain.append(widget)
         widget = widget.nextInFocusChain()
     assert chain == expected
+
+
+def test_grade_and_colour_edits_recompute_and_are_trimmed(
+    app: QApplication, tmp_path: Path
+) -> None:
+    """Review PL0499_STUDIO_V01 LOW-1: editing only grade/colour updates the revision."""
+    view, _ = _saved(tmp_path)
+    before = view.figures
+    assert before is not None
+    view.cell(0, 7).setText("  blow moulding  ")
+    after = view.figures
+    assert after is not None and after["revision_id"] != before["revision_id"]
+    assert after["components"][0]["material_grade"] == "blow moulding"  # type: ignore[index]
+    view.cell(0, 8).setText("natural")
+    assert view.figures is not None and view.figures["revision_id"] != after["revision_id"]
