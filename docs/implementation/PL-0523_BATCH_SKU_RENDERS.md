@@ -44,10 +44,16 @@ python -m packlab_core.blender_batch_render items.json OUT [--preset shelf ...] 
 
 `items.json` has the form `{"items": [{"sku_id", "sku_revision_id", "scene_folder"}]}`. A relative `scene_folder` is resolved against the folder that contains `items.json`.
 
+## Studio
+
+Labels > **Batch render SKUs (Blender)...** opens a dialog (`packlab_studio.batch_render_dialog`) that needs no open Design Model. The owner adds one prepared scene folder per SKU (a folder holding `blender_scene_manifest.json`, as Render mockup writes), types each row's packaging-library SKU ID and SKU revision, ticks the presets, chooses an empty export folder and, optionally, the zip. The batch runs `run_batch_renders` on a worker thread at 640 px and 16 samples (as Render mockup) with a 600 s limit per render, with a progress bar and a Jobs-panel entry. Cancel stops before the next render and kills a running Blender process; the batch ends as `CANCELLED`, and finished renders are kept. Closing the dialog also cancels. When the batch ends, the dialog shows its status, the count of rendered images and the failures grouped by error code. Without Blender it shows the same message as Render mockup and creates nothing.
+
+The real-render evidence is in `coordination/sessions/M21-C001/PL0523_REAL_RENDER_EVIDENCE.md`.
+
 ## Out of scope
 
 - Uploading to any service. The hand-off is a local folder or zip only.
 - Brand Vault and ERP DAM integration.
 - Background or shelf scenery.
-- A Studio batch entry. Render mockup works on the one open Design Model, so a multi-SKU batch has no natural place next to it.
+- Picking SKUs from the packaging library. The library has no link from a SKU to a scene folder, so the owner types the SKU ID and revision for each row.
 - Colour-managed or print-proof output.
