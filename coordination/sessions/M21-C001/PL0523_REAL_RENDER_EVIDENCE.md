@@ -41,9 +41,32 @@ python -m packlab_core.blender_batch_render <scratch>/items.json <scratch>/dam \
 - **First attempt:** this used 1024 px with 32 samples and the core's 300 s per-render timeout. The dialog reported `Batch COMPLETED_WITH_FAILURES: 0 of 1 rendered ... Failures by error code: blender_render_timed_out ×1` after 302.9 s. The timeout killed Blender, and no blender.exe was left running. This is real evidence that the failure-by-code display works. Because of it, the dialog now uses Render mockup's 640 px and 16 samples, with a 600 s limit per render.
 - **Second attempt (640 px, 16 samples, 600 s limit):** the dialog reported `Batch COMPLETED: 1 of 1 rendered into <scratch>\ui-dam.` The elapsed time was 302.2 s from Run to done; the source Studio ran alone. SKU id `jar-50x85-mockup` came from the folder name, which the dialog fills in by default. The preset was `studio-white`, 640 x 640, 16 samples. The PNG SHA-256 is `bd07a146635132d3aef514dc9049d4264756b4168ec0875750996e6a8092d73b` (174813 bytes). It matches the manifest, the build hash is `d13f752e3b9c` and `packlab_commit` is `3cb4ce19...`. The `dam_manifest.json` SHA-256 is `0f3f39d1ee675db107acc9077248d690c899271aaf04e6a1510105c7f0e9ce69`. The PNG was opened and shows the clear-PET jar with the red wrap band on a transparent background. The SVG's blue dot is not visible from the front in either run; it sits at the label's left edge, near the seam. No blender.exe was left running.
 
+## Provenance of the code that ran, and how to reproduce it
+
+- **Run 1** ran the merged core CLI at base `3cb4ce19`. The scene folders were prepared with the merged `prepare_mockup`.
+- **Run 2** ran **uncommitted** dialog code. That code is the working copy of `batch_render_dialog.py` and its Labels button, before commit `984a1902`; the second attempt ran it with the 640 px / 600 s change. The `packlab_commit` value `3cb4ce19…` in Run 2's manifests is the base commit, not the code that ran. The dialog takes this value from `git rev-parse HEAD` of the source checkout. Later review fixes (V01: the cancel race, Jobs progress) were not re-run against real Blender.
+- The helper scripts were not committed. They were kept in `.claude/scratch` and deleted afterwards. To reproduce the run:
+  - **`prep_real.py <scratch>`:** creates a `QApplication`. For each jar (50x85 mm with `material-pet-clear-visual`, and 90x70 mm with the default material) it does the following:
+    - writes `nominal_jar_design_document(height_mm, diameter_mm, created_at_utc="2026-12-04T00:00:00Z")`;
+    - `DesignWorkbench.open_document`;
+    - `add_label_zone(suggest_label_zone(WRAP))`;
+    - `import_artwork` with the SVG `<svg width=200 height=40><rect fill=#d22/><circle cx=20 cy=20 r=15 fill=#22d/></svg>`, which is the same as `tests/studio/test_labels_export_library.py::SVG`;
+    - `prepare_mockup(<scratch>/scenes/<name>)`.
+
+    It then writes `items.json` with `sku_id` set to `sku:synthetic-<name>` and `sku_revision_id` set to `synthetic-sku-rev:<name>`.
+  - **`ui_real.py <scratch> <scene folder>`:** works offscreen. It does the following:
+    - builds `StudioMainWindow`;
+    - runs `navigation_panel.select_route(Route.LABELS)`;
+    - replaces `labels.choose_directory` with the scene folder, then `<scratch>/ui-dam`;
+    - clicks `packlab.labels.batch-render` and then `packlab.batch.add`;
+    - sets row 0's SKU revision to `synthetic-sku-rev:ui`;
+    - unticks `shelf` and `hand-held`;
+    - clicks `packlab.batch.export` and then `packlab.batch.run`;
+    - calls `processEvents` until the batch is no longer running, then prints the elapsed time, the status text and the batch status.
+
 ## Limits
 
 - The renders are visual only, not dimensional truth, and the inputs are synthetic jars, not POVU or factory parts.
 - EEVEE is slow on this machine: about 2 minutes per 512 px render and about 5 minutes per 640 px render in the Studio. The 1024 px x 32 samples attempt timed out at 300 s. Large batches will take hours. They run one at a time and can be cancelled. The 600 s limit per render may still be too short on slower machines; in that case the render fails as `blender_render_timed_out` and the batch continues.
-- Cancel was not exercised against a real Blender process; only the offscreen tests with a mocked executor and the runner check cover it. The timeout-kill path was exercised for real in the first Run 2 attempt.
+- Cancel was not exercised against a real Blender process. The offscreen tests cover it: they kill a real sleeping Python child process, cover the cancel-before-handle race and close the dialog mid-run. The timeout-kill path was exercised with real Blender in the first Run 2 attempt.
 - The offscreen Qt platform has no fonts, so dialog grabs show glyph boxes. Run 2 checks the behaviour and the status text, not the visual look.

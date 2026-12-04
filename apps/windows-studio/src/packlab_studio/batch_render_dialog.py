@@ -273,6 +273,8 @@ class BatchRenderDialog(QDialog):
             creationflags=NO_WINDOW,
         )
         self._process = process
+        if self._cancelled.is_set():  # Cancel landed before the handle was stored
+            process.kill()
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -318,11 +320,12 @@ class BatchRenderDialog(QDialog):
 
     def _show_progress(self, index: int, what: str) -> None:
         self.progress.setValue(index)
-        self.status.setText(
-            tr("Rendering {what} ({number} of {total})…").format(
-                what=what, number=index + 1, total=self.progress.maximum()
-            )
+        text = tr("Rendering {what} ({number} of {total})…").format(
+            what=what, number=index + 1, total=self.progress.maximum()
         )
+        self.status.setText(text)
+        if self.job_manager is not None and self._job_id is not None:
+            self.job_manager.update_progress(self._job_id, index / self.progress.maximum(), text)
 
     def _done(self, result: object) -> None:
         self.run_button.setEnabled(True)

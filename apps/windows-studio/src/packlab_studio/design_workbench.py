@@ -607,6 +607,8 @@ class MockupJob:
             creationflags=NO_WINDOW,
         )
         self._process = process
+        if self.cancelled:  # cancel() landed before the handle was stored
+            process.kill()
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
