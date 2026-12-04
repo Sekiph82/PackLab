@@ -4,7 +4,9 @@ Each component carries its engineering material fields, whether it touches the p
 declared mass with the source of that mass. The pack figures (pack-to-product ratio, material
 mass split, mass-weighted recycled content) are arithmetic on those declarations; they are
 never more certain than their weakest input, so any estimated mass marks the result ESTIMATE.
-Chemical compatibility with the product is FormuLab's, not decided here.
+Chemical compatibility with the product is FormuLab's, not decided here. A recyclability
+class (PL-0522) is whatever the engineer declares for the pack; it is never inferred from the
+materials here and is not a certification.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -104,9 +107,24 @@ class PackComponent:
 
 
 def pack_sustainability(
-    components: list[PackComponent], product_net_mass_g: float
+    components: list[PackComponent],
+    product_net_mass_g: float,
+    *,
+    recyclability_class: str | None = None,
 ) -> dict[str, object]:
-    """Figures for one sales pack holding ``product_net_mass_g`` of product."""
+    """Figures for one sales pack holding ``product_net_mass_g`` of product.
+
+    ``recyclability_class`` is the declared class for the whole pack (free text, 1..40
+    characters after stripping, e.g. ``"HDPE-2"``); omitted, the figures carry no class.
+    """
+    if recyclability_class is not None:
+        if not isinstance(recyclability_class, str):
+            raise PackSustainabilityError("recyclability_class_must_be_text")
+        recyclability_class = recyclability_class.strip()
+        if not 1 <= len(recyclability_class) <= 40:
+            raise PackSustainabilityError("recyclability_class_must_be_1_to_40_characters")
+        if any(unicodedata.category(ch) == "Cc" for ch in recyclability_class):
+            raise PackSustainabilityError("recyclability_class_must_be_printable_text")
     if not components:
         raise PackSustainabilityError("components_required")
     if len({c.component_id.strip() for c in components}) != len(components):
@@ -146,6 +164,8 @@ def pack_sustainability(
         "figure_status": "ESTIMATE" if estimated else "DECLARED",
         "note": "Arithmetic on declared inputs; not an LCA, EPR filing or certified claim.",
     }
+    if recyclability_class is not None:  # absent when undeclared: earlier revision ids hold
+        result["recyclability_class"] = recyclability_class
     result["revision_id"] = (
         "pack-sustainability:"
         + hashlib.sha256(
@@ -161,6 +181,7 @@ def erp_sustainability(figures: dict[str, object]) -> dict[str, object]:
     Recycled content goes out only when every gram of the pack is declared: the declared-mass
     percentage would overstate the pack when undeclared components exist, so it is then omitted
     (the contract key is optional). Estimated masses are refused; a release is not an estimate.
+    A declared recyclability class is passed through as declared.
     """
     if figures.get("contract") != PACK_SUSTAINABILITY_CONTRACT:
         raise PackSustainabilityError("not_pack_sustainability_figures")
@@ -172,6 +193,8 @@ def erp_sustainability(figures: dict[str, object]) -> dict[str, object]:
     assert isinstance(components, list)
     if all(c["recycled_content_pct"] is not None for c in components):
         out["recycled_content_percent"] = figures["recycled_content_pct_of_declared_mass"]
+    if "recyclability_class" in figures:
+        out["recyclability_class"] = figures["recyclability_class"]
     return out
 
 
