@@ -19,4 +19,14 @@ Lawyer items: copyright holder vs entity and written grant; conveying to the POV
 Public/factory/installer release remains BLOCKED pending genuine legal review.
 
 ## Fixes (coordinator, same PR)
-F1 GitHub ToS carve-out added; F2 explicit internal-use grant to the POVU organisation and owner-authorised personnel on owner-controlled/managed computers; F3 register reference fixed, owner identity/entity stated as not verified, scope aligned with and pointing to the installer notice; matrix gap row added. F6/F7 and lawyer items left open (owner/legal). Fixes not re-reviewed by the reviewer.
+F1 GitHub ToS carve-out added; F2 explicit internal-use grant to the POVU organisation and owner-authorised personnel on owner-controlled/managed computers; F3 register reference fixed, owner identity/entity stated as not verified, scope aligned with and pointing to the installer notice; matrix gap row added. F6/F7 and lawyer items left open (owner/legal).
+
+## Fix verification (V01-R1)
+Reviewer re-checked head 40630c52 (diff fe82246c..40630c52: LICENSE, register matrix row, this record) on 2026-12-04.
+- F1 RESOLVED: LICENSE:20-24 adds the GitHub ToS carve-out (viewing and forking on GitHub); "No other licence is granted".
+- F2 RESOLVED: LICENSE:13-17 explicitly permits the POVU organisation and owner-authorised personnel to use, copy and modify PackLab for internal operations only, on owner-controlled/managed computers.
+- F3 RESOLVED: LICENSE:7-11 points to the register; LICENSE:3-5 states owner legal name/entity are not stated or verified; LICENSE:17-18 references and aligns with tools/packaging/windows_licenses/PackLab-PROPRIETARY-INTERNAL-USE.txt.
+- Matrix gap: new register matrix row (internal use by a separate organisation/company) is accurate and lists the lawyer items.
+- No new issue introduced; no accidental grant, no false claim, no third-party licence overridden; no secrets in the record.
+- Personal name: 0 hits in the 40630c52 tree and the new commit message. F6 note stands.
+Verdict V01-R1: PASS (F1-F3). F6/F7 and the lawyer items remain open: EXTERNAL_PENDING_REVIEW. Public/factory/installer release remains BLOCKED pending genuine legal review. Not legal advice.
