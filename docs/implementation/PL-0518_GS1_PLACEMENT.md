@@ -11,16 +11,26 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
    (EAN13 | UPC_A | ITF14 | GS1_128 | GS1_DATAMATRIX | CODE128 | QR_CODE), `packaging_level`
    (UNIT | INNER_PACK | CARTON | PALLET), `carton_gtin`, `pallet_gtin`, `is_active`. It arrives
    through the change feed and snapshots like every entity (`erp_sync` needed no change).
-   `gtin_from_projection(projection, sku)` reads the active ERP `product` whose `sku` (or record
-   id) matches, then the one projection-active `product_barcode` record with that `product_id`
-   and `is_active` true. The GTIN field follows `packaging_level`: UNIT → `gtin`, CARTON →
-   `carton_gtin`, PALLET → `pallet_gtin`; INNER_PACK has no GTIN field and is refused. The
-   symbology is the recorded `barcode_type` (EAN13 → EAN-13, UPC_A → UPC-A, ITF14 → ITF-14);
-   the GTIN length is only a consistency check and is never used to choose the symbol. ERP
-   rule: when a `product_barcode` record exists, consumers do not infer the symbology from the
-   GTIN length. `product.data.barcode` (1.3.x) is not read: a product without a record is
+   `gtin_from_projection(projection, sku, level=None)` reads the active ERP `product` whose
+   `sku` (or record id) matches, then the one projection-active `product_barcode` record with
+   that `product_id` and `is_active` true. The GTIN is always `data.gtin` and the symbology is
+   always `data.barcode_type` (EAN13 → EAN-13, UPC_A → UPC-A, ITF14 → ITF-14). Source: the
+   pinned 1.4.0 schema text (`$defs.entity.description`): "data.gtin (GS1 GTIN of the unit, may
+   be null), data.barcode_type (symbology of that GTIN …) … data.carton_gtin and
+   data.pallet_gtin (GTIN-14, may be null) … Consumers must not infer the symbology from the
+   GTIN length when a product_barcode record exists." So `barcode_type` belongs to `gtin`
+   only; `carton_gtin` and `pallet_gtin` have no recorded symbology and are never read.
+   `packaging_level` does not pick a field: it says which trade-item level `data.gtin` is and
+   is reported. A caller may pass `level` (CLI `--level`) to ask for one level's symbol; any
+   level other than the record's own `packaging_level` is refused with
+   `symbology_not_recorded_for_level:<level>` (ERP would need a per-level symbology, a 1.x
+   additive field). Every contract level, INNER_PACK included, is accepted for the record's own
+   `gtin` + `barcode_type`: ERP's `ProductGS1Config` row describes one trade item, and its
+   `packaging_level`, `gtin` and `barcode_type` describe that same item, so an INNER_PACK row's
+   `gtin` is the inner pack's GTIN with its own symbology; nothing is inferred. The GTIN length
+   is only a consistency check and is never used to choose the symbol. `product.data.barcode` (1.3.x) is not read: a product without a record is
    refused, never drawn from `data.barcode`. The result keeps its provenance: the GTIN field
-   (`erp_projection:product_barcode.data.gtin` / `.carton_gtin` / `.pallet_gtin`), the
+   (`erp_projection:product_barcode.data.gtin`), the
    barcode_type source (`erp_projection:product_barcode.data.barcode_type`), the ERP
    `barcode_type` value, the packaging level, and the product and barcode record ids and
    versions, all in `Gs1Placement.as_dict()` and the CLI output. PackLab never invents or
@@ -62,7 +72,7 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
    `svg_fragment()` (a `<g>` of `<rect>`s) are in dieline mm, the coordinates
    `label_dieline_svg` writes, so the fragment can be inserted into that SVG.
 7. **CLI.** `python -m packlab_core.gs1_placement --projection PATH --company ID --sku SKU
-   [--magnification M]` prints the GTIN, symbology and size from a saved projection; exit 2 with
+   [--magnification M] [--level LEVEL]` prints the GTIN, symbology and size from a saved projection; exit 2 with
    the refusal code. Placement needs a dieline object and is a core API only. There is no Studio
    entry: Labels has no barcode/print-fit panel to extend (print_fit is not in Studio either).
 
@@ -73,9 +83,11 @@ that SKU), `erp_product_ambiguous_in_projection`, `erp_barcode_record_missing` (
 `product_barcode` record for the product, e.g. 1.3.x data), `erp_barcode_record_ambiguous`,
 `symbology_not_supported:<type>` (GS1_128, GS1_DATAMATRIX, CODE128, QR_CODE),
 `barcode_type_invalid` (missing or outside the contract list),
-`packaging_level_not_supported:<level>` (INNER_PACK or missing), `gtin_does_not_match_barcode_type`
-(digit count differs from the recorded type), `gtin_missing_in_erp_projection` (the level's GTIN
-is null/empty, or a placement given a GTIN that was not read from the projection),
+`packaging_level_invalid` (missing or outside the contract list),
+`symbology_not_recorded_for_level:<level>` (a symbol asked for a level other than the record's
+own), `gtin_does_not_match_barcode_type` (digit count differs from the recorded type),
+`gtin_missing_in_erp_projection` (`data.gtin` is null/empty, also when only `carton_gtin` /
+`pallet_gtin` are set, or a placement given a GTIN that was not read from the projection),
 `symbology_missing` / `symbology_invalid` (raw `gs1_symbol` call without a valid symbology),
 `gtin_reserved` (all zeros), `gtin_characters_invalid` (non-digit, non-ASCII, or a number instead of a string — a number
 loses leading zeros), `gtin_length_invalid`, `gtin_check_digit_invalid`,
@@ -112,13 +124,12 @@ all ten parity rows, UPC-A 036000291452, EAN-8 96385074, ITF-14 15400141288763 a
   (GS1 DataMatrix, GS1 QR, GS1-128) are out of scope.
 - Known, not fixed (review V01 LOW-3): `Gtin` is a public dataclass, so the "projection GTIN
   only" guard is nominal (a caller can construct one).
-- Fixed (review V01 LOW-5): `erp_sync.records_of` now puts the projection key's `record_id` and
-  `version` after the ERP data, so data keys of those names no longer change the reported ids.
-- Contract reading (not stated by the contract itself): the contract describes `barcode_type`
-  as the symbology of the unit `gtin`; for a CARTON or PALLET record PackLab applies it to
-  `carton_gtin` / `pallet_gtin` (ERP lead rule for this task). A CARTON record with EAN13 and a
-  GTIN-14 carton GTIN is refused, not shortened to 13 digits. `product.data.barcode` is not
-  cross-checked against `product_barcode.gtin`.
+- Fixed (review V01 LOW-5, V02 LOW-1): `erp_sync.records_of` returns the feed metadata as
+  `feed_record_id` and `feed_version`, set after the ERP data. Payload keys can neither change
+  the reported ids nor be hidden by them (supplier_price keeps its own `version`).
+- Carton and pallet symbols cannot be placed until ERP records a symbology for
+  `carton_gtin` / `pallet_gtin`. `product.data.barcode` is not cross-checked against
+  `product_barcode.gtin`.
 - Coordinates are the dieline's `mm_unverified`; physical accuracy depends on the Design Model.
 - Wrap limit is the PackLab practice value; GS1 placement guidance (which side, distance from
   edges on a pack) is not checked beyond the panel.

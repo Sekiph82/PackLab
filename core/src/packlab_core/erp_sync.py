@@ -206,12 +206,15 @@ class _single_writer:  # noqa: N801 - used as a context manager
 def records_of(
     projection: FeedProjection, entity: str, *, active_only: bool = True
 ) -> list[dict[str, Any]]:
-    """Current ERP records of one entity (e.g. ``packaging_item``) from the projection.
+    """Current ERP records of one entity (e.g. ``packaging_item``) from the projection: the
+    ERP ``data`` fields plus the feed metadata ``feed_record_id`` and ``feed_version``. Those two
+    names are PackLab's, so they never hide a payload field (e.g. supplier_price ``version``)
+    and payload fields never overwrite them.
 
     With ``active_only=False`` deactivated records appear only if PackLab saw them before their
     tombstone through the feed; a snapshot carries only records that are active."""
     return [
-        {**value["data"], "record_id": record_id, "version": value["version"]}  # key wins
+        {**value["data"], "feed_record_id": record_id, "feed_version": value["version"]}
         for (kind, record_id), value in sorted(projection.records.items())
         if kind == entity and (value["active"] or not active_only)
     ]
