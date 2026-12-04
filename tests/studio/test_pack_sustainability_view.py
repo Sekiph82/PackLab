@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
+from PySide6.QtWidgets import QAbstractButton, QApplication, QGroupBox, QLabel, QWidget
 
 from packlab_core.pack_sustainability import PackComponent, erp_sustainability, pack_sustainability
 from packlab_studio import i18n
@@ -65,7 +65,7 @@ def test_page_matches_core_figures_and_release_block(app: QApplication, tmp_path
     assert "Pack mass: 33.00 g" in view.summary.text()
     assert "HDPE-2" in view.release.text()
 
-    view.table.cellWidget(1, 6).setValue(0.0)  # 0 % is a declaration, not "not declared"
+    view.cell(1, 6).setValue(0.0)  # 0 % is a declaration, not "not declared"
     assert view.erp_block is not None and view.erp_block["recycled_content_percent"] == 22.73
 
 
@@ -75,7 +75,7 @@ def test_estimated_mass_is_shown_but_not_releasable(app: QApplication, tmp_path:
     assert view.figures is not None and view.figures["figure_status"] == "ESTIMATE"
     assert view.erp_block is None
     assert "weighed or supplier-declared" in view.release.text()
-    view.table.cellWidget(0, 2).setValue(0.0)
+    view.cell(0, 2).setValue(0.0)
     assert view.figures is None and "greater than zero" in view.summary.text()
 
 
@@ -98,16 +98,15 @@ def test_save_and_open_round_trip(app: QApplication, tmp_path: Path) -> None:
     (tmp_path / "bad.json").write_text('{"contract": "something-else"}', "utf-8")
     bad = PackSustainabilityView(lambda *_: None, lambda *_: str(tmp_path / "bad.json"))
     bad.open_button.click()
-    assert "Cannot open" in bad.status.text() and bad.table.rowCount() == 0
+    assert "Cannot open" in bad.status.text() and bad.row_count() == 0
 
 
 def test_remove_selected_row(app: QApplication, tmp_path: Path) -> None:
     view = _view(tmp_path)
     view.add_component(BOTTLE)
     view.add_component(CAP)
-    view.table.selectRow(0)
-    view.remove_button.click()
-    assert view.table.rowCount() == 1 and view.figures is not None
+    view.cell(0, 7).click()  # the first row's Remove button
+    assert view.row_count() == 1 and view.figures is not None
     assert view.figures["pack_mass_g"] == 3.0
 
 
@@ -118,7 +117,7 @@ def test_page_texts_are_translated(app: QApplication, tmp_path: Path) -> None:
     texts = {title, description}
     texts |= {lbl.text() for lbl in view.findChildren(QLabel) if lbl.text()}
     texts |= {b.text() for b in view.findChildren(QAbstractButton) if b.text()}
-    texts |= {view.table.horizontalHeaderItem(c).text() for c in range(view.table.columnCount())}
+    texts |= {g.title() for g in view.findChildren(QGroupBox)}
     texts -= {view.summary.text(), view.release.text(), view.status.text()}
     assert texts - set(i18n.TURKISH) == set()
     for code in ("components_required", "estimated_mass_not_releasable"):
@@ -161,7 +160,7 @@ def test_open_refuses_bad_or_edited_files_and_keeps_the_page(
     before = view.figures
     view.open_button.click()
     assert "Cannot open" in view.status.text() and message in view.status.text()
-    assert view.table.rowCount() == 1 and view.figures == before
+    assert view.row_count() == 1 and view.figures == before
     view.product_mass.setValue(250.0)  # the page still works
     assert view.figures is not None
 
@@ -192,7 +191,7 @@ def test_open_refuses_values_the_page_cannot_show_exactly(
     before = view.figures
     view.open_button.click()
     assert "cannot show exactly" in view.status.text()
-    assert view.table.rowCount() == 1 and view.figures == before
+    assert view.row_count() == 1 and view.figures == before
 
 
 def test_units_negative_pct_whitespace_class_and_stale_status(
@@ -200,12 +199,31 @@ def test_units_negative_pct_whitespace_class_and_stale_status(
 ) -> None:
     view, _ = _saved(tmp_path)
     assert "Declaration saved" in view.status.text()
-    view.table.cellWidget(1, 3).setValue(2)  # two caps per pack (review V01 LOW-2)
+    view.cell(1, 3).setValue(2)  # two caps per pack (review V01 LOW-2)
     assert view.status.text() == ""  # the saved line belonged to the earlier inputs
     assert view.figures is not None and view.figures["pack_mass_g"] == 36.0
-    view.table.cellWidget(1, 6).setValue(-0.5)  # below 0 is "not declared" (LOW-1)
+    view.cell(1, 6).setValue(-0.5)  # below 0 is "not declared" (LOW-1)
     assert view.figures is not None
     assert view.figures["components"][1]["recycled_content_pct"] is None  # type: ignore[index]
     view.recyclability.setText("   ")
     assert view.figures is not None and "recyclability_class" not in view.figures
     assert "Recyclability class: not declared" in view.summary.text()
+
+
+def test_every_row_input_is_a_named_widget_reachable_by_accessibility(
+    app: QApplication, tmp_path: Path
+) -> None:
+    """Real-app check: QTableWidget cell widgets were invisible to UI Automation."""
+    view = _view(tmp_path)
+    view.add_component(BOTTLE)
+    view.add_component(CAP)
+    view.cell(0, 7).click()
+    for row in range(view.row_count()):
+        for col in range(8):
+            widget = view.cell(row, col)
+            assert widget.objectName() == f"packlab.sustainability.r{row}.c{col}"
+            assert widget.accessibleName().endswith(f" {row + 1}")
+            parent = widget.parentWidget()
+            assert parent is view.components  # a plain child of the group, not a table cell
+    assert view.cell(0, 0).text() == "Cap"
+    assert isinstance(view.cell(0, 7), QWidget)
