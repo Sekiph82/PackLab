@@ -82,7 +82,7 @@ row_id,title,owner_system,status,task_ids,evidence
 81,Packaging Measurement,PackLab,partial,PL-0202..PL-0219 (checked); PL-0068; PL-0220..PL-0224; PL-0387; PL-0446; PL-0501,"every dimension METRIC_UNVERIFIED; PL-0501 software calibration support in progress (printable mat reachable from Studio/CLI; one-photo mat check; result always METRIC_UNVERIFIED) and PL-0387/PL-0446 have open software parts; physical acceptance stays externally gated (printer, caliper; docs/calibration/verification-records/2026-10-04-a4-owner-print-v01.md REJECTED_MARKER_ENCODING)"
 82,Label Design Studio,PackLab (geometry) / FormuLab (content),partial,PL-0310..PL-0317 (checked); PL-0497; PL-0487; PL-0475; PL-0511,"sleeve labels PR #80 (core/src/packlab_core/sleeve_label.py), Sleeve dialog not yet checked in real app; labels on every part open; FormuLab text PL-0511 blocked"
 83,Dieline Generator,PackLab,partial,"PL-0313, PL-0314, PL-0317 (checked); PL-0496; PL-0497",carton dieline PR #73/#76 (core/src/packlab_core/carton_case.py) seen in real app 2026-11-30; sleeve dieline PR #80; print_ready=false until physical verification
-84,Packaging Cost Calculator,ERP (costing),out_of_scope,PL-0500; PL-0510 (feed only),no prices in PackLab by design (docs/audits/PACKLAB_PROPOSED_BACKLOG.md section E); mass/material travel in the spec release
+84,Packaging Cost Calculator,ERP (costing),out_of_scope,PL-0500 (checked); PL-0510 (feed only),no prices in PackLab by design (docs/audits/PACKLAB_PROPOSED_BACKLOG.md section E); mass/material travel in the spec release
 85,Pallet Pattern Optimizer,"ERP (single optimizer, D3) / PackLab (request)",partial,PL-0513; PL-0496,"core/src/packlab_core/load_plan.py request builder PR #91, Warehouse ERP box PR #105; gate solve PASS (coordination/sessions/M21-C001/ERP_GATE_E2E_KEYCLOAK_V01.md); carton/pallet constraint views not built"
 86,Carton Designer,PackLab,external,PL-0496,"core/src/packlab_core/carton_case.py + Shipping Case page PR #73/#76, real-app run 2026-11-30; board/flute allowances caliper-only, print_ready=false and BCT an estimate until a physical sample is verified"
 87,Container Load Optimizer,"ERP (owns the plan, single optimizer) / PackLab (request)",partial,PL-0513,"same request path as 085 (PR #91, #104, #105); proposal only, axle loads unchecked; MOCK and gate stack only"
@@ -93,7 +93,7 @@ row_id,title,owner_system,status,task_ids,evidence
 92,Label Compliance Checker,FormuLab / ERP,not_started,PL-0511,blocked by FormuLab server/contract; geometric print-fit checks have no task
 93,Packaging Material Database,"ERP (material master) / PackLab (visual, geometric)",partial,PL-0318..PL-0323 (checked); PL-0499; PL-0508; PL-0410,engineering fields + product-contact flag PR #77; ERP material projection PR #86; PL-0410 needs the factory library
 94,Print Quality Management,ERP (QMS),not_started,,approved artwork/dieline reference for print QC not built; no task
-95,Packaging Sustainability Analyzer,PackLab (per pack) / ERP (ESG),partial,PL-0322 (checked); PL-0500,"core/src/packlab_core/pack_sustainability.py PR #77 (review V01 PASS_WITH_FINDINGS, fixes not re-reviewed); recyclability class not built"
+95,Packaging Sustainability Analyzer,PackLab (per pack) / ERP (ESG),partial,PL-0322 (checked); PL-0500 (checked); PL-0522 (checked),"core/src/packlab_core/pack_sustainability.py PR #77 + Studio page PRs #137/#139/#141 (reviews PASS, real app on OwnerDev); declared/synthetic inputs only, not LCA/EPR/certified; open: no Studio spec-release flow sends the block to ERP (PL-0510)"
 96,QMS,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 97,Incoming Quality Control,ERP (QMS),partial,PL-0514; PL-0221,QC records on released revisions PR #107; QC results not sent (no contract message); tolerances wait on PL-0221 physical thresholds
 98,In-process Quality Control,ERP (QMS),partial,PL-0514,production/QC department profile on released revisions PR #107 (coordination/sessions/M21-C001/CLAUDE_PEER_REVIEW_PL0514_V02.md); QC results not sent (no contract message); publisher not run against a real ERP
@@ -491,11 +491,11 @@ row_id,title,owner_system,status,task_ids,evidence
 490,Hazardous Waste Tracking,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 491,Wastewater Monitoring,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 492,ESG Reporting,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-493,Carbon Footprint Calculator,ERP (ESG),partial,PL-0500; PL-0510,"material mass split in the spec release sustainability block (contract 1.2.0, PR #81); open: PL-0500 review fixes from PR #77 not yet re-reviewed (see row 095); not yet published to a production ERP"
+493,Carbon Footprint Calculator,ERP (ESG),partial,PL-0500 (checked); PL-0510,"material mass split in the spec release sustainability block (contract 1.2.0, PR #81); PL-0500 accepted (see row 095); not yet published to a production ERP"
 494,Product Lifecycle Assessment,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 495,Water Footprint,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 496,Recycling Management,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
-497,EPR Management,ERP (EHS),partial,PL-0500; PL-0510,"packaging mass by material in the spec release (PR #77, #81); open: PL-0500 review fixes from PR #77 not yet re-reviewed (see row 095); not yet published to a production ERP"
+497,EPR Management,ERP (EHS),partial,PL-0500 (checked); PL-0510,"packaging mass by material in the spec release (PR #77, #81); PL-0500 accepted (see row 095); not yet published to a production ERP"
 498,Environmental Compliance,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 499,Safety Training,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
 500,Occupational Health Records,ERP,not_packlab,,audit first pass: no PackLab part (docs/audits/POVU_590_PACKLAB_MATRIX.csv)
