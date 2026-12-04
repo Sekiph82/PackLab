@@ -130,3 +130,26 @@ Re-review of fix commit `aa7c5e16` (diff `c1a7c05b..aa7c5e16`), reviewer-run evi
   (lock kept), R2 no `_fetch_lock`, R3 no in-lock re-check, R6 HTTPException not caught in
   `_request` (store catches it too; connection then not closed), R7 API `prefetch` call
   removed, R10 response not closed in `fetch_to`.
+
+## V01-R2 (head 91d808ed) - PASS
+
+Re-review of fix commit `91d808ed` (diff `0730de01..91d808ed`), reviewer-run evidence only.
+
+- R1-M1 FIXED: `_command(..., assets=...)` prefetches outside the library lock; both routes
+  that take assets (`POST /v1/items`, `PUT /v1/items/{id}/draft`) pass `assets=_shas(body)`
+  (the only `_shas` users in `api.py`). The new API-level test runs a real `PackLabServer` with
+  the mock bucket: create 201 and draft update 200 after the local object is lost, then 503
+  while the bucket is broken.
+- R1-L1 FIXED: `prefetch` re-raises 503; 400/404 are still left to the local check.
+- R1-L2 / R1-L3 accepted as documented limits (correct by reading; global fetch lock marked
+  `ponytail:`).
+- No new findings. Remaining external gate: a real S3/MinIO/Ceph bucket (only a mock bucket
+  is tested; object lock with default retention and multipart above 5 GiB are unsupported and
+  documented).
+
+Evidence:
+- `tests/server tests/ci/test_library_backup.py tests/core/test_design_library.py`: 165 passed.
+- ruff check clean; `ruff format --check` on committed blobs of all changed Python files clean;
+  mypy `server/src/packlab_server` clean.
+- Mutations (all killed by `tests/server/test_object_store.py`): create-route prefetch removed,
+  draft-route prefetch removed, `prefetch` swallowing 503, `_command` prefetch disabled.
