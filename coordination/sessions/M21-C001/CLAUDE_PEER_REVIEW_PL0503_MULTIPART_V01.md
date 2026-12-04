@@ -64,3 +64,31 @@ Acceptable as test-only knobs, but a range check or note would be safer.
 - No secret/credential in any error message.
 - Single-PUT path: unchanged apart from the new size guard; regression test confirms a file at
   the limit still goes up as one PUT without a query.
+
+## R1 (commit 57183e91): **PASS**
+
+### Evidence run
+- `pytest tests/server -q`: first full run 1 failed / 115 passed. The failure was
+  `tests/server/test_server_sync.py:49` (sync agent's warehouse-403 report), which does not touch
+  object_store. It passed in 3 isolated reruns and in a second full run: **116 passed**. Recorded as
+  a flaky test unrelated to this change. (A run with basetemp in a missing subfolder gave setup
+  errors from the environment only.)
+- Mutation checks on a scratch copy (a sanity mutant confirmed the copy was the one loaded):
+  - no uploadId encoding: 4 failed (now caught; was surviving in V01)
+  - query order swapped: 2 failed
+  - whole-file digest check disabled: 1 failed
+  - put_file 413 guard disabled: 1 failed (was surviving in V01)
+- Scratch deleted afterwards; no network.
+
+### Disposition
+- M1 fixed: object_store.py now hashes the whole file in the same pass as the part hashes and
+  raises 400 before CompleteMultipartUpload, so the abort runs. Every part sent is checked by the
+  bucket against its first-pass hash, so the whole-file hash covers exactly the bytes uploaded.
+  New test checks the 400, that nothing is stored or left open, and that an abort was sent.
+- L1 fixed: the mock rebuilds the canonical query itself (decode, strict re-encode, sort;
+  `uploads=` stays `uploads=`).
+- L2 fixed: test checks the 413 comes before any non-HEAD request.
+- L3 handled in the docs: the comment and docs now say about 4.9 TiB and give the 5 MiB to 5 GiB part range, but
+  part size is still not enforced (acceptable: the defaults are within range and part_size is a test knob).
+- L4 accepted: left to the bucket lifecycle rule, which the ops doc already requires.
+- No new findings.
