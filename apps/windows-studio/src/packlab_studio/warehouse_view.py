@@ -67,6 +67,9 @@ class _Bridge(QObject):
 
 
 class WarehouseView(QWidget):
+    # PL-0505: the sync state for the main window's status bar ("" = not syncing)
+    sync_summary = Signal(str)
+
     def __init__(self, data_root: Path | None = None) -> None:
         super().__init__()
         self.setObjectName("packlab.warehouse")
@@ -260,6 +263,7 @@ class WarehouseView(QWidget):
             secure_store.delete(self._signin_path())
         self.close_sync()
         self.agent = None
+        self.sync_summary.emit("")
         self._signed_token = None
         self.reload()
         self.sign_out_button.setEnabled(False)
@@ -342,6 +346,7 @@ class WarehouseView(QWidget):
         self.record_button.setEnabled(True)
         self.sign_in_button.setEnabled(True)
         self.status_label.setText(tr("Connected: syncing."))
+        self.sync_summary.emit(tr("Syncing."))
         self.reload()
 
     def disconnect_sync(self) -> bool:
@@ -424,6 +429,7 @@ class WarehouseView(QWidget):
             self.close_sync()
             self.sign_in_button.setEnabled(True)
             self.status_label.setText(tr("Sign-in expired or refused: sign in again."))
+            self.sync_summary.emit(tr("Sign-in expired or refused: sign in again."))
             return
         if status.online:
             text = tr("Online.")
@@ -436,6 +442,7 @@ class WarehouseView(QWidget):
         if status.failed:
             text += " " + tr("{count} refused by the server.").format(count=status.failed)
         self.status_label.setText(text)
+        self.sync_summary.emit(text)
         self.reload()
 
     def _show_failure(self, text: str) -> None:
