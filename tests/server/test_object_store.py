@@ -78,6 +78,8 @@ class MockBucket(ThreadingHTTPServer):
         self.objects: dict[str, bytes] = {}
         self.requests: list[str] = []
         self.tamper = False  # answer GETs with other bytes
+        self.no_list_right = False  # HEAD of a missing key answers 403, as AWS without ListBucket
+        self.broken = False  # answer with bytes that are not HTTP
 
 
 class _BucketHandler(BaseHTTPRequestHandler):
@@ -116,6 +118,9 @@ class _BucketHandler(BaseHTTPRequestHandler):
 
     def _handle(self) -> None:
         self.server.requests.append(f"{self.command} {self.path}")
+        if self.server.broken:
+            self.wfile.write(b"garbage\r\n\r\n")
+            return None
         payload = self.headers["x-amz-content-sha256"]
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if not self._authorized(payload):
@@ -127,7 +132,7 @@ class _BucketHandler(BaseHTTPRequestHandler):
             self.server.objects[key] = body
             return self._answer(200)
         if key not in self.server.objects:
-            return self._answer(404)
+            return self._answer(403 if self.server.no_list_right else 404)
         data = self.server.objects[key]
         return self._answer(200, b"x" + data[1:] if self.server.tamper else data)
 
@@ -252,3 +257,70 @@ def test_settings_come_from_the_environment() -> None:
         from_env({**full, "PACKLAB_S3_ENDPOINT": "https://s3.example.com/bucket"})
     store = from_env({**full, "PACKLAB_S3_ENDPOINT": "https://s3.example.com"})
     assert store is not None and store.bucket == "b"
+
+
+def test_two_readers_fetching_the_same_lost_object_both_get_it_intact(
+    bucket: MockBucket, tmp_path: Path
+) -> None:
+    """Review PL0503_S3_V01 M1: each download writes a temp file of its own."""
+    big = os.urandom(3_000_000)
+    store = LibraryStore(tmp_path / "data", mirror=_mirror(bucket))
+    sha = store.put_object(big)
+    local = store.objects / sha[:2] / sha[2:4] / sha
+    results: list[object] = []
+
+    def read() -> None:
+        try:
+            results.append(store.object_path(sha).read_bytes())
+        except StoreError as error:
+            results.append(error.status)
+
+    for _ in range(3):
+        local.unlink(missing_ok=True)
+        threads = [threading.Thread(target=read) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert local.read_bytes() == big
+    assert len(results) == 12 and all(r == big for r in results), [r for r in results if r != big][
+        :1
+    ]
+    assert not list(local.parent.glob("*.fetch"))
+    store.close()
+
+
+def test_big_uploads_and_missing_list_right_and_broken_answers(
+    bucket: MockBucket, tmp_path: Path
+) -> None:
+    """Review PL0503_S3_V01 M2, L2, L1."""
+    store = LibraryStore(tmp_path / "data", mirror=_mirror(bucket))
+    with pytest.raises(StoreError) as too_big:  # one PUT cannot carry more than 5 GiB
+        store.begin_upload("design", SHA, 5 * 1024**3 + 1)
+    assert too_big.value.status == 413
+    bucket.no_list_right = True  # HEAD says 403 for a missing key: written anyway
+    store.put_object(DATA)
+    assert bucket.objects[OBJECT_KEY] == DATA
+    bucket.broken = True
+    with pytest.raises(StoreError) as broken:
+        store.put_object(os.urandom(10))
+    assert broken.value.status == 503
+    store.close()
+
+
+def test_an_asset_lost_locally_is_fetched_before_the_library_lock(
+    bucket: MockBucket, tmp_path: Path
+) -> None:
+    """Review PL0503_S3_V01 M3: the check inside a command never downloads."""
+    store = LibraryStore(tmp_path / "data", mirror=_mirror(bucket))
+    store.put_object(DATA)
+    local = store.objects / SHA[:2] / SHA[2:4] / SHA
+    local.unlink()
+    before = len(bucket.requests)
+    with pytest.raises(StoreError) as missing:
+        store.create_item("design", "bottle", "B", {}, [SHA])
+    assert missing.value.status == 404 and len(bucket.requests) == before
+    store.prefetch([SHA, "not-a-digest", 5])  # what the API does before the command
+    item = store.create_item("design", "bottle", "B", {}, [SHA])
+    assert item["id"] and local.read_bytes() == DATA
+    store.close()

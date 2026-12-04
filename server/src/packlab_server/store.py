@@ -8,6 +8,7 @@ change that was not committed and never misses one.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -26,7 +27,7 @@ from typing import Any
 
 from packlab_core.erp_contract import UNITS
 
-from .object_store import ObjectStoreError, S3ObjectStore
+from .object_store import MAX_SINGLE_PUT_BYTES, ObjectStoreError, S3ObjectStore
 
 METRIC_STATUSES = frozenset({"METRIC_VERIFIED", "METRIC_UNVERIFIED", "DESIGN_NOMINAL"})
 # METRIC_VERIFIED needs calibration/scale/uncertainty evidence on the revision (PL-0510);
@@ -135,6 +136,8 @@ class LibraryStore:
     ) -> None:
         self.root = Path(root)
         self.mirror = mirror  # PL-0503: private bucket every object is copied to
+        # ponytail: one download from the bucket at a time (restores only); per digest if needed
+        self._fetch_lock = threading.Lock()
         self.objects = self.root / "objects"
         self.objects.mkdir(parents=True, exist_ok=True)
         self.uploads = self.root / "uploads"
@@ -212,7 +215,7 @@ class LibraryStore:
             return
         try:
             self.mirror.put_file(sha, self._object_path(sha))
-        except (ObjectStoreError, OSError):
+        except (ObjectStoreError, OSError, http.client.HTTPException):
             raise StoreError(503, "object_store_unavailable") from None
 
     # --- resumable uploads (PL-0503) --------------------------------------------------------
@@ -224,6 +227,8 @@ class LibraryStore:
             return {"upload_id": None, "already_stored": True, "sha256": sha}
         if type(size) is not int or not 0 < size <= MAX_UPLOAD_BYTES:
             raise StoreError(400, "upload_size_invalid")
+        if self.mirror is not None and size > MAX_SINGLE_PUT_BYTES:
+            raise StoreError(413, "upload_too_large_for_object_store")  # could never be mirrored
         with self._uploads_lock:  # sessions only: the library database is never held here
             open_sessions = self._sweep_uploads()
             mine = [meta for meta in open_sessions if meta.get("user") == user]
@@ -353,10 +358,12 @@ class LibraryStore:
     def object_path(self, sha: str) -> Path:
         path = self._object_path(sha)
         if not path.is_file() and self.mirror is not None:
-            try:  # lost locally (e.g. restored from an older backup): the bucket has it
-                self.mirror.fetch_to(sha, path)
-            except (ObjectStoreError, OSError):
-                raise StoreError(503, "object_store_unavailable") from None
+            with self._fetch_lock:  # a second reader waits and then finds the file
+                try:  # lost locally (e.g. restored from an older backup): the bucket has it
+                    if not path.is_file():
+                        self.mirror.fetch_to(sha, path)
+                except (ObjectStoreError, OSError, http.client.HTTPException):
+                    raise StoreError(503, "object_store_unavailable") from None
         if not path.is_file():
             raise StoreError(404, "object_not_found")
         return path
@@ -792,11 +799,22 @@ class LibraryStore:
         return row is not None
 
     # --- helpers -------------------------------------------------------------------------
-    def _check_assets(self, assets: list[str]) -> None:
-        # ponytail: an asset lost locally is fetched here, possibly inside an idempotent
-        # transaction; rare (only after a restore), a background re-fetch if it ever matters
+    def prefetch(self, assets: object) -> None:
+        """Bring assets lost locally back from the bucket BEFORE a command takes the library
+        lock (the check inside it is local only); unknown digests are left to that check."""
+        if self.mirror is None or not isinstance(assets, list):
+            return
         for sha in assets:
-            self.object_path(sha)
+            if isinstance(sha, str):
+                try:
+                    self.object_path(sha)
+                except StoreError:
+                    pass
+
+    def _check_assets(self, assets: list[str]) -> None:
+        for sha in assets:  # local only: may run under the library lock (see prefetch)
+            if not self._object_path(sha).is_file():
+                raise StoreError(404, "object_not_found")
 
     def _item_row(self, db: sqlite3.Connection, item_id: str) -> sqlite3.Row:
         row = db.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()

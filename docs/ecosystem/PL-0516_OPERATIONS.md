@@ -61,8 +61,11 @@ Encryption at rest, off-site/cloud copy and retention schedule belong to the dep
 bucket (AWS S3, MinIO, Ceph RGW; path-style, SigV4) before the server answers; an unreachable
 bucket answers `503 object_store_unavailable` and the client retries. An object missing locally
 (e.g. after restoring an older backup) is fetched back from the bucket and checked against its
-SHA-256. The bucket must be private (no public read) with versioning/object lock as the
-deployment requires; the secret comes from the environment only. Only a mock bucket is tested.
+SHA-256. The bucket must be private (no public read); the credentials need GetObject, PutObject
+and ListBucket on it (without ListBucket a missing key answers 403 and is simply written). With a
+bucket set, uploads are capped at 5 GiB (one PUT; no multipart yet). Versioning is fine; object
+lock with default retention is not supported yet (it needs a checksum header PackLab does not
+send). The secret comes from the environment only. Only a mock bucket is tested.
 
 ## 2. Studio update / rollback runbook
 

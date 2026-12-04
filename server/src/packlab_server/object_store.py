@@ -20,12 +20,14 @@ import hashlib
 import hmac
 import http.client
 import os
+import tempfile
 import urllib.parse
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import BinaryIO
 
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+MAX_SINGLE_PUT_BYTES = 5 * 1024**3  # S3 refuses one PUT above 5 GiB (no multipart yet)
 _TIMEOUT_S = 60.0
 
 
@@ -106,7 +108,7 @@ class S3ObjectStore:
             url.scheme == "http" and allow_loopback_http and loopback
         ):
             raise ValueError("PACKLAB_S3_ENDPOINT must be an https URL")
-        if url.path not in ("", "/") or url.query or url.fragment or url.username:
+        if url.path not in ("", "/") or url.query or url.fragment or "@" in url.netloc:
             raise ValueError("PACKLAB_S3_ENDPOINT must be a bare origin")
         if not bucket or "/" in bucket or not region or not access_key or not secret_key:
             raise ValueError("S3 bucket, region and credentials are required")
@@ -159,7 +161,7 @@ class S3ObjectStore:
                 for block in iter(lambda: body.read(1024 * 1024), b""):
                     connection.send(block)
             return connection.getresponse()
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             connection.close()
             raise ObjectStoreError(0, f"object store unreachable: {type(error).__name__}") from None
 
@@ -174,8 +176,12 @@ class S3ObjectStore:
 
     def put_file(self, sha: str, path: Path) -> None:
         """Store the file under its digest; the bucket checks the body against ``sha``."""
-        if self.exists(sha):  # content-addressed: the same digest is the same bytes
-            return
+        try:
+            if self.exists(sha):  # content-addressed: the same digest is the same bytes
+                return
+        except ObjectStoreError as error:
+            if error.status != 403:  # 403: no ListBucket right, so HEAD cannot say 404; PUT
+                raise
         with Path(path).open("rb") as handle:
             response = self._request("PUT", sha, sha, handle, os.fstat(handle.fileno()).st_size)
         response.read()
@@ -185,26 +191,38 @@ class S3ObjectStore:
     def fetch_to(self, sha: str, target: Path) -> bool:
         """Download the object into ``target`` (atomically, digest checked); False if absent."""
         response = self._request("GET", sha, EMPTY_SHA256)
-        if response.status == 404:
-            response.read()
-            return False
-        if response.status != 200:
-            response.read()
-            raise ObjectStoreError(response.status, f"object store GET failed ({response.status})")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(target.name + ".fetch")
-        digest = hashlib.sha256()
         try:
-            with partial.open("wb") as handle:
-                for block in iter(lambda: response.read(1024 * 1024), b""):
-                    digest.update(block)
-                    handle.write(block)
-            if digest.hexdigest() != sha:
-                raise ObjectStoreError(502, "object store returned different content")
-            os.replace(partial, target)
+            if response.status == 404:
+                return False
+            if response.status != 200:
+                raise ObjectStoreError(
+                    response.status, f"object store GET failed ({response.status})"
+                )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # a file of its own: two readers fetching the same object never share one
+            fd, partial = tempfile.mkstemp(dir=target.parent, suffix=".fetch")
+            digest = hashlib.sha256()
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    for block in iter(lambda: response.read(1024 * 1024), b""):
+                        digest.update(block)
+                        handle.write(block)
+                if digest.hexdigest() != sha:
+                    raise ObjectStoreError(502, "object store returned different content")
+                if not target.exists():  # another reader may have put it there meanwhile
+                    try:
+                        os.replace(partial, target)
+                    except OSError:
+                        if not target.exists():  # Windows: refused while a reader has it open
+                            raise
+            finally:
+                if os.path.exists(partial):
+                    os.unlink(partial)
+            return True
+        except http.client.HTTPException:
+            raise ObjectStoreError(0, "object store answer broken off") from None
         finally:
-            partial.unlink(missing_ok=True)
-        return True
+            response.close()
 
 
 def from_env(env: Mapping[str, str] = os.environ) -> S3ObjectStore | None:

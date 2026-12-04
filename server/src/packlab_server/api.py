@@ -226,6 +226,8 @@ class _Handler(BaseHTTPRequestHandler):
     # --- helpers -------------------------------------------------------------------------
     def _command(self, who: Principal, request: object, run: Any) -> None:
         key = self.headers.get("Idempotency-Key", "")
+        if isinstance(request, dict):  # bucket downloads happen outside the library lock
+            self.server.store.prefetch(request.get("assets"))
         status, body = self.server.store.idempotent(who.user, key, request, run)
         self._send(status, body)
 
