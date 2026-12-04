@@ -1,0 +1,20 @@
+PackLab - Proprietary, internal use only
+
+Copyright (c) 2026 Sekip Hayit. All rights reserved.
+
+PackLab (the source code, scripts, documentation, assets and builds in this
+repository, except the third-party components listed below) is not offered for
+sale and is not licensed to the public. It is made for internal use by the
+organisation being set up in Kenya by the copyright holder (the POVU
+organisation) and by people working for it.
+
+No licence is granted to anyone else to use, copy, modify, distribute,
+sublicense or sell any part of PackLab. That this repository can be viewed
+publicly does not grant any such right.
+
+Third-party components keep their own licences. They are listed, with their
+terms and open gates, in docs/architecture/DEPENDENCY_LICENSE_REGISTER.md.
+Nothing in this file changes or overrides those licences.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. Dimensional
+results are estimates unless they are recorded as physically verified.
