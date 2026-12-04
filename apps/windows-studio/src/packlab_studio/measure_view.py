@@ -32,6 +32,7 @@ from packlab_core.calibration.mat_photo_check import mat_svg_path
 
 from . import measure_design as md
 from . import package_families as pf
+from .closure_thread_view import ClosureThreadDialog
 from .i18n import tr
 from .model_viewer import MODEL_FILTER, POINT_DISPLAY_BUDGET, ModelViewerView
 from .scan_master_promotion import ScanMasterPromotionAction, ScanMasterPromotionRequest
@@ -225,6 +226,14 @@ class MeasureDesignView(QWidget):
             spin.setSuffix(" mm")
         self.apply_button = button("Apply dimensions", "apply", self.apply_dimensions)
         self.save_button = button("Save Design Model revision", "save", self.save_design)
+        # PL-0524: neck finish / closure thread on a revolved (round) Design Model only.
+        self.closure_button = button(
+            tr("Neck finish / closure…"), "closure", self.open_closure_dialog
+        )
+        self.closure_dialog: ClosureThreadDialog | None = None
+        self._choose_directory: Callable[[str], str] = lambda title: (
+            QFileDialog.getExistingDirectory(self, title)
+        )
         self.project_design = WrapLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
         self.project_design.setWordWrap(True)
@@ -260,6 +269,7 @@ class MeasureDesignView(QWidget):
         design_form.addRow(tr("Depth (short side, non-round only)"), self.depth_mm)
         design_form.addRow(self.apply_button)
         design_form.addRow(self.save_button)
+        design_form.addRow(self.closure_button)
 
         controls = QWidget()
         column = QVBoxLayout(controls)
@@ -481,6 +491,7 @@ class MeasureDesignView(QWidget):
         for widget in (self.height_mm, self.diameter_mm, self.apply_button, self.save_button):
             widget.setEnabled(self.design is not None)
         self.depth_mm.setEnabled(isinstance(self.design, pf.FamilyDesign))
+        self.closure_button.setEnabled(isinstance(self.design, md.DesignState))
         fitting = self._fit_job is not None or self._step is not None
         self.fit_button.setEnabled(not fitting)
         if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
@@ -492,6 +503,7 @@ class MeasureDesignView(QWidget):
                 self.promote_button,
                 self.apply_button,
                 self.save_button,
+                self.closure_button,
                 self.height_mm,
                 self.diameter_mm,
                 self.depth_mm,
@@ -1264,6 +1276,28 @@ class MeasureDesignView(QWidget):
             )
 
         self._run("Edit dimensions", action)
+
+    def open_closure_dialog(self) -> None:
+        design = self.design
+        if not isinstance(design, md.DesignState):
+            return
+        dialog = ClosureThreadDialog(
+            design, self.actor.text().strip() or "owner", self._choose_directory, self
+        )
+        dialog.attached.connect(self._closure_attached)
+        self.closure_dialog = dialog
+        dialog.open()
+
+    def _closure_attached(self, design: md.DesignState) -> None:
+        self._adopt(design)
+        self.status.setText(
+            tr("Neck finish / closure attached")
+            + f": revision {design.model.revision_id[:26]}… "
+            + tr("mm_unverified, not for mould use")
+            + "; "
+            + tr("not saved yet (Save Design Model revision)")
+        )
+        self._sync_buttons()
 
     def save_design(self) -> None:
         if self.design is not None:

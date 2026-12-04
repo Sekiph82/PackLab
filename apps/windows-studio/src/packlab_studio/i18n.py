@@ -188,6 +188,43 @@ TURKISH: dict[str, str] = {
         "yalnızca nesneyi bırakmak için Ölç ve Tasarla > 1. Nesneyi ayır adımını kullanın."
     ),
     "Open Measure && Design": "Ölç ve Tasarla'yı aç",
+    # ---- PL-0524 neck finish / closure (Measure & Design) - keep this block contiguous ----
+    "Neck finish / closure…": "Boyun bitişi / kapak dişi…",
+    "Neck finish / closure": "Boyun bitişi / kapak dişi",
+    "Neck finish / closure attached": "Boyun bitişi / kapak dişi eklendi",
+    "T - thread crest diameter": "T - diş tepe çapı",
+    "E - thread root diameter": "E - diş dip çapı",
+    "I - bore diameter": "I - ağız iç çapı",
+    "H - finish height": "H - boyun bitişi yüksekliği",
+    "S - top to thread start": "S - üstten diş başlangıcına",
+    "Pitch": "Hatve",
+    "Turns": "Tur sayısı",
+    "Flank angle": "Diş yanak açısı",
+    "Seal land width": "Sızdırmazlık yüzeyi genişliği",
+    "Seal diameter": "Sızdırmazlık çapı",
+    "Thread starts": "Diş ağzı sayısı",
+    "Cap thread (optional)": "Kapak dişi (isteğe bağlı)",
+    "Cap major diameter": "Kapak diş dış çapı",
+    "Cap minor diameter": "Kapak diş iç çapı",
+    "Cap pitch": "Kapak hatvesi",
+    "mm_unverified, not for mould use": (
+        "mm_unverified (milimetre, henüz doğrulanmadı), kalıp için kullanılamaz"
+    ),
+    "Attach to Design Model": "Design Model'e ekle",
+    "Export thread geometry (STEP + GLB)…": "Diş geometrisini dışa aktar (STEP + GLB)…",
+    "Export closure thread to folder": "Kapak dişini klasöre aktar",
+    "No closure thread on this Design Model yet.": "Bu Design Model'de henüz kapak dişi yok.",
+    "Stale codes: ": "Eskime kodları: ",
+    "none": "yok",
+    "Refused: ": "Reddedildi: ",
+    "Fit status: ": "Oturma durumu: ",
+    "Fit codes: ": "Oturma kodları: ",
+    "Review codes: ": "İnceleme kodları: ",
+    "Exported: ": "Dışa aktarıldı: ",
+    "not saved yet (Save Design Model revision)": (
+        "henüz kaydedilmedi (Design Model revizyonunu kaydet)"
+    ),
+    # ---- end PL-0524 block ----
     "In plain words: these files have not been checked against the real object yet. Do not "
     "use them for moulds or production.": (
         "Kısacası: bu dosyalar henüz gerçek nesneyle karşılaştırılmadı. Kalıp veya üretim "
