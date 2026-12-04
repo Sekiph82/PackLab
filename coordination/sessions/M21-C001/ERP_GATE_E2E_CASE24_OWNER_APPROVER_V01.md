@@ -21,3 +21,12 @@ Open:
 - Release by a second, real person (four-eyes). The owner has not named one. Two accounts run by one person would be a false four-eyes record; the ERP lead and the PackLab side both declined to set that up without the owner confirming it to the ERP lead.
 - The carton is synthetic gate data; no physical accuracy is claimed.
 - `idp_gate` is dropped at gate cleanup. PL tasks stay [ ].
+
+## Closure (2026-12-04)
+
+- Owner decision, in his own words to the ERP lead: "Stay draft for now". PL-E2E-CASE-24 spec `25e00f78` stays DRAFT until a real second person exists. No second account is created for the owner.
+- ERP step-up for SSO users is live (ERP commit 28551318): "Confirm with POVU sign-in" re-authenticates at Keycloak with prompt=login, max_age=0; the callback needs the same user, amr otp and auth_time within 300 s and issues a one-action, 5-minute step-up token.
+- Four-eyes held: the PackLab approver (the owner) cannot also release in the ERP. The ERP lead records this refusal as the rehearsal evidence. PackLab made no release attempt itself and does not claim one beyond the ERP lead's report.
+- Honest re-import: designed dimensions (`not_applicable`, ±0.5 mm) with the dieline artifact; the ERP requires first-article measurements.
+- PackLab cleanup: the gate scripts folder `.claude/scratch/kc` is deleted and the ERP browser tab is closed. Teardown of the Keycloak gate realm, `idp_gate` and the gate ports belongs to the ERP lead.
+- The real packaging release import stays an open owner gate, waiting for a second real person.
