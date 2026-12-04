@@ -100,6 +100,7 @@ class PackSustainabilityView(QWidget):
             header = QLabel(tr(text))
             header.setWordWrap(True)  # long Turkish headers take two lines, not a scrollbar
             self._grid.addWidget(header, 0, col)
+        self._grid.setColumnStretch(0, 1)  # spare width goes to the component name
         self._grid.setColumnStretch(0, 1)
         self._cells: list[tuple[QWidget, ...]] = []
         self.add_button = QPushButton(tr("Add component"))
@@ -180,6 +181,12 @@ class PackSustainabilityView(QWidget):
         for value, text in _SOURCES.items():
             source.addItem(tr(text), str(value))
         source.setCurrentIndex(max(0, source.findData(c.get("mass_source", "WEIGHED"))))
+        for combo in (material, source):  # not as wide as the longest choice: fits 1280 px
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(8)
+        name.setMinimumWidth(90)
         contact = QCheckBox()
         contact.setChecked(bool(c.get("product_contact", False)))
         recycled = QDoubleSpinBox()
@@ -192,15 +199,15 @@ class PackSustainabilityView(QWidget):
         grade.setPlaceholderText(tr("e.g. blow moulding"))
         colour = QLineEdit(str(c.get("colour") or ""))
         colour.setPlaceholderText(tr("e.g. natural"))
-        for text in (grade, colour):
-            text.setMaxLength(80)
+        for field in (grade, colour):
+            field.setMaxLength(80)
         remove = QPushButton(tr("Remove"))
         cells = (name, material, mass, units, source, contact, recycled, grade, colour, remove)
         self._cells.append(cells)
         remove.clicked.connect(lambda: self.remove_component(self._cells.index(cells)))
         self._place_rows()
-        for text in (name, grade, colour):
-            text.textChanged.connect(self.recompute)
+        for field in (name, grade, colour):
+            field.textChanged.connect(self.recompute)
         for combo in (material, source):
             combo.currentIndexChanged.connect(self.recompute)
         for spin in (mass, units, recycled):
