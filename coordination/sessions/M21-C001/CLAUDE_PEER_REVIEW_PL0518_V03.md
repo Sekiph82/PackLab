@@ -103,3 +103,72 @@ Required:
 
 Synthetic projections only. The ERP repo was read at `56b9aba2` only, and not fetched or
 modified. CI Python quality was pending when this record was written.
+
+## V03-R1: fix verification (head `9efb03501c63262344ae8e87f668ebe227ba1ae6`)
+
+Scope: the one fix commit `8adb2651..9efb0350`, which changes `gs1_placement.py` (+8), the
+PL-0518 doc and `test_gs1_placement.py`.
+
+### Verdict: PASS (source, tests, docs)
+
+The release condition is the CI quality run: Locked Python quality run 47308160173 on
+`9efb0350` was pending when this section was written (CI NOT_VERIFIED). The coordinator should
+confirm it is green before acceptance. The signing-material scan run 47308160271 passed.
+
+### Evidence (my own runs, fresh detached worktree, absolute `--basetemp`)
+
+| Check | Result |
+|---|---|
+| `pytest tests/core/test_gs1_placement.py` | 87 passed |
+| Every test file that touches `erp_*`/the contract (server and studio included), plus `test_print_fit` | 392 passed |
+| `ruff check core apps server tools tests` | All checks passed |
+| `ruff format --check` on the 2 changed .py files (CI line-ending setting) | already formatted |
+| `mypy --no-incremental core apps server tools` | no issues in 360 source files |
+| `ci_data_safety --tracked --check-workflows`, and `--check-signing-secrets` | `PACKLAB_CI_DATA_GUARD=PASS` (both) |
+| `gh pr checks 135` (head `9efb0350`) | signing-material scan pass; Python quality pending |
+
+### Mutation probes (mine; each restored, tree clean afterwards)
+
+Killed (5):
+- X1: the check applied to any record level;
+- X4: only the GTINs compared;
+- X5: only the types compared;
+- X6: the `raise` removed;
+- X7: the whole check turned off.
+
+Survived (2):
+- **X2** (drop the `own[0] is not None` guard): a CARTON/PALLET record with a null `data.gtin`
+  and set level fields would be refused as a conflict. The doc (Limits) promises that "with a
+  null `data.gtin` the level fields are used alone", but no test pins that. See LOW-1.
+- **X3** (drop the `record.get(gtin_field) is not None` guard): a null level GTIN would give
+  `erp_level_gtin_conflict` instead of `gtin_missing_in_erp_projection`. It is refused either
+  way, only the code differs. Harmless.
+
+### V03 MEDIUM-1: closed
+
+`gs1_placement.py:201-208` refuses, with `erp_level_gtin_conflict:<level>`, a CARTON/PALLET
+record asked for its own level when its non-null `gtin` + `barcode_type` differ from the
+level's GTIN + type. The earlier test that pinned the conflict as a success is now
+`test_contract_1_5_own_level_conflict_is_refused`. It covers both levels, and both "GTINs
+differ" and "types differ". The agreeing case succeeds (`..._agreeing_values_succeed`, both
+levels). The doc's step 1 wording about `erp_sync` is fixed, and the refusal code and Limits are
+updated.
+
+### New findings (LOW, not blocking)
+
+- **LOW-1: the null-`data.gtin` path is not tested.** Add one test: a CARTON (or PALLET) record
+  with `gtin=None` and the level GTIN and type set, asked for its own level, succeeds from
+  `carton_gtin` (resp. `pallet_gtin`). This pins the documented behaviour and kills X2.
+- **LOW-2: the default call does not cross-check.** With `level=None` on a CARTON/PALLET record,
+  the module returns `data.gtin` + `barcode_type`, reported as that level, without comparing
+  them with the level fields. The check runs only when the level is passed explicitly. The same
+  ERP contradiction therefore passes silently through the default API and CLI call (no
+  `--level`). The value printed is still the record's own recorded GTIN with its own recorded
+  symbology, so nothing is inferred, which is why this is LOW. For consistency, consider running
+  the same conflict check when `level is None` and the record's own level is CARTON/PALLET with
+  the level type set.
+
+### Limits
+
+Synthetic projections only. CI Python quality was pending when this section was written. The
+ERP repo was not re-read; the contract is unchanged since `56b9aba2`.
