@@ -176,3 +176,55 @@ A file with `"recyclability_class": 5` shows "Cannot open: recyclability_class_m
 
 ### Limits
 Offscreen Qt only; no real-app screenshot; no CI run inspected. No code, TASKS.md or merge change by this reviewer.
+
+## V01-R2 (independent re-review of f7c1c5f0)
+
+Reviewer: Claude Code peer reviewer (distinct from the builder; not CHATGPT_AUDIT or CODEX_PEER_REVIEW).
+Diff inspected: `aa06ac72..f7c1c5f0` (pack_sustainability_view.py, i18n.py, test_pack_sustainability_view.py).
+
+### Verdict: PASS
+
+### Fix verification
+- MEDIUM-1R: resolved. `_open` now runs the first `_fill` inside `try/except (OverflowError, ValueError, TypeError)`;
+  on failure or a revision mismatch it calls `_fill(*previous)` (which starts with `setRowCount(0)`, so the
+  half-inserted row is removed) and shows the "cannot show exactly" refusal. `previous` comes from the widgets
+  themselves, so the restore cannot overflow them. The refusal test is parametrized with `units_per_pack=2**31`
+  and asserts row count and figures unchanged.
+- LOW-3: resolved. `recyclability_class_must_be_text` is in `_REFUSALS` with a Turkish string; new test asserts it.
+- INFO RecursionError: now caught in the pre-fill `except`, shows "not a PackLab pack sustainability declaration".
+
+### Reproductions (offscreen Qt, one preloaded row, then Open on a core-built file)
+| Input | Result |
+|---|---|
+| units_per_pack 2**31, 10**20, 10_001 | refused "cannot show exactly", previous row/figures kept, no exception |
+| mass_g 1e300, 100_001 | refused (spin box clamps, revision differs), page kept |
+| product_net_mass_g 1e300, 2_000_000 | refused, page kept |
+| recycled_content_pct 1e-9 | refused, page kept |
+| name with lone surrogate `\ud800` | refused, page kept |
+| name with NUL | opened exactly (revision matches) |
+| recyclability_class 5 | "the recyclability class must be text." |
+| 100000-deep nested JSON | "not a PackLab pack sustainability declaration", page kept |
+
+Hunt for other escape paths: every widget setter in `add_component` either clamps (float spin boxes, combos via
+`max(0, findData)`) or raises a caught type (int overflow); `PackSustainabilityError` subclasses `ValueError`;
+any clamped value changes the core revision id, so the revision comparison remains the backstop. No path found
+where the table is cleared and an exception escapes.
+
+### Mutation probes
+| Mutation | Result |
+|---|---|
+| drop `OverflowError` from the new except | killed (2**31 case) |
+| replace the new except with `except ZeroDivisionError` | killed |
+| drop `RecursionError` from the pre-fill except | survived (no nested-JSON test) |
+
+### Tests run (worktree at f7c1c5f0)
+- pytest `tests/studio/test_pack_sustainability_view.py tests/studio/test_studio_visual_polish.py tests/studio/test_navigation.py tests/core/test_pack_sustainability.py`: 67 passed.
+- ruff check: clean. ruff format --check on committed blobs of the three files: clean. mypy on the view: no issues.
+- CI at f7c1c5f0 when reviewed: signing-material scan pass; "Locked Python quality" pending (not verified by this reviewer).
+
+### Findings
+- INFO-1: the RecursionError catch has no test (mutation survived). Optional: add a nested-JSON open test.
+- INFO-2: shiboken prints a RuntimeWarning on the 2**31 case before raising; harmless, the error is caught.
+
+### Limits
+Offscreen Qt only; no real-app screenshot; CI quality job not observed to completion. No code, TASKS.md or merge change by this reviewer.
