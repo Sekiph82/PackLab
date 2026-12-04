@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import random
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from packlab_core.acceptance_thresholds import (
     BenchmarkMeasurementObservation,
@@ -114,6 +115,23 @@ def benchmark_fixture(
         tuple(samples),
     )
     return record, observations
+
+
+def mix_in_ruler(
+    record: PhysicalAccuracyBenchmarkRecord, category: str = "matte_bottle", count: int = 3
+) -> PhysicalAccuracyBenchmarkRecord:
+    """Swap the first ``count`` samples of ``category`` to 1 mm ruler truth (u = 0.75 mm)."""
+
+    left = count
+    samples = []
+    for sample in record.samples:
+        truth = sample.ground_truth
+        if left and sample.category == category and truth is not None:
+            left -= 1
+            truth = replace(truth, instrument_type="ruler", resolution_mm=1.0, uncertainty_mm=0.75)
+            sample = replace(sample, ground_truth=truth)
+        samples.append(sample)
+    return replace(record, samples=tuple(samples))
 
 
 def owner_acceptance(proposal: Mapping[str, object]) -> OwnerThresholdAcceptance:

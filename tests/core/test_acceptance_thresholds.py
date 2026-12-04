@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 from tests.core.threshold_fixtures import benchmark_fixture as _fixture
+from tests.core.threshold_fixtures import mix_in_ruler
 from tests.core.threshold_fixtures import owner_acceptance as _acceptance
 
 from packlab_core import acceptance_thresholds as at
@@ -223,3 +224,16 @@ def test_ruler_ground_truth_is_coarse_and_floored_by_its_own_uncertainty() -> No
     caliper_record, caliper_obs = _fixture()
     caliper_groups = at.derive_test_only_threshold_proposal([caliper_record], caliper_obs)
     assert all(g["ground_truth_grade"] == "CALIPER" for g in caliper_groups["groups"])  # type: ignore[union-attr]
+
+
+def test_mixed_caliper_and_ruler_group_is_coarse_and_other_groups_stay_caliper() -> None:
+    record, observations = _fixture()
+    mixed = mix_in_ruler(record, "matte_bottle", 3)
+    groups = at.derive_test_only_threshold_proposal([mixed], observations)["groups"]
+    assert isinstance(groups, list)
+    by_category = {g["category"]: g for g in groups}
+    matte = by_category["matte_bottle"]
+    assert matte["ground_truth_grade"] == "COARSE_RULER_TAPE"
+    assert matte["caliper_floor_mm"] >= 2 * 0.75 and matte["proposed_tolerance_mm"] >= 1.5
+    for category in ("glossy_bottle", "jerrycan"):
+        assert by_category[category]["ground_truth_grade"] == "CALIPER"

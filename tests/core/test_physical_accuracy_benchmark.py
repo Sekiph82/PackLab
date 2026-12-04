@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
+from tests.core.threshold_fixtures import benchmark_fixture
 
 from packlab_core.physical_accuracy_benchmark import (
     BenchmarkEnvironment,
@@ -232,6 +233,13 @@ def test_existing_caliper_record_keeps_shape_digest_and_schema_validity() -> Non
         repeated_readings_mm=(180.5,), caliper_reference="ref:caliper",
     )  # fmt: skip
     assert caliper.complete and caliper.caliper_grade
+    # Pinned pre-change digest of the shared caliper fixture: instrument fields must not move it.
+    assert benchmark_fixture()[0].record_digest == (
+        "sha256:690caaf4e7351327b1aacbcfc303c3de54c260be41751c0577a3c1e0752693cc"
+    )
+    with pytest.raises(PhysicalBenchmarkError, match="caliper_resolution_too_coarse"):
+        _truth(instrument_type="caliper", resolution_mm=0.5, uncertainty_mm=0.02)
+    assert _truth(instrument_type="caliper", resolution_mm=0.01, uncertainty_mm=0.02).caliper_grade
     payload = json.loads(serialize_physical_benchmark_record(_record(caliper)))
     gt = payload["samples"][0]["ground_truth"]
     assert gt["instrument_type"] == "caliper" and "resolution_mm" not in gt

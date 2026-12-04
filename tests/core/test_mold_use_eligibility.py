@@ -10,6 +10,7 @@ import pytest
 from tests.core.threshold_fixtures import (
     benchmark_fixture,
     design_model,
+    mix_in_ruler,
     owner_acceptance,
     scan_master,
 )
@@ -175,6 +176,19 @@ def test_ruler_or_tape_ground_truth_never_reaches_mold_use(
             [record], observations, proposal, owner_acceptance(proposal)
         )
         assert _reasons(_best_case(threshold_inputs=inputs)) == ["ground_truth_not_caliper_grade"]
+
+
+def test_mixed_caliper_and_ruler_ground_truth_never_reaches_mold_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(at, "PL0220_PHYSICAL_BENCHMARK_STATUS", LIFTED)
+    record, observations = benchmark_fixture(
+        evidence_kind="OWNER_EXECUTED_PHYSICAL", scale_state=ScaleState.METRIC_VERIFIED
+    )
+    mixed = mix_in_ruler(record, "jerrycan", 1)
+    proposal = at.derive_threshold_proposal([mixed], observations)
+    inputs = ThresholdAcceptanceInputs([mixed], observations, proposal, owner_acceptance(proposal))
+    assert _reasons(_best_case(threshold_inputs=inputs)) == ["ground_truth_not_caliper_grade"]
 
 
 def test_logic_reaches_eligible_only_with_gate_lifted_and_never_authorizes(

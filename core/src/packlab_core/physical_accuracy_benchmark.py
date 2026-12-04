@@ -108,6 +108,13 @@ class CaliperGroundTruth:
             raise PhysicalBenchmarkError("benchmark_ground_truth_resolution_invalid")
         if self.instrument_type != CALIPER_GRADE_INSTRUMENT and self.resolution_mm is None:
             raise PhysicalBenchmarkError("benchmark_ground_truth_resolution_required")
+        if (
+            self.instrument_type == CALIPER_GRADE_INSTRUMENT
+            and self.resolution_mm is not None
+            and self.resolution_mm >= 0.1
+        ):
+            # A ruler relabelled as a caliper (resolution 0.1 mm or coarser) is refused.
+            raise PhysicalBenchmarkError("benchmark_ground_truth_caliper_resolution_too_coarse")
         for name in ("ground_truth_id", "dimension_id"):
             value = getattr(self, name)
             if not isinstance(value, str) or not _safe_token(value):

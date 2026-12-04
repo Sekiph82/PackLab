@@ -10,6 +10,10 @@ caliper-grade, and it can never make a measurement eligible for mould use (PL-02
 You need: a steel or rigid plastic ruler (1 mm divisions), or a tape measure; two flat
 books or boxes with straight sides; the printed PackLab mat with its 100 mm bar.
 
+**Do NOT lay a flexible ruler or tape over the curved surface of the bottle.** That gives
+an arc length (the distance around the curve), not the width or depth. Every reading must
+be a straight distance between two parallel flat blocks (books/boxes), as in steps 2 and 3.
+
 1. **Check the ruler against the mat's 100 mm bar.** Lay the ruler along the bar. Read it
    with your eye straight above the mark. Write the reading down (for example "100.0").
    If it is more than 1 mm away from 100, stop: the print or the ruler is wrong. Keep this
@@ -37,29 +41,33 @@ books or boxes with straight sides; the printed PackLab mat with its 100 mm bar.
      historical; it holds the instrument reference);
    - `calibration_record_reference`: safe reference of the step 1 note.
 
-## Turkce
+## Türkçe
 
-Gerekenler: celik ya da sert plastik cetvel (1 mm cizgili) veya serit metre; duz kenarli
-iki kitap ya da kutu; 100 mm cubugu olan basili PackLab mati.
+Gerekenler: çelik ya da sert plastik cetvel (1 mm çizgili) veya şerit metre; düz kenarlı
+iki kitap ya da kutu; 100 mm çubuğu olan basılı PackLab matı.
 
-1. **Cetveli matin 100 mm cubuguyla kontrol edin.** Cetveli cubugun yanina koyun. Gozunuz
-   tam cizginin ustunde olsun. Okudugunuz degeri yazin (ornek "100.0"). 100'den 1 mm'den
-   fazla farkliysa durun: baski ya da cetvel hatali. Bu notu saklayin; guvenli referansi
-   (`ref:...`) `calibration_record_reference` alanina girer.
-2. **Yukseklik.** Siseyi duz masaya dik koyun. Kapagin ustune bir kitabi duz yatirin.
-   Cetveli sisenin yanina dik tutun, sifir ucu masada. Kitabin alt yuzunun cetvele
-   degdigi yeri okuyun. Goz cizgiyle ayni hizada olsun.
-3. **En genis en ve derinlik.** Sisenin iki yanina birer kitap koyun, en genis yerine
-   degsin, kitaplar birbirine paralel olsun. Siseyi cekin, iki kitap arasini cetvelle
-   olcun. Siseyi 90 derece cevirip derinlik icin tekrarlayin. Yuvarlak sisede ikisi de
-   captir.
-4. **Tekrar.** Her olcumu 2 ya da 3 kez yapin; her seferinde kitaplari kaldirip yeniden
-   yerlestirin. Her okumayi mm olarak yazin. Ayni gorunsun diye yuvarlamayin.
-5. **Kayit.** Her olcu icin mevcut kayit formatinda bir `ground_truth` (yukaridaki
-   English adim 5 ile ayni alanlar): `instrument_type` `"ruler"` veya `"tape"`,
-   `resolution_mm` en kucuk cizgi (genelde `1.0`), tum okumalar, ortalama `value_mm`,
-   ve en az `resolution_mm / 2 + pay + (en buyuk - en kucuk okuma) / 2` kadar
-   `uncertainty_mm` (pay: cetvel 0.25 mm, serit metre 0.5 mm). Daha kucugunu yazilim
+**Esnek cetveli ya da şerit metreyi şişenin kavisli yüzeyine sarmayın.** Bu, eğri boyunca
+ölçülen yay uzunluğunu verir; en veya derinliği vermez. Her okuma, 2. ve 3. adımlardaki
+gibi iki paralel düz blok (kitap/kutu) arasındaki düz mesafe olmalıdır.
+
+1. **Cetveli matın 100 mm çubuğuyla kontrol edin.** Cetveli çubuğun yanına koyun. Gözünüz
+   tam çizginin üstünde olsun. Okuduğunuz değeri yazın (örnek "100.0"). 100'den 1 mm'den
+   fazla farklıysa durun: baskı ya da cetvel hatalı. Bu notu saklayın; güvenli referansı
+   (`ref:...`) `calibration_record_reference` alanına girer.
+2. **Yükseklik.** Şişeyi düz masaya dik koyun. Kapağın üstüne bir kitabı düz yatırın.
+   Cetveli şişenin yanına dik tutun, sıfır ucu masada. Kitabın alt yüzünün cetvele
+   değdiği yeri okuyun. Göz çizgiyle aynı hizada olsun.
+3. **En geniş en ve derinlik.** Şişenin iki yanına birer kitap koyun, en geniş yerine
+   değsin, kitaplar birbirine paralel olsun. Şişeyi çekin, iki kitap arasını cetvelle
+   ölçün. Şişeyi 90 derece çevirip derinlik için tekrarlayın. Yuvarlak şişede ikisi de
+   çaptır.
+4. **Tekrar.** Her ölçümü 2 ya da 3 kez yapın; her seferinde kitapları kaldırıp yeniden
+   yerleştirin. Her okumayı mm olarak yazın. Aynı görünsün diye yuvarlamayın.
+5. **Kayıt.** Her ölçü için mevcut kayıt formatında bir `ground_truth` (yukarıdaki
+   English adım 5 ile aynı alanlar): `instrument_type` `"ruler"` veya `"tape"`,
+   `resolution_mm` en küçük çizgi (genelde `1.0`), tüm okumalar, ortalama `value_mm`,
+   ve en az `resolution_mm / 2 + pay + (en büyük - en küçük okuma) / 2` kadar
+   `uncertainty_mm` (pay: cetvel 0.25 mm, şerit metre 0.5 mm). Daha küçüğünü yazılım
    reddeder.
 
 ## What this evidence can and cannot do
