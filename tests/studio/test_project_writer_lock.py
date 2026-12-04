@@ -111,3 +111,22 @@ def test_manager_dropped_without_close_lets_go(tmp_path: Path) -> None:
     del manager  # never closed
     with _other_process(root):
         pass
+
+
+def test_refused_new_project_keeps_the_current_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review PL0505_LOCK_V01 LOW-1: the new project's lock is taken before closing."""
+    current = _project(tmp_path, "current")
+    manager = ProjectManager()
+    manager.open_project(current)
+
+    def refuse(_root: Path) -> object:
+        raise ProjectLockedError("project is already open elsewhere")
+
+    monkeypatch.setattr(ProjectManager, "_acquire_writer_lock", staticmethod(refuse))
+    with pytest.raises(ProjectLockedError):
+        manager.new_project(tmp_path / "fresh", "fresh")
+    assert manager.layout is not None and manager.layout.root == current
+    monkeypatch.undo()
+    manager.close()
