@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, fields
 from enum import StrEnum
+from typing import Any
 
 from .design_model import (
     DesignModelError,
@@ -30,6 +31,9 @@ CLOSURE_THREAD_PARAMETER_ID = "closure_thread_profile"
 # Thread crest vs fitted neck envelope: a larger relative gap is flagged for review, not refused.
 NECK_DIAMETER_REVIEW_RATIO = 0.10
 PITCH_MATCH_TOLERANCE = 0.02
+# Closed bounds compare with this relative tolerance so exact boundary entries stay accepted.
+RELATIVE_TOLERANCE = 1e-9
+_CONTROL_POINT_CONTRACT = "packlab.design-profile-control-points.v1"
 
 
 class ClosureThreadError(ValueError):
@@ -54,7 +58,8 @@ class BottleFinishThread:
     """Bottle neck finish in GPI/SPI-style letter names (parameters only, no tables).
 
     T thread crest diameter, E thread root diameter, I bore, H finish height,
-    S top of finish to thread start; all mm_unverified.
+    S top of finish to thread start; all mm_unverified. The seal land is the radial band
+    of width seal_land_width centred on seal_diameter, and must lie between I and T.
     """
 
     t_diameter: float
@@ -99,14 +104,24 @@ class BottleFinishThread:
             raise ClosureThreadError("thread_root_must_leave_neck_wall")
         # The tooth base (two flanks reaching full depth) must fit inside one pitch.
         depth = (self.t_diameter - self.e_diameter) / 2
-        if 2 * depth * math.tan(math.radians(self.flank_angle_degrees / 2)) >= self.pitch:
+        # A sharp V thread (base exactly one pitch) is valid.
+        tooth_base = 2 * depth * math.tan(math.radians(self.flank_angle_degrees / 2))
+        if _exceeds(tooth_base, self.pitch):
             raise ClosureThreadError("thread_profile_wider_than_pitch")
-        if self.s_start + self.turns * self.pitch * self.starts > self.h_height:
+        if _exceeds(self.s_start + self.turns * self.pitch * self.starts, self.h_height):
             raise ClosureThreadError("thread_length_exceeds_finish_height")
-        if not 0 < self.seal_land_width <= (self.t_diameter - self.i_diameter) / 2:
+        if not self.seal_land_width > 0 or _exceeds(
+            self.seal_land_width, (self.t_diameter - self.i_diameter) / 2
+        ):
             raise ClosureThreadError("seal_land_width_out_of_range")
-        if not self.i_diameter <= self.seal_diameter <= self.t_diameter:
+        if _exceeds(self.i_diameter, self.seal_diameter) or _exceeds(
+            self.seal_diameter, self.t_diameter
+        ):
             raise ClosureThreadError("seal_diameter_out_of_range")
+        if _exceeds(self.i_diameter + self.seal_land_width, self.seal_diameter) or _exceeds(
+            self.seal_diameter, self.t_diameter - self.seal_land_width
+        ):
+            raise ClosureThreadError("seal_land_outside_finish")
 
     @property
     def thread_depth(self) -> float:
@@ -149,10 +164,12 @@ class ClosureFitCheck:
     crest_radial_clearance: float | None
     root_radial_clearance: float | None
     radial_engagement: float | None
+    codes: tuple[str, ...]
 
     def as_dict(self) -> dict[str, object]:
         return {
             "status": self.status.value,
+            "codes": list(self.codes),
             "crest_radial_clearance": self.crest_radial_clearance,
             "root_radial_clearance": self.root_radial_clearance,
             "radial_engagement": self.radial_engagement,
@@ -173,19 +190,50 @@ class ClosureThreadAttachment:
 def check_closure_fit(finish: BottleFinishThread, cap: CapThread | None) -> ClosureFitCheck:
     """Nominal radial clearance/interference between bottle finish and cap thread."""
     if cap is None:
-        return ClosureFitCheck(ClosureFitStatus.NOT_CHECKED, None, None, None)
+        return ClosureFitCheck(
+            ClosureFitStatus.NOT_CHECKED, None, None, None, ("closure_fit_not_checked",)
+        )
     crest = (cap.major_diameter - finish.t_diameter) / 2
     root = (cap.minor_diameter - finish.e_diameter) / 2
     engagement = (finish.t_diameter - cap.minor_diameter) / 2
-    if abs(cap.pitch - finish.pitch) > PITCH_MATCH_TOLERANCE * finish.pitch:
-        status = ClosureFitStatus.PITCH_MISMATCH
-    elif crest < 0 or root < 0:
-        status = ClosureFitStatus.INTERFERENCE
-    elif engagement <= 0:
-        status = ClosureFitStatus.NO_ENGAGEMENT
-    else:
-        status = ClosureFitStatus.CLEARANCE
-    return ClosureFitCheck(status, crest, root, engagement)
+    zero = RELATIVE_TOLERANCE * finish.t_diameter
+    codes: list[str] = []
+    if _exceeds(abs(cap.pitch - finish.pitch), PITCH_MATCH_TOLERANCE * finish.pitch):
+        codes.append("closure_fit_pitch_mismatch")
+    if crest < -zero or root < -zero:
+        codes.append("closure_fit_interference")
+    elif abs(crest) <= zero or abs(root) <= zero:
+        codes.append("closure_fit_line_to_line_contact")
+    if engagement <= zero:
+        codes.append("closure_fit_no_engagement")
+    status = next(
+        (
+            item
+            for item in (
+                ClosureFitStatus.PITCH_MISMATCH,
+                ClosureFitStatus.INTERFERENCE,
+                ClosureFitStatus.NO_ENGAGEMENT,
+            )
+            if f"closure_fit_{item.value.lower()}" in codes
+        ),
+        ClosureFitStatus.CLEARANCE,
+    )
+    return ClosureFitCheck(status, crest, root, engagement, tuple(codes))
+
+
+def closure_thread_stale_codes(revolved: RevolvedDesignModel) -> tuple[str, ...]:
+    """Flag a carried-forward closure parameter whose neck geometry has since changed."""
+    if not isinstance(revolved, RevolvedDesignModel):
+        raise ClosureThreadError("revolved_design_model_required")
+    recorded = _parameter_value(revolved.model, CLOSURE_THREAD_PARAMETER_ID)
+    if recorded is None:
+        return ()
+    if (
+        recorded.get("profile_id") != revolved.profile.profile_id
+        or recorded.get("feature_zone_revision_id") != revolved.feature_zone_revision_id
+    ):
+        return ("closure_thread_neck_geometry_changed",)
+    return ()
 
 
 def attach_closure_thread(
@@ -211,14 +259,7 @@ def attach_closure_thread(
     if len(necks) != 1:
         raise ClosureThreadError("revolved_model_neck_zone_required")
     neck = necks[0]
-    zones = next(
-        (
-            item.as_dict()["value"]
-            for item in model.parameters
-            if item.parameter_id == "feature_zone_metadata"
-        ),
-        None,
-    )
+    zones = _parameter_value(model, "feature_zone_metadata")
     boundary = next(
         (
             item
@@ -229,7 +270,27 @@ def attach_closure_thread(
     )
     if boundary is None:
         raise ClosureThreadError("revolved_model_neck_zone_required")
-    start, end = float(boundary["start_axial"]), float(boundary["end_axial"])
+    try:
+        start, end = float(boundary["start_axial"]), float(boundary["end_axial"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ClosureThreadError("revolved_model_neck_zone_malformed") from error
+    # Same parent-id discipline as PL-0262: the model must carry the profile/zones we sample.
+    control_points = next(
+        (
+            value
+            for item in model.parameters
+            if isinstance(value := item.as_dict()["value"], dict)
+            and value.get("contract") == _CONTROL_POINT_CONTRACT
+        ),
+        None,
+    )
+    profile_source = control_points or _parameter_value(model, "fitted_profile_evidence") or {}
+    if (
+        profile_source.get("profile_id") != revolved.profile.profile_id
+        or not isinstance(zones, dict)
+        or zones.get("revision_id") != revolved.feature_zone_revision_id
+    ):
+        raise ClosureThreadError("revolved_model_evidence_mismatch")
     try:
         neck_diameter = 2 * max(
             revolved.profile.evaluate(start + (end - start) * index / 16).radius
@@ -239,13 +300,12 @@ def attach_closure_thread(
         raise ClosureThreadError("neck_zone_outside_profile") from error
 
     fit = check_closure_fit(finish, cap)
-    review_codes = ["metric_unverified_until_measured"]
+    review_codes = ["metric_unverified_until_measured", *closure_thread_stale_codes(revolved)]
     if abs(finish.t_diameter - neck_diameter) > NECK_DIAMETER_REVIEW_RATIO * neck_diameter:
         review_codes.append("thread_diameter_differs_from_fitted_neck_profile")
     if finish.h_height > end - start:
         review_codes.append("finish_height_exceeds_fitted_neck_zone")
-    if fit.status is not ClosureFitStatus.CLEARANCE:
-        review_codes.append(f"closure_fit_{fit.status.value.lower()}")
+    review_codes.extend(fit.codes)
 
     finish_feature = DesignModelFeatureReference(
         stable_feature_id(neck.component_id, FeatureKind.FINISH, "closure-thread"),
@@ -258,6 +318,10 @@ def attach_closure_thread(
         {
             "contract": CLOSURE_THREAD_CONTRACT,
             "neck_feature_id": neck.feature_id,
+            "profile_id": revolved.profile.profile_id,
+            "feature_zone_revision_id": revolved.feature_zone_revision_id,
+            "computed_on_revision_id": model.revision_id,
+            "neck_zone_axial": [start, end],
             "finish_feature_id": finish_feature.feature_id,
             "bottle_finish": {
                 **_values(finish),
@@ -297,6 +361,18 @@ def attach_closure_thread(
     return ClosureThreadAttachment(updated, finish_feature, fit, neck_diameter, tuple(review_codes))
 
 
+def _exceeds(value: float, bound: float) -> bool:
+    return value > bound + RELATIVE_TOLERANCE * max(abs(value), abs(bound))
+
+
+def _parameter_value(model: DesignModelRevision, parameter_id: str) -> dict[str, Any] | None:
+    value = next(
+        (item.as_dict()["value"] for item in model.parameters if item.parameter_id == parameter_id),
+        None,
+    )
+    return value if isinstance(value, dict) else None
+
+
 def _dimension_names(value: BottleFinishThread | CapThread) -> tuple[str, ...]:
     skip = {"starts", "provenance", "owner_measured"}
     return tuple(item.name for item in fields(value) if item.name not in skip)
@@ -332,4 +408,5 @@ __all__ = [
     "ValueProvenance",
     "attach_closure_thread",
     "check_closure_fit",
+    "closure_thread_stale_codes",
 ]
