@@ -988,6 +988,7 @@ TURKISH: dict[str, str] = {
     "the recyclability class must be 1 to 40 characters.": "geri dönüşüm sınıfı 1 ile 40 karakter arasında olmalı.",
     "the file was changed after it was saved": "dosya kaydedildikten sonra değiştirilmiş",
     "the file holds values this page cannot show exactly (component ids, material code/grade/colour, or more decimals than the page keeps).": "dosyada bu sayfanın tam olarak gösteremediği değerler var (parça kimlikleri, malzeme kodu/sınıfı/rengi veya sayfanın tuttuğundan fazla ondalık).",
+    "the recyclability class must be text.": "geri dönüşüm sınıfı metin olmalı.",
     "the material is not one PackLab knows.": "malzeme PackLab'ın bildiği bir malzeme değil.",
     "the mass source is not one PackLab knows.": "kütle kaynağı PackLab'ın bildiği bir kaynak değil.",
     "'touches product' must be true or false.": "'ürüne temas eder' doğru ya da yanlış olmalı.",

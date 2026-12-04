@@ -166,12 +166,26 @@ def test_open_refuses_bad_or_edited_files_and_keeps_the_page(
     assert view.figures is not None
 
 
+def test_open_refuses_a_non_text_recyclability_class(app: QApplication, tmp_path: Path) -> None:
+    _, saved = _saved(tmp_path)
+    saved["recyclability_class"] = 5
+    (tmp_path / "edited.json").write_text(json.dumps(saved), "utf-8")
+    view = PackSustainabilityView(lambda *_: None, lambda *_: str(tmp_path / "edited.json"))
+    view.open_button.click()
+    assert "the recyclability class must be text." in view.status.text()
+
+
+@pytest.mark.parametrize(
+    ("component", "klass"),
+    [
+        (PackComponent("bottle", "Bottle", "HDPE", 30.125, "WEIGHED", True), None),
+        (PackComponent("c1", "Bottle", "HDPE", 30.0, "WEIGHED", True, units_per_pack=2**31), None),
+    ],
+)
 def test_open_refuses_values_the_page_cannot_show_exactly(
-    app: QApplication, tmp_path: Path
+    app: QApplication, tmp_path: Path, component: PackComponent, klass: str | None
 ) -> None:
-    core = pack_sustainability(
-        [PackComponent("bottle", "Bottle", "HDPE", 30.125, "WEIGHED", True)], 500.0
-    )
+    core = pack_sustainability([component], 500.0, recyclability_class=klass)
     (tmp_path / "core.json").write_text(json.dumps(core), "utf-8")
     view = PackSustainabilityView(lambda *_: None, lambda *_: str(tmp_path / "core.json"))
     view.add_component(BOTTLE)

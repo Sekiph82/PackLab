@@ -339,18 +339,22 @@ class PackSustainabilityView(QWidget):
             code = str(exc)
             self.status.setText(tr("Cannot open: ") + tr(_REFUSALS.get(code, code)))
             return
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
             self.status.setText(
                 tr("Cannot open: ") + (str(exc) if isinstance(exc, ValueError) else not_ours)
             )
             return
         previous = (self._rows(), self.product_mass.value(), self.recyclability.text())
-        self._fill(
-            list(components),
-            float(document["product_net_mass_g"]),
-            str(document.get("recyclability_class") or ""),
-        )
-        if self.figures is None or self.figures["revision_id"] != figures["revision_id"]:
+        try:
+            self._fill(
+                list(components),
+                float(document["product_net_mass_g"]),
+                str(document.get("recyclability_class") or ""),
+            )
+            shown = self.figures
+        except (OverflowError, ValueError, TypeError):  # e.g. units beyond a Qt int (V01-R1)
+            shown = None
+        if shown is None or shown["revision_id"] != figures["revision_id"]:
             self._fill(*previous)  # the page could not show the file exactly: keep what was here
             self.status.setText(
                 tr("Cannot open: ")
@@ -374,6 +378,7 @@ _REFUSALS = {
     "recyclability_class_must_be_1_to_40_characters": (
         "the recyclability class must be 1 to 40 characters."
     ),
+    "recyclability_class_must_be_text": "the recyclability class must be text.",
     "unknown_material_family": "the material is not one PackLab knows.",
     "unknown_mass_source": "the mass source is not one PackLab knows.",
     "product_contact_must_be_true_or_false": "'touches product' must be true or false.",
