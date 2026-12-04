@@ -36,7 +36,7 @@ EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 MAX_SINGLE_PUT_BYTES = 5 * 1024**3  # S3 refuses one PUT above 5 GiB: multipart beyond
 MAX_OBJECT_BYTES = 5 * 1024**4  # S3's largest object
 MAX_PARTS = 10_000
-DEFAULT_PART_BYTES = 512 * 1024**2  # 10 000 parts of 512 MiB reach the 5 TiB object limit
+DEFAULT_PART_BYTES = 512 * 1024**2  # 10 000 parts of 512 MiB: about 4.9 TiB per object
 _TIMEOUT_S = 60.0
 
 
@@ -143,7 +143,7 @@ class S3ObjectStore:
         self.bucket, self.region, self.prefix = bucket, region, prefix
         self._access_key, self._secret_key = access_key, secret_key
         self._clock = clock
-        # tests lower both; S3 itself wants parts of at least 5 MiB (all but the last)
+        # tests lower both; S3 wants parts of 5 MiB to 5 GiB (all but the last), not checked
         self.single_put_limit, self.part_size = single_put_limit, part_size
         self.max_object_bytes = min(MAX_OBJECT_BYTES, part_size * MAX_PARTS)
 
@@ -235,12 +235,14 @@ class S3ObjectStore:
         upload_query = "uploadId=" + urllib.parse.quote(upload_id, safe="-_.~")
         try:
             etags: list[str] = []
+            whole = hashlib.sha256()  # the bucket checks parts only: the address is checked here
             for number, offset in enumerate(range(0, size, self.part_size), start=1):
                 length = min(self.part_size, size - offset)
                 handle.seek(offset)
                 digest, part = hashlib.sha256(), _Slice(handle, length)
                 for block in iter(lambda: part.read(1024 * 1024), b""):
                     digest.update(block)
+                    whole.update(block)
                 handle.seek(offset)
                 response = self._request(
                     "PUT",
@@ -257,6 +259,8 @@ class S3ObjectStore:
                         response.status, f"multipart part {number} failed ({response.status})"
                     )
                 etags.append(etag)
+            if whole.hexdigest() != sha:  # never complete other bytes under this address
+                raise ObjectStoreError(400, "file content does not match its digest")
             parts = "".join(
                 f"<Part><PartNumber>{n}</PartNumber><ETag>{escape(e)}</ETag></Part>"
                 for n, e in enumerate(etags, start=1)

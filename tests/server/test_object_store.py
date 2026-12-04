@@ -71,6 +71,19 @@ def test_signature_matches_the_published_aws_put_example() -> None:
     )
 
 
+def _canonical_query(raw: str) -> str:
+    """What S3 signs: each name and value decoded, re-encoded strictly, sorted."""
+    pairs = [part.partition("=")[::2] for part in raw.split("&") if part]
+    encoded = [
+        (
+            urllib.parse.quote(urllib.parse.unquote(n), safe="-_.~"),
+            urllib.parse.quote(urllib.parse.unquote(v), safe="-_.~"),
+        )
+        for n, v in pairs
+    ]
+    return "&".join(f"{n}={v}" for n, v in sorted(encoded))
+
+
 class MockBucket(ThreadingHTTPServer):
     """Path-style S3: checks every signature and that a PUT body hashes to its declared SHA-256;
     multipart uploads (start, parts, complete, abort) as AWS S3 answers them."""
@@ -106,7 +119,7 @@ class _BucketHandler(BaseHTTPRequestHandler):
             method=self.command,
             host=self.headers["Host"],
             path=self.path.partition("?")[0],
-            query=self.path.partition("?")[2],
+            query=_canonical_query(self.path.partition("?")[2]),
             headers=extra,
             payload_sha256=payload,
             amz_date=self.headers["x-amz-date"],
@@ -458,3 +471,30 @@ def test_a_failed_multipart_upload_is_aborted_and_stores_nothing(
     assert OBJECT_KEY not in bucket.objects
     assert not bucket.uploads  # the abort removed the stored parts
     assert bucket.requests[-1].startswith("DELETE ")
+
+
+def test_a_multipart_file_that_is_not_its_digest_is_never_completed(
+    bucket: MockBucket, tmp_path: Path
+) -> None:
+    """Review PL0503_MULTIPART_V01 M1: the bucket checks only the parts."""
+    mirror = _mirror(bucket, single_put_limit=1_000, part_size=2_048)
+    source = tmp_path / "other.bin"
+    source.write_bytes(b"y" + DATA[1:])
+    with pytest.raises(ObjectStoreError) as error:
+        mirror.put_file(SHA, source)
+    assert error.value.status == 400
+    assert OBJECT_KEY not in bucket.objects and not bucket.uploads
+    assert bucket.requests[-1].startswith("DELETE ")
+
+
+def test_a_file_above_the_mirror_limit_is_refused_before_any_request(
+    bucket: MockBucket, tmp_path: Path
+) -> None:
+    """Review PL0503_MULTIPART_V01 L2: 10 000 parts of 1 byte hold 10 000 bytes."""
+    mirror = _mirror(bucket, single_put_limit=1, part_size=1)
+    source = tmp_path / "big.bin"
+    source.write_bytes(os.urandom(10_001))
+    with pytest.raises(ObjectStoreError) as error:
+        mirror.put_file(hashlib.sha256(source.read_bytes()).hexdigest(), source)
+    assert error.value.status == 413
+    assert [r for r in bucket.requests if not r.startswith("HEAD ")] == []
