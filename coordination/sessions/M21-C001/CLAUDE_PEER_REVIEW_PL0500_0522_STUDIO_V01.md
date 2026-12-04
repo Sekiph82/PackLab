@@ -102,3 +102,77 @@ edit, or a whitespace-only recyclability class reading as "not declared".
 ## Limits
 Offscreen Qt only; no real-app screenshot by this reviewer. No CI run inspected. Reviewer did
 not change code, TASKS.md or merge.
+
+## V01-R1 (re-review of head `d65bd6e7`, diff `f5cbb238..d65bd6e7`)
+
+- Reviewer: independent Claude Code reviewer subagent (did not author the change); own worktree at `d65bd6e7`.
+- Scope: `pack_sustainability_view.py` (`_rows`/`_fill`, new `_open`, 6 `_REFUSALS` entries), `i18n.py` (+8 TR), `tests/studio/test_pack_sustainability_view.py` (+3 tests, 7 parametrised cases).
+
+### Verdict: CHANGES_REQUIRED
+
+V01 MEDIUM-2, LOW-1 and LOW-2 are closed. MEDIUM-1 is closed for every malformed value the
+core refuses, but one core-valid file still bricks the page (MEDIUM-1R below).
+
+### Commands and results (reviewer-run)
+
+Env: repo venv, `PYTHONPATH=.;core/src;server/src;apps/windows-studio/src;tests/studio;tests/core`,
+`QT_QPA_PLATFORM=offscreen`, `-p no:cacheprovider`, absolute `--basetemp` under `.claude/scratch/`.
+
+- `pytest tests/studio/test_pack_sustainability_view.py tests/studio/test_studio_visual_polish.py tests/studio/test_navigation.py tests/core/test_pack_sustainability.py` -> 65 passed
+- `ruff check` on the 3 changed files -> All checks passed; `git show HEAD:<path> | ruff format --check --stdin-filename <path> -` -> all formatted
+- `mypy pack_sustainability_view.py` -> Success: no issues found in 1 source file
+
+### V01 findings
+
+- MEDIUM-1: closed for refused values. Re-run reproductions: `"mass_g": "abc"`, NaN, Infinity,
+  `product_net_mass_g` `true` / `"500"`, missing key, extra key, components not a list -> each
+  "Cannot open: ..." (translated), table and figures unchanged, page still recomputes. The
+  validation now runs before `setRowCount(0)`. Residual: see MEDIUM-1R.
+- MEDIUM-2: closed. `mass_source "estimated"`, 150 %, unknown material, `"false"` contact -> core
+  refusals; valid-but-edited values (30.125, removed `revision_id`) -> "the file was changed after it
+  was saved"; core-valid files the widgets would alter (ids `bottle`, units 20000, mass 1e300) ->
+  "cannot show exactly", previous rows restored. Restore probe (estimated row with 3 units and 12.5 %,
+  an invalid empty-name row, product mass 321.5, class " k "): `_rows()`, product mass, class text,
+  summary and Save state identical after the refused open; cell signals still recompute.
+- LOW-1: closed (`pct < 0.0` -> not declared; `recycled_content_out_of_range` now translated).
+- LOW-2: closed (units 2 -> pack mass 36.0, stale saved line cleared, whitespace class -> not declared).
+
+### Mutation probes on d65bd6e7 (each alone, new test file re-run, file restored)
+
+| Mutation | Result |
+|---|---|
+| A drop the file `revision_id` comparison | killed |
+| B drop the restore `_fill(*previous)` | killed |
+| C drop the post-fill revision check | killed |
+| D not-declared only at `<= -1` | killed |
+| E skip the core rebuild (no components) | killed (9 failed) |
+| F drop `.strip()` of the class (was M2) | killed |
+| G drop the stale-status reset (was M3) | killed |
+| H units per pack always 1 (was M7) | killed |
+| I raw refusal code on open | killed |
+
+### Findings
+
+#### MEDIUM-1R: a core-valid file with `units_per_pack` >= 2**31 still bricks the page (pack_sustainability_view.py:177, 235-241, 348-352)
+Core accepts any `int >= 1`, so a file built by `pack_sustainability` with `units_per_pack` 2**31
+(revision id valid; it is a public SHA-256 of the content) passes every pre-fill check. `_fill`
+then clears the table and `QSpinBox.setValue` raises `OverflowError` (shiboken 32-bit int) after
+`insertRow`, before any cell widget is set. Reproduced: previous rows lost, every later
+`recompute` raises `AttributeError: 'NoneType' object has no attribute 'value'`, status empty -
+the V01 MEDIUM-1 symptom. Minimal fix: in `_open`, run the first `_fill` inside
+`try/except (OverflowError, ValueError, TypeError)` that calls `_fill(*previous)` and shows the
+"cannot show exactly" refusal (or refuse `units_per_pack > 10_000` before filling); add the
+2**31 case to the refusal test.
+
+#### LOW-3: `recyclability_class_must_be_text` is not in `_REFUSALS` (pack_sustainability_view.py:338-340, 366-386)
+A file with `"recyclability_class": 5` shows "Cannot open: recyclability_class_must_be_text"
+(raw code). Add the entry and its TR string.
+
+#### INFO
+- Deeply nested JSON (`[`*200000) raises `RecursionError` out of the slot from `json.loads`; it
+  happens before the table is touched, so the page survives, but no status is shown.
+- JSON syntax errors show Python's English decoder message after the translated prefix.
+- `_fill` recomputes once per added row (O(n^2)); 200 components open without visible delay.
+
+### Limits
+Offscreen Qt only; no real-app screenshot; no CI run inspected. No code, TASKS.md or merge change by this reviewer.
