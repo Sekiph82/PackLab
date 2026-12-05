@@ -244,7 +244,7 @@ class MeasureDesignView(QWidget):
             tr("Attach STEP reference…"), "step-reference", self.attach_step_reference
         )
         self._choose_step: Callable[[QWidget], str] = lambda parent: QFileDialog.getOpenFileName(
-            parent, "Attach STEP reference", "", STEP_FILTER
+            parent, tr("Attach STEP reference"), "", STEP_FILTER
         )[0]
         self.project_design = WrapLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
@@ -646,7 +646,7 @@ class MeasureDesignView(QWidget):
         """
         label, manager = tr("Attach STEP reference"), self.project_manager
         if getattr(manager, "current", None) is None:
-            self.status.setText(f"{label}: open a project first")
+            self.status.setText(f"{label}: {tr('open a project first')}")
             return False
         try:
             selected = manager.selected_design_model()
@@ -654,7 +654,7 @@ class MeasureDesignView(QWidget):
             self.status.setText(f"{label} failed: {error}")
             return False
         if selected is None:
-            self.status.setText(f"{label}: save a Design Model revision first")
+            self.status.setText(f"{label}: {tr('save a Design Model revision first')}")
             return False
         revision_id = selected[0]["revision_id"]
         chosen = self._choose_step(self)
@@ -677,10 +677,10 @@ class MeasureDesignView(QWidget):
             manager.record_step_reference(record)
             self.refresh_project_design()
             size = " × ".join(f"{value:.2f}" for value in record["size_mm"])
-            return (
-                f"{record['file_name']} kept with the Design Model; {size} mm as declared by "
-                "the file (not measured by PackLab)"
-            )
+            return tr(
+                "{name} kept with the Design Model; {size} mm as declared by the file "
+                "(not measured by PackLab)"
+            ).format(name=record["file_name"], size=size)
 
         return self._background(label, tr("reading the STEP file"), work, done)
 

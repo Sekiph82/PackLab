@@ -962,6 +962,8 @@ class ProjectManager:
             raise ProjectError("STEP file changed while it was being read; try again")
         relative = f"derived/step_references/{sha256}.step"
         target = layout.path("derived", relative.removeprefix("derived/"))
+        if target.is_file() and target.stat().st_size != len(content):
+            target.unlink()  # a damaged copy (a crash mid-write): the bytes were just checked
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             try:

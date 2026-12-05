@@ -189,3 +189,62 @@ def test_record_checks_contract_scale_sizes_copy_and_design_model(tmp_path: Path
     with pytest.raises(ProjectError, match="save a Design Model revision first"):
         bare.record_step_reference({**good, "design_model_revision_id": None})
     bare.close()
+
+
+def test_status_texts_follow_the_turkish_ui(app, tmp_path: Path) -> None:
+    from packlab_studio import i18n
+
+    manager = _project(tmp_path)
+    view = _view(manager, NIST)
+    i18n.set_language("tr")
+    try:
+        assert view.attach_step_reference(), view.status.text()
+        assert "Design Model ile birlikte saklandı" in view.status.text()
+        assert "PackLab ölçmedi" in view.status.text()
+    finally:
+        i18n.set_language("en")
+    manager.close()
+    bare = _project(tmp_path / "bare", design=False)
+    view = _view(bare, NIST)
+    i18n.set_language("tr")
+    try:
+        assert not view.attach_step_reference()
+        assert "önce bir Design Model revizyonu kaydedin" in view.status.text()
+    finally:
+        i18n.set_language("en")
+    bare.close()
+
+
+def test_a_damaged_copy_is_replaced_on_the_next_attach(tmp_path: Path) -> None:
+    from packlab_core.cad_step_import import import_step_reference
+
+    manager = _project(tmp_path)
+    sha = import_step_reference(NIST).file_sha256
+    relative = manager.store_step_file(NIST, sha)
+    copy = manager.layout.path("derived", relative.removeprefix("derived/"))
+    copy.write_bytes(copy.read_bytes()[:-5])  # left by a crash
+    assert manager.store_step_file(NIST, sha) == relative
+    assert copy.read_bytes() == NIST.read_bytes()
+    manager.close()
+
+
+def test_only_references_of_the_current_design_model_are_listed(app, tmp_path: Path) -> None:
+    manager = _project(tmp_path)
+    view = _view(manager, NIST)
+    assert view.attach_step_reference(), view.status.text()
+    # A newer Design Model revision: the file was kept with the older one, not this one.
+    other = pf.create_standalone(
+        "tube",
+        {**pf.default_parameters("tube"), "body_length": 140.0},
+        project_id=manager.current.project_id,
+        preset="",
+        actor_id="owner",
+    )
+    manager.persist_design_model_revision(
+        other.as_dict(), expected_revision=manager.current.revision
+    )
+    view.refresh_project_design()
+    assert "Project Design Model (current)" in view.project_design.text()
+    assert "STEP reference:" not in view.project_design.text()
+    assert len(manager.step_references()) == 1
+    manager.close()
