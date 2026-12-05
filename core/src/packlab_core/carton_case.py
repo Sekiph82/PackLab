@@ -12,7 +12,9 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
+
+from .label_dieline_svg import SCALE_MARK_LENGTH_MM_UNVERIFIED
 
 CARTON_CASE_CONTRACT = "packlab.carton-case-fefco0201.v1"
 DESIGN_DISCLAIMER = (
@@ -195,7 +197,11 @@ def design_carton_case(spec: CartonCaseSpec) -> CartonCaseDesign:
 
 
 def carton_dieline_svg(design: CartonCaseDesign) -> bytes:
-    """Cut lines solid, crease lines dashed; 1 SVG user unit = 1 mm."""
+    """Cut lines solid, crease lines dashed; 1 SVG user unit = 1 mm.
+
+    The root carries the revision, print_ready="false" and METRIC_UNVERIFIED machine-readably,
+    and a known 10 mm mark sits under the blank so a printed proof's scale can be checked.
+    """
     w, h = design.blank_mm
     m = 10.0
 
@@ -207,13 +213,25 @@ def carton_dieline_svg(design: CartonCaseDesign) -> bytes:
         )
 
     note = escape(f"{design.revision_id} | {DESIGN_DISCLAIMER}")
+    mark_y, mark_end = h + m + 4.0, m + SCALE_MARK_LENGTH_MM_UNVERIFIED
+    scale_mark = (
+        '<g id="scale-verification-layer" data-layer="SCALE_VERIFICATION" '
+        f'data-known-spacing-mm="{SCALE_MARK_LENGTH_MM_UNVERIFIED:g}">'
+        '<path id="known-10mm-scale-mark" fill="none" stroke="black" stroke-width="0.2" '
+        f'd="M {m} {mark_y - 1:.3f} L {m} {mark_y + 1:.3f} M {m} {mark_y:.3f} '
+        f'L {mark_end} {mark_y:.3f} M {mark_end} {mark_y - 1:.3f} L {mark_end} {mark_y + 1:.3f}"/>'
+        "</g>"
+    )
     svg = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w + 2 * m:.3f}mm" '
-        f'height="{h + 2 * m + 8:.3f}mm" viewBox="0 0 {w + 2 * m:.3f} {h + 2 * m + 8:.3f}">'
+        f'height="{h + 2 * m + 8:.3f}mm" viewBox="0 0 {w + 2 * m:.3f} {h + 2 * m + 8:.3f}" '
+        'data-coordinate-unit="mm" data-scale-state="METRIC_UNVERIFIED" data-print-ready="false" '
+        f"data-carton-revision-id={quoteattr(design.revision_id)}>"
         f"<desc>{note}</desc>"
         f'<g id="cut">{lines(design.cut_lines, chr(32).join(_CUT))}</g>'
         f'<g id="crease">{lines(design.crease_lines, chr(32).join(_CREASE))}</g>'
+        f"{scale_mark}"
         f'<text x="{m:.3f}" y="{h + 2 * m + 5:.3f}" font-size="3.5" '
         f'font-family="sans-serif">{note}</text></svg>\n'
     )
@@ -223,6 +241,7 @@ def carton_dieline_svg(design: CartonCaseDesign) -> bytes:
 def carton_dieline_dxf(design: CartonCaseDesign) -> bytes:
     """Minimal ASCII DXF: LINE entities on layers CUT and CREASE, units mm ($INSUNITS 4)."""
     rows = ["999", f"{design.revision_id} | {DESIGN_DISCLAIMER}"]
+    rows += ["999", "print_ready=false scale_state=METRIC_UNVERIFIED"]
     rows += ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC"]
     rows += ["0", "SECTION", "2", "ENTITIES"]
     for layer, segments in (("CUT", design.cut_lines), ("CREASE", design.crease_lines)):
