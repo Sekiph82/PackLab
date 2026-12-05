@@ -1379,6 +1379,46 @@ def cad_shape_volume_and_area(handle: CadShapeHandle) -> tuple[float, float]:
     return float(volume.Mass()), float(area.Mass())
 
 
+def cad_shape_top_cap_area(handle: CadShapeHandle, tolerance: float = 1e-3) -> float:
+    """Area (mm2) of the planar faces at the shape's top facing +Z: the disc that closes a
+    bottle's mouth in its outer solid (PL-0488). 0 when the top is not flat."""
+    shape = _shape_for_handle(handle)
+    top_abs = importlib.import_module("OCP.TopAbs")
+    top_exp = importlib.import_module("OCP.TopExp")
+    topods = importlib.import_module("OCP.TopoDS")
+    adaptor = importlib.import_module("OCP.BRepAdaptor")
+    gprop = importlib.import_module("OCP.GProp")
+    brep_gprop = importlib.import_module("OCP.BRepGProp").BRepGProp
+    geom_abs = importlib.import_module("OCP.GeomAbs")
+    gp = importlib.import_module("OCP.gp")
+    brep_gprop_face = importlib.import_module("OCP.BRepGProp").BRepGProp_Face
+    top = cad_shape_precise_bounds(handle)[5]
+    area = 0.0
+    explorer = top_exp.TopExp_Explorer(shape, top_abs.TopAbs_FACE)
+    while explorer.More():
+        face = topods.TopoDS.Face_s(explorer.Current())
+        explorer.Next()
+        surface = adaptor.BRepAdaptor_Surface(face)
+        if surface.GetType() != geom_abs.GeomAbs_Plane:
+            continue
+        # outward normal with the face orientation (a plane frame may be left-handed)
+        point, normal = gp.gp_Pnt(), gp.gp_Vec()
+        brep_gprop_face(face).Normal(
+            (surface.FirstUParameter() + surface.LastUParameter()) / 2,
+            (surface.FirstVParameter() + surface.LastVParameter()) / 2,
+            point,
+            normal,
+        )
+        if normal.Magnitude() == 0 or normal.Z() / normal.Magnitude() < 1.0 - tolerance:
+            continue
+        if abs(surface.Plane().Location().Z() - top) > tolerance:
+            continue
+        props = gprop.GProp_GProps()
+        brep_gprop.SurfaceProperties_s(face, props)
+        area += float(props.Mass())
+    return area
+
+
 def cad_shape_geometry_digest(handle: CadShapeHandle) -> str:
     """Return the registered exact BREP byte digest pinned by an opaque handle."""
     if not isinstance(handle, CadShapeHandle):

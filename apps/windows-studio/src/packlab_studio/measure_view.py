@@ -8,6 +8,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,6 +16,9 @@ import numpy as np
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -42,6 +46,83 @@ from .wrap_label import WrapLabel
 BAR_SETTING = "calibration/mat_bar_measured_mm"
 STEP_FILTER = "STEP (*.step *.stp)"
 _DESIGN_COLOR = "design"
+OWN_DENSITY = "Own density"
+
+
+def ask_weighing(parent: QWidget) -> dict[str, Any] | None:
+    """The owner's two kitchen-scale weighings and the material (PL-0488)."""
+    from packlab_core.interior_from_weighing import MATERIAL_DENSITY_G_CM3
+
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(tr("Interior from weighing"))
+    form = QFormLayout(dialog)
+    form.addRow(
+        WrapLabel(
+            tr(
+                "Weigh the part empty, clean and dry, without cap or label; then fill it with "
+                "water to the brim and weigh again. The interior is derived from these "
+                "weighings and the saved Design Model, never measured."
+            )
+        )
+    )
+    material = QComboBox()
+    for name, density in MATERIAL_DENSITY_G_CM3.items():
+        material.addItem(f"{name} ({density:g} g/cm³)", name)
+    material.addItem(tr(OWN_DENSITY), OWN_DENSITY)
+    density = QDoubleSpinBox()
+    density.setRange(0.5, 3.0)
+    density.setDecimals(3)
+    density.setValue(1.0)
+    density.setSuffix(" g/cm³")
+    density.setEnabled(False)
+    material.currentIndexChanged.connect(
+        lambda _index: density.setEnabled(material.currentData() == OWN_DENSITY)
+    )
+    empty, filled = QDoubleSpinBox(), QDoubleSpinBox()
+    for spin in (empty, filled):
+        spin.setRange(0.0, 100000.0)
+        spin.setDecimals(1)
+        spin.setSuffix(" g")
+    material.setObjectName("packlab.measure.weighing-material")
+    density.setObjectName("packlab.measure.weighing-density")
+    empty.setObjectName("packlab.measure.weighing-empty")
+    filled.setObjectName("packlab.measure.weighing-filled")
+    form.addRow(tr("Material"), material)
+    form.addRow(tr("Density"), density)
+    form.addRow(tr("Empty mass"), empty)
+    form.addRow(tr("Mass filled with water to the brim"), filled)
+    buttons = QDialogButtonBox(
+        QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+    )
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return None
+    own = material.currentData() == OWN_DENSITY
+    return {
+        "material": "own" if own else str(material.currentData()),
+        "density_g_cm3": density.value() if own else None,
+        "empty_mass_g": empty.value(),
+        "filled_mass_g": filled.value(),
+    }
+
+
+def _weighing_text(record: dict[str, Any]) -> str:
+    inputs = record.get("inputs") or {}
+    text = tr(
+        "Interior from weighing (DERIVED, not measured): {inner:.1f} ml inside; mean wall "
+        "{wall:.2f} mm ({material}, {density:g} g/cm³); the outer model holds {cavity:.1f} ml "
+        "besides the wall ({mismatch:+.1%})"
+    ).format(
+        inner=float(record["inner_volume_ml"]),
+        wall=float(record["mean_wall_thickness_mm"]),
+        material=inputs.get("material"),
+        density=float(inputs.get("density_g_cm3", 0.0)),
+        cavity=float(record["cavity_from_outer_ml"]),
+        mismatch=float(record["mismatch"]),
+    )
+    return "\n".join([text, *(f"⚠ {item}" for item in record.get("warnings", ()))])
 
 
 def _display(points: np.ndarray) -> tuple[tuple[float, float, float], ...]:
@@ -260,6 +341,11 @@ class MeasureDesignView(QWidget):
         self._choose_step: Callable[[QWidget], str] = lambda parent: QFileDialog.getOpenFileName(
             parent, tr("Attach STEP reference"), "", STEP_FILTER
         )[0]
+        # PL-0488: interior from two kitchen-scale weighings and the saved Design Model.
+        self.weighing_button = button(
+            tr("Interior from weighing…"), "weighing", self.interior_from_weighing
+        )
+        self._ask_weighing: Callable[[QWidget], dict[str, Any] | None] = ask_weighing
         self.project_design = WrapLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
         self.project_design.setWordWrap(True)
@@ -298,6 +384,7 @@ class MeasureDesignView(QWidget):
         design_form.addRow(self.closure_button)
         design_form.addRow(self.closure_hint)
         design_form.addRow(self.step_button)
+        design_form.addRow(self.weighing_button)
 
         controls = QWidget()
         column = QVBoxLayout(controls)
@@ -418,6 +505,15 @@ class MeasureDesignView(QWidget):
             for item in manager.step_references()
             if item.get("design_model_revision_id") == record["revision_id"]
         )
+        weighing = manager.interior_weighing()
+        if (
+            weighing is not None
+            and weighing.get("design_model_revision_id") == record["revision_id"]
+        ):
+            try:
+                references += "\n" + _weighing_text(weighing)
+            except (KeyError, TypeError, ValueError):
+                references += "\n" + tr("Interior from weighing: the stored result is unreadable.")
         self.project_design.setText(
             f"Project Design Model (current): {record['revision_id'][:34]}… "
             f"H {float(size.get('height', 0)):.2f} × {section}"
@@ -576,6 +672,7 @@ class MeasureDesignView(QWidget):
         fitting = self._fit_job is not None or self._step is not None
         self.fit_button.setEnabled(not fitting)
         self.step_button.setEnabled(True)  # refuses with a reason when nothing is saved
+        self.weighing_button.setEnabled(True)  # likewise
         if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
             for widget in (
                 self.isolate_button,
@@ -587,6 +684,7 @@ class MeasureDesignView(QWidget):
                 self.save_button,
                 self.closure_button,
                 self.step_button,
+                self.weighing_button,
                 self.height_mm,
                 self.diameter_mm,
                 self.depth_mm,
@@ -727,6 +825,74 @@ class MeasureDesignView(QWidget):
             ).format(name=record["file_name"], size=size)
 
         return self._background(label, tr("reading the STEP file"), work, done)
+
+    def interior_from_weighing(self) -> bool:
+        """Derive the interior from the owner's two weighings (PL-0488).
+
+        The Body's Design Model when one is linked, else the project's current one: its exact
+        solid gives the outer volume, surface and mouth disc; computed on a worker thread.
+        """
+        label, manager = tr("Interior from weighing"), self.project_manager
+        if getattr(manager, "current", None) is None:
+            self.status.setText(f"{label}: {tr('open a project first')}")
+            return False
+        try:
+            body = manager.part_design_model("body")
+            selected = body or manager.selected_design_model()
+        except Exception as error:
+            self.status.setText(f"{label} failed: {error}")
+            return False
+        if selected is None:
+            self.status.setText(f"{label}: {tr('save a Design Model revision first')}")
+            return False
+        record, document = selected
+        revision_id = str(record["revision_id"])
+        source = "body_part" if body is not None else "selected_design_model"
+        inputs = self._ask_weighing(self)
+        if not inputs:
+            return False
+
+        def work() -> dict[str, Any]:
+            from packlab_core.cad_adapter import (
+                cad_shape_geometry_digest,
+                cad_shape_top_cap_area,
+                cad_shape_volume_and_area,
+            )
+            from packlab_core.interior_from_weighing import interior_from_weighing
+
+            from .design_workbench import load_design_model_session
+
+            session = load_design_model_session(json.dumps(document).encode("utf-8"))
+            handle = session.representation.shape_handle
+            volume, area = cad_shape_volume_and_area(handle)
+            mouth = cad_shape_top_cap_area(handle)
+            result = interior_from_weighing(
+                outer_volume_mm3=volume,
+                outer_area_mm2=area,
+                opening_area_mm2=mouth,
+                **inputs,
+            )
+            if mouth == 0:
+                result = replace(
+                    result,
+                    warnings=(
+                        *result.warnings,
+                        "the Design Model has no flat top closing the mouth, so the mouth "
+                        "counts as wall and the mean wall reads thin",
+                    ),
+                )
+            return result.as_dict(
+                design_model_revision_id=revision_id,
+                design_model_source=source,
+                outer_geometry_sha256=cad_shape_geometry_digest(handle),
+            )
+
+        def done(result: dict[str, Any]) -> str:
+            manager.record_interior_weighing(result)
+            self.refresh_project_design()
+            return _weighing_text(result)
+
+        return self._background(label, tr("computing the interior"), work, done)
 
     def show_part(self, label: str | None, has_cloud: bool = True) -> None:
         """Name the selected project part on the load button (None: latest build)."""

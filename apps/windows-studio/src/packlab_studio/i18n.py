@@ -197,6 +197,31 @@ TURKISH: dict[str, str] = {
     "reading the STEP file": "STEP dosyası okunuyor",
     "open a project first": "önce bir proje açın",
     "save a Design Model revision first": "önce bir Design Model revizyonu kaydedin",
+    # PL-0488 interior from weighing
+    "Interior from weighing…": "Tartımdan iç hacim…",
+    "Interior from weighing": "Tartımdan iç hacim",
+    "computing the interior": "iç hacim hesaplanıyor",
+    "Interior from weighing: the stored result is unreadable.": (
+        "Tartımdan iç hacim: kayıtlı sonuç okunamıyor."
+    ),
+    "Own density": "Kendi yoğunluğum",
+    "Density": "Yoğunluk",
+    "Empty mass": "Boş ağırlık",
+    "Mass filled with water to the brim": "Ağzına kadar suyla dolu ağırlık",
+    "Weigh the part empty, clean and dry, without cap or label; then fill it with "
+    "water to the brim and weigh again. The interior is derived from these "
+    "weighings and the saved Design Model, never measured.": (
+        "Parçayı boş, temiz ve kuru, kapaksız ve etiketsiz tartın; sonra ağzına kadar suyla "
+        "doldurup yeniden tartın. İç hacim bu tartımlardan ve kayıtlı Design Model'den "
+        "türetilir, ölçülmez."
+    ),
+    "Interior from weighing (DERIVED, not measured): {inner:.1f} ml inside; mean wall "
+    "{wall:.2f} mm ({material}, {density:g} g/cm³); the outer model holds {cavity:.1f} ml "
+    "besides the wall ({mismatch:+.1%})": (
+        "Tartımdan iç hacim (TÜRETİLMİŞ, ölçülmedi): içi {inner:.1f} ml; ortalama et "
+        "kalınlığı {wall:.2f} mm ({material}, {density:g} g/cm³); dış model, et dışında "
+        "{cavity:.1f} ml alıyor ({mismatch:+.1%})"
+    ),
     "{name} kept with the Design Model; {size} mm as declared by the file "
     "(not measured by PackLab)": (
         "{name} Design Model ile birlikte saklandı; {size} mm dosyanın bildirdiği ölçü "
