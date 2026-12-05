@@ -365,12 +365,11 @@ class MeasureDesignView(QWidget):
             except Exception:
                 self.scan_master = None
             self._sync_buttons()
+        unreadable: Exception | None = None
         try:
             selected = None if current is None else manager.selected_design_model()
         except Exception as error:
             selected, unreadable = None, error
-        else:
-            unreadable = None
         kind = (
             "unreadable"
             if unreadable is not None
