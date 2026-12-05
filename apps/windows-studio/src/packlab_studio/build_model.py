@@ -1181,6 +1181,7 @@ class BuildModelView(QWidget):
     open_model_requested = Signal(object)  # Path
     route_requested = Signal(str)
     build_requested = Signal(str, str)  # capture_id, package_sha256 (F16 scan list)
+    delete_requested = Signal(str, str)  # capture_id, package_sha256 (PL-0491)
 
     def __init__(self, jobs: JobManager | None = None) -> None:
         super().__init__()
@@ -1241,9 +1242,12 @@ class BuildModelView(QWidget):
         self.build_selected_button.setObjectName("packlab.reconstruction.build-selected")
         self.open_selected_button = QPushButton(tr("Open selected model"), self)
         self.open_selected_button.setObjectName("packlab.reconstruction.open-selected")
+        self.delete_selected_button = QPushButton(tr("Delete scan"), self)
+        self.delete_selected_button.setObjectName("packlab.reconstruction.delete-selected")
         history_buttons = QHBoxLayout()
         history_buttons.addWidget(self.build_selected_button)
         history_buttons.addWidget(self.open_selected_button)
+        history_buttons.addWidget(self.delete_selected_button)
         history_buttons.addStretch(1)
         history_box = QGroupBox(tr("Scans and builds"), self)
         history_layout = QVBoxLayout(history_box)
@@ -1258,6 +1262,7 @@ class BuildModelView(QWidget):
         self.history.currentRowChanged.connect(lambda _row: self._history_selected())
         self.build_selected_button.clicked.connect(self._build_selected)
         self.open_selected_button.clicked.connect(self._open_selected)
+        self.delete_selected_button.clicked.connect(self._delete_selected)
         self._history_selected()
         self.cancel_button.clicked.connect(self._cancel)
         self.open_button.clicked.connect(self._open)
@@ -1449,6 +1454,7 @@ class BuildModelView(QWidget):
         scan = None if item is None else item.data(Qt.ItemDataRole.UserRole)
         model = None if item is None else item.data(Qt.ItemDataRole.UserRole + 1)
         self.build_selected_button.setEnabled(bool(scan))
+        self.delete_selected_button.setEnabled(bool(scan))
         self.open_selected_button.setEnabled(model is not None)
 
     def _build_selected(self) -> None:
@@ -1456,6 +1462,12 @@ class BuildModelView(QWidget):
         scan = None if item is None else item.data(Qt.ItemDataRole.UserRole)
         if scan:
             self.build_requested.emit(str(scan[0]), str(scan[1]))
+
+    def _delete_selected(self) -> None:
+        item = self.history.currentItem()
+        scan = None if item is None else item.data(Qt.ItemDataRole.UserRole)
+        if scan:
+            self.delete_requested.emit(str(scan[0]), str(scan[1]))
 
     def _open_selected(self) -> None:
         item = self.history.currentItem()

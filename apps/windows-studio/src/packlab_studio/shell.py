@@ -75,6 +75,7 @@ from .project import ProjectManager
 from .project_parts import ScenePanel
 from .receiver_session import ReceiverSession
 from .recovery import RecoveryItem, RecoveryManager, RecoveryStatus
+from .scan_delete import BUSY_JOB_TYPES, ScanDeleter, scan_builds
 from .scan_master_promotion import ScanMasterPromotionAction, ScanMasterPromotionRequest
 from .shutdown import ShutdownCoordinator
 from .version import current_build_info
@@ -736,6 +737,13 @@ class StudioMainWindow(QMainWindow):
         builds.open_model_requested.connect(self._open_in_viewer)
         builds.route_requested.connect(self.navigation.navigate)
         builds.build_requested.connect(self.start_build)
+        # PL-0491: Delete scan; tests replace the question with a stub.
+        self.confirm_scan_delete: Callable[[str], bool] = lambda text: (
+            QMessageBox.question(self, tr("Delete scan"), text) == QMessageBox.StandardButton.Yes
+        )
+        self.scan_deleter = ScanDeleter(self.project_manager, lambda: inbox.session, self)
+        self.scan_deleter.finished.connect(self._scan_deleted)
+        builds.delete_requested.connect(self.delete_scan)
         self.build_model.build_started.connect(lambda *_args: self.refresh_builds())
         self.build_model.build_finished.connect(lambda *_args: self.refresh_builds())
         self.navigation.route_changed.connect(
@@ -978,6 +986,51 @@ class StudioMainWindow(QMainWindow):
         if navigate:
             self.navigation.navigate(Route.RECONSTRUCTION)
         return job_id
+
+    def delete_scan(self, capture_id: str, package_sha256: str) -> bool:
+        """Delete a received scan after the owner confirms; True when the deletion started."""
+        builds = self.route_stack.views[Route.RECONSTRUCTION]
+        assert isinstance(builds, BuildModelView)
+        # ponytail: any running build/Combine blocks every delete (jobs carry no scan id);
+        # per-scan refusal when a job records its package digest.
+        if any(job.job_type in BUSY_JOB_TYPES for job in self.job_manager.active_jobs()):
+            builds.status.setText(
+                tr("Delete scan: wait until the running builds and Combine steps finish.")
+            )
+            return False
+        if self.scan_deleter.busy:
+            builds.status.setText(tr("Delete scan: the last deletion is still running."))
+            return False
+        layout = self.project_manager.layout
+        count = 0 if layout is None else len(scan_builds(layout.root, package_sha256))
+        text = tr(
+            "Delete scan {scan}? This removes the received scan and its report from the "
+            "Capture Inbox, this project's copy, its {count} build(s) and every Combine "
+            "result made from it. Scan Masters promoted from it are archived (Edit > Undo "
+            "restores the archive state, not the files). Deleted files cannot be restored; "
+            "other projects keep their own copy."
+        ).format(scan=capture_id[:8], count=count)
+        if not self.confirm_scan_delete(text):
+            return False
+        try:
+            self.scan_deleter.start(capture_id, package_sha256)
+        except Exception as error:
+            builds.status.setText(tr("Delete scan failed: {error}").format(error=error))
+            return False
+        builds.status.setText(tr("Deleting scan {scan}…").format(scan=capture_id[:8]))
+        return True
+
+    def _scan_deleted(self, text: str, package_sha256: str) -> None:
+        builds = self.route_stack.views[Route.RECONSTRUCTION]
+        inbox = self.route_stack.views[Route.CAPTURE_INBOX]
+        if isinstance(inbox, CaptureInboxView):
+            inbox._shown_records = None  # force a redraw without the deleted scan
+            if inbox._known_imports is not None:  # a re-import builds again
+                inbox._known_imports.discard(package_sha256)
+            inbox.refresh_inbox()
+        self.refresh_builds()
+        if isinstance(builds, BuildModelView):
+            builds.status.setText(text)
 
     def _on_build_finished(self, result: BuildResult) -> None:
         builds = self.route_stack.views[Route.RECONSTRUCTION]
