@@ -9,7 +9,7 @@ import math
 import pytest
 from test_cad_label_surface_analysis import _box
 
-from packlab_core.cad_adapter import cad_shape_volume_and_area
+from packlab_core.cad_adapter import cad_shape_top_cap_area, cad_shape_volume_and_area
 from packlab_core.interior_from_weighing import (
     MATERIAL_DENSITY_G_CM3,
     WATER_DENSITY_G_ML,
@@ -133,3 +133,14 @@ def test_outer_volume_and_area_come_from_the_exact_brep() -> None:
     volume, area = cad_shape_volume_and_area(brep.shape_handle)
     assert volume == pytest.approx(10 * 20 * 30, rel=1e-9)
     assert area == pytest.approx(2 * (10 * 20 + 10 * 30 + 20 * 30), rel=1e-9)
+    assert cad_shape_top_cap_area(brep.shape_handle) == pytest.approx(10 * 20, rel=1e-9)
+
+
+def test_the_mouth_disc_is_the_flat_top_only() -> None:
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder
+    from test_cad_label_surface_analysis import _from_shape
+
+    _model, cylinder = _from_shape(BRepPrimAPI_MakeCylinder(5.0, 20.0).Shape(), label="mouth")
+    assert cad_shape_top_cap_area(cylinder.shape_handle) == pytest.approx(25 * math.pi, rel=1e-9)
+    _model, cone = _from_shape(BRepPrimAPI_MakeCone(5.0, 0.0, 20.0).Shape(), label="apex")
+    assert cad_shape_top_cap_area(cone.shape_handle) == 0.0  # a pointed top has no mouth disc

@@ -52,8 +52,10 @@ class WeighingInterior:
     warnings: tuple[str, ...]
     inputs: dict[str, object]
 
-    def as_dict(self) -> dict[str, object]:
+    def as_dict(self, **context: object) -> dict[str, object]:
+        """``context`` (e.g. the Design Model revision) is part of the hashed record."""
         record: dict[str, object] = {
+            **context,
             "method": METHOD,
             "provenance": "DERIVED_FROM_OWNER_WEIGHING",
             "outer_model_scale_state": "METRIC_UNVERIFIED",
