@@ -259,6 +259,12 @@ def test_turkish_strings_exist_for_the_section(app) -> None:
         "Stale codes: ",
         "Refused: ",
         "Export thread geometry (STEP + GLB)…",
+        "The project's saved Design Model is not open in this editor. "
+        "4. Fit Design Model makes a new automatic fit from the Scan Master and saves "
+        "it as a new revision; edits of the saved one are not carried over.",
+        "The project's saved Design Model is a standalone design (no Scan Master): "
+        "edit it on Package Families.",
+        "The project's saved Design Model cannot be read (see above).",
     ):
         assert key in i18n.TURKISH, key
     assert "mm_unverified" in i18n.TURKISH["mm_unverified, not for mould use"]
