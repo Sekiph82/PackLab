@@ -168,3 +168,18 @@ def test_labels_page_sizes_the_sleeve_from_the_exact_preview_not_the_snapped_hos
     )
     labels_view.LabelsView.open_sleeve(page)  # type: ignore[arg-type]
     assert opened and opened[0][1].geometry_revision_id == "cad-preview:exact"
+
+
+def test_no_svg_is_left_without_its_json(
+    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from packlab_studio import sleeve_view
+
+    def broken(_design: object) -> bytes:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sleeve_view, "sleeve_record_json", broken)
+    dialog = _dialog(tmp_path)
+    dialog.export_button.click()
+    assert "Export failed" in dialog.status.text()
+    assert list(tmp_path.glob("sleeve-*")) == []

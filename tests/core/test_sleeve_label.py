@@ -227,3 +227,53 @@ def test_stretch_tube_must_get_over_a_wider_part_above_it() -> None:
 def test_stretch_needs_some_hold() -> None:
     with pytest.raises(SleeveLabelError, match="hold_stretch"):
         _spec(kind="stretch", clearance_pct=0.0)
+
+
+def test_stretch_reserve_counts_at_the_wider_part_above() -> None:
+    body = math.pi * 62.0
+    stations = (
+        SleeveStation(0.0, body),
+        SleeveStation(100.0, body),
+        SleeveStation(110.0, body * 1.12),
+        SleeveStation(120.0, body * 1.12),
+    )
+
+    def stretch(reserve: float) -> object:
+        return design_sleeve(
+            _spec(
+                stations=stations,
+                bottom_mm=0.0,
+                top_mm=100.0,
+                kind="stretch",
+                clearance_pct=5.0,
+                film_capacity_pct=22.0,
+                reserve_pct=reserve,
+            )
+        )
+
+    # 1.12 x 1.05 - 1 = 17.6 % to pass the ring: 22 - 5 = 17 % is not enough, 22 % is
+    assert stretch(5.0).obstructions_mm and not stretch(5.0).usable
+    assert stretch(0.0).usable
+
+
+def test_svg_carries_the_label_dieline_contract_markers_and_the_json_names_it() -> None:
+    import hashlib
+
+    design = design_sleeve(_spec())
+    svg = sleeve_dieline_svg(design)
+    root = ET.fromstring(svg)
+    assert root.get("data-coordinate-unit") == "mm_unverified"
+    assert root.get("data-scale-state") == "METRIC_UNVERIFIED"
+    assert root.get("data-sleeve-revision-id") == design.revision_id
+    assert root.get("data-source-design-model-revision-id") == "design-model:abc"
+    assert root.get("data-source-design-document-sha256") == "d" * 64
+    assert root.get("data-source-geometry-revision-id") == "cad-preview:def"
+    ns = "{http://www.w3.org/2000/svg}"
+    layer = root.find(f"{ns}g[@data-layer='SCALE_VERIFICATION']")
+    assert layer is not None and layer.get("data-known-spacing-mm-unverified") == "10"
+    mark = layer.find(f"{ns}path").get("d").split()
+    assert float(mark[mark.index("L", 6) + 1]) - float(mark[1]) == pytest.approx(10.0)
+    record = json.loads(sleeve_record_json(design))
+    assert record["svg_sha256"] == hashlib.sha256(svg).hexdigest()
+    assert record["scale_state"] == "METRIC_UNVERIFIED"
+    assert any(item.startswith("bleed") for item in record["not_modelled"])

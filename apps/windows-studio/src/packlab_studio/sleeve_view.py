@@ -228,7 +228,11 @@ class SleeveDialog(QDialog):
         svg, record = Path(folder) / f"{stem}.svg", Path(folder) / f"{stem}.json"
         try:
             svg.write_bytes(sleeve_dieline_svg(self.design))
-            record.write_bytes(sleeve_record_json(self.design))
+            try:
+                record.write_bytes(sleeve_record_json(self.design))
+            except OSError:
+                svg.unlink(missing_ok=True)  # never an SVG without its flags file
+                raise
         except OSError as error:
             self.status.setText(tr("Export failed: ") + str(error))
             return
