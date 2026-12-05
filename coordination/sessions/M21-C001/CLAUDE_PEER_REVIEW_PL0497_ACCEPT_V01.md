@@ -115,3 +115,66 @@ The V02 lows are fixed. The model matches the task: lay-flat, seam overlap and s
 - CI on the current main for these files (I did not query Actions).
 - The real-app window (offscreen only).
 - Any physical accuracy. These are nominal values, and film, converter and physical validation remain external.
+
+## R1 - re-review of fix/pl-0497-sleeve-contract (63a7dbfe on origin/main f7ff042b)
+
+Reviewer: same independent Claude peer reviewer. Findings are my own. I re-ran everything below myself and did not rely on the builder's mutation claims.
+
+### Verdict R1: PASS
+
+F1-F3 are fixed with tests that bite. F4 and F5 are INFO and were left as they are, which I accept. Two INFO notes remain (R1-1, R1-2); neither needs a change.
+
+### Evidence I ran
+- pytest over the two sleeve test files and the five Labels-page test files (export library, per part, top disc, open/steps off UI thread): 73 passed, 1 skipped.
+- ruff check: passed.
+- ruff format --check on the committed HEAD blobs: clean. On the working-tree files it reports a diff that looks like CRLF checkout noise; the committed blobs are what count.
+- mypy on sleeve_label.py and sleeve_view.py: no issues. Importing sleeve_label, which now imports label_dieline_svg, causes no import cycle.
+- Mutations, each file restored after its run:
+  - KILLED:
+    - reserve dropped from the stretch limit
+    - SVG unlink dropped
+    - data-scale-state changed
+    - JSON scale_state dropped
+    - svg_sha256 taken over other bytes
+    - geometry id attribute swapped
+    - document sha256 attribute dropped
+    - coordinate unit changed
+    - bleed removed from NOT_MODELLED
+  - 9 mm mark (my pattern did not match): by inspection, the test asserts that the horizontal stroke is 10 mm long, so this mutant would be killed.
+  - SURVIVED: moving the mark onto the cut line (mark_y = m + h). See R1-1.
+- Probe, comparing origin/main with this branch on the same spec:
+  - revision_id is identical. It is computed from the spec only, so the export file stem does not change.
+  - The SVG bytes differ, as expected because of the new markers.
+  - A Design Model id containing `"`, `<` and `&` reads back exactly through quoteattr and ElementTree.
+
+### Checks asked for
+- Scale mark geometry:
+  - The horizontal stroke runs from x = m to m + 10 at y = m + h + 3, with end ticks at ±1. The cut outline ends at y = m + h, so the mark sits 2-4 mm below the cut line and does not touch it.
+  - The footer text baseline is at m + h + 15 with font-size 2, so its glyph top is about m + h + 13.5. That leaves roughly 9.5 mm of clear space below the mark. No overlap.
+  - The viewBox height is h + 2m + 8 and the SVG width/height are in mm at the same numbers, so 1 user unit = 1 mm and the 10 mm mark is truly 10 mm.
+  - The mark (x from 10 to 20) is always inside the viewBox width (print width + 20).
+- Old exports and revision id: the revision id comes from the spec only and is unchanged, so re-exporting the same design writes the same stem and replaces the old SVG/JSON pair. Old JSON files have no svg_sha256 field. Nothing in the repo reads sleeve exports back, so this is not a compatibility problem.
+- Parity with the label dieline contract (label_dieline_svg.py:173-180):
+  - Same on the root: data-coordinate-unit="mm_unverified", data-scale-state="METRIC_UNVERIFIED", data-source-* provenance.
+  - Same scale layer: data-layer="SCALE_VERIFICATION", the same constant, a 10 mm known spacing.
+  - Bleed is disclosed as not modelled rather than drawn, which is acceptable.
+  - The sidecar now has scale_state and svg_sha256.
+  - Attribute names differ slightly (data-source-design-model-revision-id here, data-source-design-model in the label dieline), and the sleeve keeps its own contract id packlab.sleeve-label.v1. This is acceptable because the values and meaning match.
+- Test quality:
+  - The reserve test sits on the real boundary: 17.6 % is needed, 17 % is blocked and 22 % is usable. It is not tautological.
+  - The contract test parses the SVG with ElementTree, not with substring checks, and checks the JSON sha against the actual SVG bytes.
+  - The unlink test injects the failure at sleeve_record_json, which runs inside the inner try, so it exercises the same path as a real write failure. It asserts that no sleeve-* file is left and that the status shows "Export failed".
+
+### R1 findings
+1. [INFO] The position of the scale mark is not pinned.
+   - Where: tests/core/test_sleeve_label.py (last test).
+   - The test checks the mark's length, not its y position. A regression that puts it on the cut line (mutant mark_y = m + h) still passes.
+   - Optional: assert that the mark's y is greater than the outline's bottom.
+2. [INFO] Two cosmetic leftovers.
+   - The docstring line at sleeve_label.py:21 is longer than 100 characters. ruff passes, so this is cosmetic.
+   - If the SVG write itself fails partway, a partial SVG can remain. No JSON is written in that case, and the status reports the failure.
+
+### Not verified (R1)
+- CI for 63a7dbfe.
+- The real-app check. The checklist above still applies; add to step 7 that the SVG shows the 10 mm bar just below the cut outline.
+- Physical accuracy.
