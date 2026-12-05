@@ -62,6 +62,17 @@ def _dims(design: md.DesignState | pf.FamilyDesign) -> tuple[float, float, float
     return float(values["height"]), float(values["width"]), float(values["depth"])
 
 
+def _edited(
+    design: md.DesignState | pf.FamilyDesign, height: float, width: float, depth: float, actor: str
+) -> md.DesignState | pf.FamilyDesign:
+    """``design`` with new dimensions (no widgets: runs on a worker thread too)."""
+    if isinstance(design, md.DesignState):
+        return md.edit_dimensions(design, height=height, diameter=width, actor_id=actor)
+    if (height, width, depth) == _dims(design):
+        return design
+    return pf.edit(design, {"height": height, "width": width, "depth": depth}, actor_id=actor)
+
+
 def _size_text(design: md.DesignState | pf.FamilyDesign) -> str:
     height, width, depth = _dims(design)
     if isinstance(design, md.DesignState):
@@ -462,14 +473,15 @@ class MeasureDesignView(QWidget):
         revision_id = scan_master.revision_id
 
         def work() -> md.DesignState | pf.FamilyDesign:
-            return md.fit_design_automatically(scan_master, actor_id=actor)[0]
+            fitted = md.fit_design_automatically(scan_master, actor_id=actor)[0]
+            return _edited(fitted, height, width, depth, actor)
 
-        def done(fitted: md.DesignState | pf.FamilyDesign) -> str:
+        def done(restored: md.DesignState | pf.FamilyDesign) -> str:
             if getattr(self.scan_master, "revision_id", None) != revision_id:
                 raise md.MeasureDesignError(
                     "the Scan Master changed while the draft was being restored"
                 )
-            self._adopt(self._edited(fitted, height, width, depth))
+            self._adopt(restored)
             assert self.design is not None
             return f"restored autosaved draft {_size_text(self.design)} (not saved yet)"
 
@@ -1187,20 +1199,6 @@ class MeasureDesignView(QWidget):
         self._show_scan_master(self._design_geometry())
         self._mark_dirty()
 
-    def _edited(
-        self,
-        design: md.DesignState | pf.FamilyDesign,
-        height: float,
-        width: float,
-        depth: float,
-    ) -> md.DesignState | pf.FamilyDesign:
-        actor = self.actor.text().strip() or "owner"
-        if isinstance(design, md.DesignState):
-            return md.edit_dimensions(design, height=height, diameter=width, actor_id=actor)
-        if (height, width, depth) == _dims(design):
-            return design
-        return pf.edit(design, {"height": height, "width": width, "depth": depth}, actor_id=actor)
-
     def _scan_master_for_fit(self) -> str:
         """Promote the measured part when it is not the Scan Master yet; else use the
         project's selected one. Returns a status prefix; raises when nothing can be fitted."""
@@ -1372,27 +1370,31 @@ class MeasureDesignView(QWidget):
             + f". {saved} Overlay: yellow = Design Model, cyan = scan."
         )
 
-    def apply_dimensions(self) -> None:
+    def apply_dimensions(self) -> bool:
+        """New dimensions worked out on a worker thread (an oval loft takes ~0.5 s), then
+        adopted here; a result for a Design Model that changed meanwhile is not used."""
         design = self.design
         if design is None:
-            return
+            return False
+        actor = self.actor.text().strip() or "owner"
+        sizes = (self.height_mm.value(), self.diameter_mm.value(), self.depth_mm.value())
 
-        def action() -> str:
-            self._adopt(
-                self._edited(
-                    design,
-                    self.height_mm.value(),
-                    self.diameter_mm.value(),
-                    self.depth_mm.value(),
+        def work() -> md.DesignState | pf.FamilyDesign:
+            return _edited(design, *sizes, actor)
+
+        def done(edited: md.DesignState | pf.FamilyDesign) -> str:
+            if self.design is not design:
+                raise md.MeasureDesignError(
+                    "the Design Model changed while the new dimensions were worked out; "
+                    "press Apply again"
                 )
-            )
-            assert self.design is not None
+            self._adopt(edited)
             return (
-                f"revision {self.design.model.revision_id[:26]}… {_size_text(self.design)}; "
+                f"revision {edited.model.revision_id[:26]}… {_size_text(edited)}; "
                 "Scan Master unchanged; not saved yet (Save Design Model revision)"
             )
 
-        self._run("Edit dimensions", action)
+        return self._background("Edit dimensions", "applying the dimensions", work, done)
 
     def open_closure_dialog(self) -> None:
         design = self.design
