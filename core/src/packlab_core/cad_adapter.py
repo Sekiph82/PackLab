@@ -1368,6 +1368,17 @@ def _shape_for_handle(handle: CadShapeHandle) -> Any:
     return registered[1]
 
 
+def cad_shape_volume_and_area(handle: CadShapeHandle) -> tuple[float, float]:
+    """Exact solid volume (mm3) and surface area (mm2) of a registered shape (BRepGProp)."""
+    shape = _shape_for_handle(handle)
+    gprop = importlib.import_module("OCP.GProp")
+    brep_gprop = importlib.import_module("OCP.BRepGProp").BRepGProp
+    volume, area = gprop.GProp_GProps(), gprop.GProp_GProps()
+    brep_gprop.VolumeProperties_s(shape, volume)
+    brep_gprop.SurfaceProperties_s(shape, area)
+    return float(volume.Mass()), float(area.Mass())
+
+
 def cad_shape_geometry_digest(handle: CadShapeHandle) -> str:
     """Return the registered exact BREP byte digest pinned by an opaque handle."""
     if not isinstance(handle, CadShapeHandle):
