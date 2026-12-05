@@ -57,12 +57,18 @@ def cloud_digests(paths: list[Path]) -> set[str]:
 def _remove(path: Path, roots: tuple[Path, ...]) -> None:
     """Delete a file or folder, read-only files included (the raw store is chmod 0o444).
 
-    Only ever inside ``roots`` (the project and the inbox): anything else is refused."""
-    resolved = path.resolve()
-    if not any(
-        resolved.is_relative_to(root.resolve()) and resolved != root.resolve() for root in roots
-    ):
+    Only ever inside ``roots`` (the project and the inbox): anything else is refused. The
+    check is lexical: resolve() is not, because an app-container launch (MSIX file
+    virtualization) resolves files under AppData to another folder than their parent."""
+
+    def norm(value: Path) -> str:
+        return os.path.normcase(os.path.abspath(value))
+
+    target = norm(path)
+    if not any(target.startswith(norm(root) + os.sep) for root in roots):
         raise OSError(f"outside the project and inbox folders: {path}")
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        raise OSError(f"a link, not deleted: {path}")
 
     def writable(function: Callable[..., Any], target: str, _error: object) -> None:
         os.chmod(target, stat.S_IWRITE)

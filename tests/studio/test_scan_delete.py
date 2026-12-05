@@ -228,3 +228,31 @@ def test_a_project_switch_while_hashing_deletes_nothing(monkeypatch, tmp_path, r
     finally:
         window.close()
         app.processEvents()
+
+
+def test_the_guard_is_lexical_and_refuses_links(tmp_path, monkeypatch) -> None:
+    """App-container launches resolve AppData files elsewhere: deleting must not depend on it."""
+    import pathlib
+
+    from packlab_studio.scan_delete import _remove
+
+    root = tmp_path / "inbox"
+    (root / "raw").mkdir(parents=True)
+    inside = root / "raw" / "x.json"
+    inside.write_text("{}")
+    monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: tmp_path / "elsewhere")
+    _remove(inside, (root,))
+    assert not inside.exists()
+    monkeypatch.undo()
+    outside = tmp_path / "outside"
+    (outside / "keep.txt").parent.mkdir()
+    (outside / "keep.txt").write_text("owner file")
+    link = root / "raw" / "link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:  # no symlink right: a junction needs none (Windows)
+        _winapi = pytest.importorskip("_winapi")
+        _winapi.CreateJunction(str(outside), str(link))
+    with pytest.raises(OSError, match="a link"):
+        _remove(link, (root,))
+    assert (outside / "keep.txt").read_text() == "owner file"
