@@ -43,6 +43,11 @@ LEVEL_TOLERANCE_DEG = 0.5  # body-centre drift below this angle counts as uprigh
 MAX_TILT_DEG = 15.0  # a larger axis tilt is refused: the Scan Master base needs levelling
 MAX_TILT_STDERR_DEG = 1.0  # tilt standard error above this: axis not determined, refuse
 LEVEL_ITERATIONS = 4
+# A body axis this far off the base plane's normal is a designed lean, not a tilted scan:
+# re-levelling would straighten it, so it is refused (the body is modelled as one prism).
+MAX_LEAN_DEG = 2.0
+BASE_RIM_BINS = 36
+MIN_BASE_RIM_BINS = 24  # base plane needs the lower rim seen this far round
 SECTION_TOLERANCE = 0.25  # mm: section decimation and flat-panel snapping
 MAX_SECTIONS = 16  # keeps the ruled loft under the label analysis face budget
 ARC_POINTS = 11  # per end arc; each section has 2 * ARC_POINTS + 4 points
@@ -566,7 +571,51 @@ def fit_oval_sections(
             f"re-levelling did not settle within {LEVEL_ITERATIONS} passes; level the Scan "
             "Master base and fit again",
         )
+    lean = _base_lean_deg(points @ rotation.T, stage)
+    if lean is not None and lean > MAX_LEAN_DEG:
+        raise OvalFitRefusal(
+            "body_leans_on_base",
+            f"the body axis leans {lean:.1f} deg from the base plane's normal (> "
+            f"{MAX_LEAN_DEG:g} deg); not fitted. Either the bottle is designed to lean (this "
+            "family models a straight body) or the scan's base is uneven (stray points or a "
+            "slanted cut under the bottom): clean the base in the Scan Master and fit again",
+        )
     return _finish(stage, rotation, slice_count, tick)
+
+
+def _base_lean_deg(points: np.ndarray, stage: _FirstPass) -> float | None:
+    """Angle (deg) between the body axis (+Z here, after levelling) and the normal of the
+    plane through the base rim: the lowest points of each angular bin around the axis.
+    None when the lower rim is not seen far enough round to tell."""
+    low = points[points[:, 2] <= stage.z0 + 0.1 * stage.height]
+    centre = np.median([s.center for s in stage.trusted], axis=0)
+    angle = np.arctan2(low[:, 1] - centre[1], low[:, 0] - centre[0])
+    bins = ((angle + math.pi) / math.tau * BASE_RIM_BINS).astype(int) % BASE_RIM_BINS
+    rim = []
+    for index in range(BASE_RIM_BINS):
+        group = low[bins == index]
+        if len(group) >= 3:  # the lowest 5 % of the bin, averaged (a stray point is ignored)
+            rim.append(group[group[:, 2] <= np.percentile(group[:, 2], 5)].mean(axis=0))
+    if len(rim) < MIN_BASE_RIM_BINS:
+        return None
+    rim_points = np.asarray(rim)
+    design = np.c_[rim_points[:, :2], np.ones(len(rim_points))]
+    heights = rim_points[:, 2]  # seed: a lean spreads them evenly, a fragment sticks out
+    spread = float(np.median(np.abs(heights - np.median(heights))))
+    keep = np.abs(heights - np.median(heights)) <= max(3.0 * 1.4826 * spread, 0.3)
+    if int(keep.sum()) < MIN_BASE_RIM_BINS // 2:
+        return None
+    for _ in range(6):  # least squares, refit without far bins (a stray fragment) until stable
+        plane = np.linalg.lstsq(design[keep], rim_points[keep, 2], rcond=None)[0]
+        residual = np.abs(design @ plane - rim_points[:, 2])
+        limit = max(3.0 * 1.4826 * float(np.median(residual[keep])), 0.3)
+        settled = residual <= limit
+        if int(settled.sum()) < MIN_BASE_RIM_BINS // 2:
+            return None  # no plane most of the rim agrees on
+        if np.array_equal(settled, keep):
+            break
+        keep = settled
+    return math.degrees(math.atan(float(np.hypot(plane[0], plane[1]))))
 
 
 def _first_pass(points: np.ndarray, slice_count: int, tick: Callable[[], None]) -> _FirstPass:
