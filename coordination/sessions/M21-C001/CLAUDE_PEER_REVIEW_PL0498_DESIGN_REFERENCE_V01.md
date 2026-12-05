@@ -60,3 +60,28 @@ Per finding:
 - F6 left as is (consistent with the surrounding English Design Model line).
 
 PL-0498: once the coordinator accepts R1-a/R1-b as follow-ups or fixes them, the code meets the "Design Model reference" part. It should still stay `[ ]` until the real-app check on the owner PC (attach a STEP file, attach again after another step to confirm F1 in the real window, reopen the project, see the line under the Design Model).
+
+---
+
+## R2 (re-review of 8424a529 on top of ccf4920f)
+
+- Scope: `git diff ccf4920f..8424a529 -- apps tests` (i18n.py entries, tr() in measure_view.py, store_step_file replaces a wrongly sized copy, three new tests).
+- Verdict: **PASS**. R1-a and R1-b are fixed and tested. The notes below are LOW/INFO and do not block.
+
+Evidence I ran myself:
+- `tests/studio/test_step_design_reference.py`: 9 passed. The seven studio test files that use the Turkish table (closure thread, labels per part, library compare, sustainability, project parts, shipping case, sleeve): 75 passed.
+- Mutations (each restored; tree left clean). Each one makes a test fail: removing the R1-a `target.unlink()`, removing the Design Model filter on the "STEP reference:" line (measure_view.py:390), removing tr() from "save a Design Model revision first", removing tr() from the success text.
+  Survived: tr() removed from the file dialog title (cannot be seen offscreen; trivial) and from "open a project first" (the path is not tested in Turkish; trivial).
+
+Per item:
+- R1-a FIXED. project.py:965-966 deletes an existing copy whose size differs from the bytes that were just hashed, then writes it create-only again. test_a_damaged_copy_is_replaced_on_the_next_attach covers it. The target comes from `ProjectLayout.path` (no links, no traversal), so the unlink cannot leave the project. A locked file on Windows raises OSError, which `_background` shows as "failed"; acceptable.
+- R1-b FIXED. test_only_references_of_the_current_design_model_are_listed saves a second Design Model revision and checks that the line no longer lists the file while the record is kept.
+- F6 FIXED for the owner-facing status texts and the dialog title. Only the appended "STEP reference: ..." line stays English, next to the Design Model line, which is also English (consistent).
+
+Turkish texts (my reading):
+- "STEP referansı ekle(…)", "STEP dosyası okunuyor", "önce bir proje açın": natural.
+- "önce bir Design Model revizyonu kaydedin" and "{name} Design Model ile birlikte saklandı": understandable and grammatical. i18n.py already uses both "Tasarım Modeli" (e.g. :206, :341, :364) and "Design Model" (closure strings :231, :234, :243), so this follows the nearest closure strings. LOW/INFO: one term (preferably "Tasarım Modeli", as on the Measure page buttons) would read better. Not in scope here.
+- "{size} mm dosyanın bildirdiği ölçü (PackLab ölçmedi)": correct and clear. "(PackLab tarafından ölçülmedi)" would sound a little more formal. Optional.
+- LOW: on a refusal the status reads "STEP referansı ekle failed: <reason>". "failed" comes from the existing shared `_run`/`_background` code (English on every Measure step), not from this change.
+
+PL-0498: the code side of "STEP import into a Design Model reference" is now delivered and reviewed, and the interop record is from PR #92 (docs/ecosystem/PL-0498_NIST_STEP_INTEROP.md). From my side the task can be checked off once the real-app check on the owner PC passes: attach a STEP file in Turkish and English, attach again after another step (F1 in the real window), reopen the project, and see the line under the Design Model. The TASKS flip also needs the PL-0517 reconciliation row.
