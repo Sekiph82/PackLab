@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from packlab_core.carton_case import (
+    DESIGN_DISCLAIMER,
     CartonCaseError,
     CartonCaseSpec,
     carton_dieline_dxf,
@@ -102,6 +103,30 @@ def test_svg_and_dxf_carry_every_line_in_millimetres() -> None:
     assert dxf.count("LINE") == len(design.cut_lines) + len(design.crease_lines)
     assert dxf[-2] == "EOF"
     assert dxf[0] == "999" and design.revision_id in dxf[1]
+    assert dxf[2:4] == ["999", "print_ready=false scale_state=METRIC_UNVERIFIED"]
+
+
+def test_exported_files_say_print_ready_false_and_carry_a_10_mm_scale_mark() -> None:
+    design = design_carton_case(_spec())
+    root = ET.fromstring(carton_dieline_svg(design))
+    ns = "{http://www.w3.org/2000/svg}"
+    assert root.get("data-print-ready") == "false"
+    assert root.get("data-scale-state") == "METRIC_UNVERIFIED"
+    # same spellings as the as_dict record and the label dieline contract's scale layer
+    assert root.get("data-coordinate-unit") == design.as_dict()["coordinate_unit"]
+    assert root.get("data-carton-revision-id") == design.revision_id
+    layer = root.find(f"{ns}g[@id='scale-verification-layer']")
+    assert layer is not None and layer.get("data-layer") == "SCALE_VERIFICATION"
+    assert layer.get("data-coordinate-unit") == "mm_unverified"
+    assert layer.get("data-known-spacing-mm-unverified") == "10"
+    disclosed = root.findtext(f"{ns}desc") or ""
+    assert "flute direction, print side" in disclosed and "flute direction" in DESIGN_DISCLAIMER
+    numbers = [float(v) for v in layer[0].get("d", "").split() if v not in ("M", "L")]
+    xs, ys = numbers[0::2], numbers[1::2]
+    assert max(xs) - min(xs) == pytest.approx(10.0)  # the known 10 mm
+    m, (_, h) = 10.0, design.blank_mm
+    # below the blank's lowest line (y = h + m) and above the footer text (baseline h + 2m + 5)
+    assert h + m < min(ys) and max(ys) < h + 2 * m + 5 - 3.5
 
 
 @pytest.mark.parametrize(
