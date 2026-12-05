@@ -179,3 +179,37 @@ def test_strongly_tilted_scan_is_refused() -> None:
     with pytest.raises(OvalFitRefusal) as leaning:
         fit_oval_sections(_tilted(bottle(31.0, 17.0, 2.0), 25.0, 0))
     assert leaning.value.code == "scan_not_upright"
+
+
+def _leaning(cloud: np.ndarray, degrees: float) -> np.ndarray:
+    """A bottle designed to lean: horizontal sections slide sideways with height, base flat."""
+    leaned = cloud.copy()
+    leaned[:, 0] += math.tan(math.radians(degrees)) * leaned[:, 2]
+    return leaned
+
+
+@pytest.mark.parametrize("tilt", [0.0, 5.0])
+def test_a_designed_lean_is_refused_not_straightened(tilt) -> None:
+    with pytest.raises(OvalFitRefusal) as leaning:
+        fit_oval_sections(_tilted(_leaning(bottle(31.0, 17.0, 2.0), 8.0), tilt, 1))
+    assert leaning.value.code == "body_leans_on_base"
+    assert "designed to lean" in str(leaning.value) and "clean the base" in str(leaning.value)
+
+
+def test_a_slight_lean_and_a_noisy_base_still_fit() -> None:
+    fit = fit_oval_sections(_leaning(bottle(31.0, 17.0, 2.0, noise=0.3, hole=True), 1.0))
+    assert fit.classification is SectionShapeClass.OVAL
+    assert fit.width == pytest.approx(62.0, abs=0.6)
+
+
+def test_a_stray_fragment_under_an_upright_base_is_not_read_as_lean() -> None:
+    cloud = bottle(31.0, 17.0, 2.0)
+    rng = np.random.default_rng(3)
+    # about 18 mm of loose points 3 mm below one side of the base (a scan fragment)
+    angle = rng.uniform(-0.3, 0.3, 200) + math.radians(30.0)  # spans about 4 rim bins
+    radius = rng.uniform(26.0, 31.0, 200)
+    fragment = np.c_[
+        3.0 + radius * np.cos(angle), -2.0 + radius * np.sin(angle), np.full(200, -3.0)
+    ]
+    fit = fit_oval_sections(np.vstack([cloud, fragment]))
+    assert fit.classification is SectionShapeClass.OVAL

@@ -454,3 +454,37 @@ def test_labels_show_a_live_preview_of_the_open_model_and_its_zones(window, tmp_
     assert [
         item.object_id for item in labels.assembled_viewer.service.scene.visible_objects()
     ] == []
+
+
+def test_add_without_suggest_uses_the_suggested_front_arc(window, tmp_path) -> None:  # noqa: F811
+    """Add label zone without pressing Suggest first: the oval front gets the facing arc the
+    suggestion would give, not the spin boxes' whole-band default; edited spins still win."""
+    window.new_project(tmp_path / "project", "Add without suggest")
+    manager = window.project_manager
+    scan = _bottle_scan_master(manager.current.project_id, 30.0, 17.0, 2.0)
+    manager.persist_scan_master_revision(scan, expected_revision=manager.current.revision)
+    window.route_stack.views[Route.MEASURE_DESIGN].fit_button.click()
+    labels = window.route_stack.views[Route.LABELS]
+    labels.show_part("assembled")
+    assert labels.workbench.session is not None, labels.status.text()
+    suggested = labels.workbench.suggest_label_zone(LabelZoneKind.FRONT)
+    expected = labels.workbench.prepare_label_zone(suggested).size_mm
+
+    labels.kind.setCurrentIndex(labels.kind.findData("front"))
+    assert labels.suggestion is None
+    labels.add_zone()
+    front = labels.workbench.labels[-1]
+    assert front.variant_id == "front", labels.status.text()
+    assert front.size_mm == pytest.approx(expected, abs=0.01)
+    shown = {name: spin.value() for name, spin in labels.boundary.items()}
+    assert shown == pytest.approx(suggested.boundary.as_dict(), abs=1e-3)
+    assert not labels.boundary_owned
+
+    labels.kind.setCurrentIndex(labels.kind.findData("back"))
+    labels.boundary["u_min"].setValue(0.4)  # the owner's own placement
+    labels.boundary["u_max"].setValue(0.6)
+    assert labels.boundary_owned
+    labels.add_zone()
+    back = labels.workbench.labels[-1]
+    assert back.variant_id == "back", labels.status.text()
+    assert back.size_mm[0] < 0.5 * front.size_mm[0]

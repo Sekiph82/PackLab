@@ -243,6 +243,7 @@ class LabelsView(QWidget):
         self.variant.setObjectName("packlab.labels.variant")
         self.variant.setPlaceholderText("variant name, e.g. front, back, wrap-v2")
         self.boundary: dict[str, QDoubleSpinBox] = {}
+        self.boundary_owned = False  # True once the owner edits the placement spins
         boundary_row = QGridLayout()  # 2x2 so the page fits 1280 px screens (PL-0464)
         for index, (name, value) in enumerate(
             (("u_min", 0.0), ("v_min", 0.1), ("u_max", 1.0), ("v_max", 0.9))
@@ -254,6 +255,7 @@ class LabelsView(QWidget):
             spin.setDecimals(3)
             spin.setValue(value)
             spin.setPrefix(f"{name} ")
+            spin.valueChanged.connect(self._boundary_edited)
             self.boundary[name] = spin
             boundary_row.addWidget(spin, index // 2, index % 2)
         self.suggest_button = self._button("Suggest zone", "suggest", self.suggest_zone)
@@ -697,14 +699,21 @@ class LabelsView(QWidget):
 
         self._open(key, source, part, labels, opened)
 
+    def _boundary_edited(self, _value: float) -> None:
+        self.boundary_owned = True  # the owner's placement: Add uses it as typed
+
+    def _show_boundary(self, boundary: LabelZoneBoundary) -> None:
+        for name, value in boundary.as_dict().items():
+            self.boundary[name].setValue(value)
+        self.boundary_owned = False
+
     def suggest_zone(self) -> None:
         kind, session = self._zone_kind(), self.workbench.session
 
         def done(suggestion: LabelZoneSuggestion) -> str:
             self._same_model(session)
             self.suggestion = suggestion
-            for name, value in self.suggestion.boundary.as_dict().items():
-                self.boundary[name].setValue(value)
+            self._show_boundary(suggestion.boundary)
             if not self.variant.text().strip():
                 self.variant.setText(kind.value)
             candidate = self.suggestion.candidate
@@ -725,7 +734,11 @@ class LabelsView(QWidget):
         suggestion = self.suggestion
         if suggestion is not None and suggestion.kind is not kind:
             suggestion = None
-        boundary = LabelZoneBoundary(*(self.boundary[name].value() for name in self.boundary))
+        boundary: LabelZoneBoundary | None = LabelZoneBoundary(
+            *(self.boundary[name].value() for name in self.boundary)
+        )
+        if suggestion is None and not self.boundary_owned:
+            boundary = None  # Add without Suggest: the suggested placement (oval front arc)
         disc: dict[str, Any] = {}
         if kind is LabelZoneKind.TOP:  # 0 = whole top face / the face's own hole
             disc = {
@@ -745,6 +758,8 @@ class LabelsView(QWidget):
             self._same_model(session, labels)
             self.suggestion, prepared = result
             entry = self.workbench.commit_label_zone(prepared, variant)
+            if boundary is None and not disc:
+                self._show_boundary(self.suggestion.boundary)
             self.zones.setCurrentRow(len(self.workbench.labels) - 1)
             self.variant.clear()
             width, height = entry.size_mm
