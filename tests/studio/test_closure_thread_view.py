@@ -259,6 +259,66 @@ def test_turkish_strings_exist_for_the_section(app) -> None:
         "Stale codes: ",
         "Refused: ",
         "Export thread geometry (STEP + GLB)…",
+        "The project's saved Design Model is not open in this editor. "
+        "4. Fit Design Model makes a new automatic fit from the Scan Master and saves "
+        "it as a new revision; edits of the saved one are not carried over.",
+        "The project's saved Design Model is a standalone design (no Scan Master): "
+        "edit it on Package Families.",
+        "The project's saved Design Model cannot be read (see above).",
     ):
         assert key in i18n.TURKISH, key
     assert "mm_unverified" in i18n.TURKISH["mm_unverified, not for mould use"]
+
+
+def test_hint_tells_the_truth_about_the_saved_design_model(app, tmp_path: Path) -> None:
+    from packlab_studio import i18n
+    from packlab_studio.project import ProjectManager
+
+    manager = ProjectManager()
+    manager.new_project(tmp_path / "project", "Hint")
+    view = MeasureDesignView(manager)
+    view.background_fit = False
+    assert view.closure_hint.text().startswith("No Design Model yet")  # nothing saved
+    tube = pf.create_standalone(
+        "tube",
+        pf.default_parameters("tube"),
+        project_id=manager.current.project_id,
+        preset="",
+        actor_id="owner",
+    )
+    manager.persist_design_model_revision(
+        tube.as_dict(), expected_revision=manager.current.revision
+    )  # listeners refresh the page
+    standalone = "The project's saved Design Model is a standalone design (no Scan Master)"
+    assert view.closure_hint.text().startswith(standalone)
+    assert "Package Families" in view.closure_hint.text()
+    assert view.closure_button.toolTip() == view.closure_hint.text()
+    view.fit_design()  # Fit cannot open it: nothing changes and the hint stays true
+    assert view.design is None and view.closure_hint.text().startswith(standalone)
+
+    record, document = manager.selected_design_model()
+    fitted = {**record, "scan_master_revision_id": "scan-master:abc"}
+    real = manager.selected_design_model
+    manager.selected_design_model = lambda: (fitted, document)
+    view.refresh_project_design()
+    assert "makes a new automatic fit" in view.closure_hint.text()
+    assert "not carried over" in view.closure_hint.text()
+
+    def unreadable():
+        raise RuntimeError("design model file digest mismatch")
+
+    manager.selected_design_model = unreadable
+    view.refresh_project_design()
+    assert "unreadable" in view.project_design.text()
+    assert view.closure_hint.text().startswith("The project's saved Design Model cannot be read")
+    manager.selected_design_model = real
+    manager.close()
+    view.refresh_project_design()
+    assert view.closure_hint.text().startswith("No Design Model yet")  # project closed
+    i18n.set_language("tr")
+    try:
+        for text in ("Diameter / width (long side)", "Depth (short side, non-round only)"):
+            assert i18n.tr(text) != text
+        assert MeasureDesignView().closure_hint.text().startswith("Henüz Tasarım Modeli yok")
+    finally:
+        i18n.set_language("en")
