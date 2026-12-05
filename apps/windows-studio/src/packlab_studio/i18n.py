@@ -192,6 +192,16 @@ TURKISH: dict[str, str] = {
     "Neck finish / closure…": "Boyun bitişi / kapak dişi…",
     "Neck finish / closure": "Boyun bitişi / kapak dişi",
     "Neck finish / closure attached": "Boyun bitişi / kapak dişi eklendi",
+    "Attach STEP reference…": "STEP referansı ekle…",
+    "Attach STEP reference": "STEP referansı ekle",
+    "reading the STEP file": "STEP dosyası okunuyor",
+    "open a project first": "önce bir proje açın",
+    "save a Design Model revision first": "önce bir Design Model revizyonu kaydedin",
+    "{name} kept with the Design Model; {size} mm as declared by the file "
+    "(not measured by PackLab)": (
+        "{name} Design Model ile birlikte saklandı; {size} mm dosyanın bildirdiği ölçü "
+        "(PackLab ölçmedi)"
+    ),
     "No Design Model yet: fit one first (4. Fit Design Model).": (
         "Henüz Tasarım Modeli yok: önce bir tane oturtun (4. Tasarım Modelini oturt)."
     ),

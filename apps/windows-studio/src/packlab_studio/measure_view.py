@@ -40,6 +40,7 @@ from .viewport import MeshGeometry, PointCloudGeometry, SceneObjectKind, Viewpor
 from .wrap_label import WrapLabel
 
 BAR_SETTING = "calibration/mat_bar_measured_mm"
+STEP_FILTER = "STEP (*.step *.stp)"
 _DESIGN_COLOR = "design"
 
 
@@ -238,6 +239,13 @@ class MeasureDesignView(QWidget):
         self.closure_hint = WrapLabel("")
         self.closure_hint.setObjectName("packlab.measure.closure-hint")
         self.closure_hint.setWordWrap(True)
+        # PL-0498: a supplier/CAD STEP file kept with the current Design Model as reference.
+        self.step_button = button(
+            tr("Attach STEP reference…"), "step-reference", self.attach_step_reference
+        )
+        self._choose_step: Callable[[QWidget], str] = lambda parent: QFileDialog.getOpenFileName(
+            parent, tr("Attach STEP reference"), "", STEP_FILTER
+        )[0]
         self.project_design = WrapLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
         self.project_design.setWordWrap(True)
@@ -275,6 +283,7 @@ class MeasureDesignView(QWidget):
         design_form.addRow(self.save_button)
         design_form.addRow(self.closure_button)
         design_form.addRow(self.closure_hint)
+        design_form.addRow(self.step_button)
 
         controls = QWidget()
         column = QVBoxLayout(controls)
@@ -372,6 +381,14 @@ class MeasureDesignView(QWidget):
             if width is not None and depth is not None and width != depth
             else f"Ø {float(size.get('diameter', 0)):.2f} "
         )
+        references = "".join(
+            f"\nSTEP reference: {item.get('file_name')}, "
+            + " × ".join(f"{float(value):.2f}" for value in item.get("size_mm", ()))
+            + " mm as declared by the file (not measured by PackLab; no mould or "
+            "manufacturing use)"
+            for item in manager.step_references()
+            if item.get("design_model_revision_id") == record["revision_id"]
+        )
         self.project_design.setText(
             f"Project Design Model (current): {record['revision_id'][:34]}… "
             f"H {float(size.get('height', 0)):.2f} × {section}"
@@ -381,6 +398,7 @@ class MeasureDesignView(QWidget):
                 else "mm_unverified; standalone design geometry (no Scan Master); "
             )
             + f"saved at project revision {record.get('project_revision')}"
+            + references
         )
 
     def draft(self) -> dict[str, object] | None:
@@ -513,6 +531,7 @@ class MeasureDesignView(QWidget):
         self.closure_hint.setVisible(bool(reason))
         fitting = self._fit_job is not None or self._step is not None
         self.fit_button.setEnabled(not fitting)
+        self.step_button.setEnabled(True)  # refuses with a reason when nothing is saved
         if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
             for widget in (
                 self.isolate_button,
@@ -523,6 +542,7 @@ class MeasureDesignView(QWidget):
                 self.apply_button,
                 self.save_button,
                 self.closure_button,
+                self.step_button,
                 self.height_mm,
                 self.diameter_mm,
                 self.depth_mm,
@@ -617,6 +637,52 @@ class MeasureDesignView(QWidget):
         chosen = self._choose_file(self)
         if chosen:
             self.load(Path(chosen))
+
+    def attach_step_reference(self) -> bool:
+        """Keep an external STEP file with the current Design Model (PL-0498).
+
+        Read and copied into the project on a worker thread (about 1 s per MB); the record is
+        what the file declares, never a measurement or mould/manufacturing authority.
+        """
+        label, manager = tr("Attach STEP reference"), self.project_manager
+        if getattr(manager, "current", None) is None:
+            self.status.setText(f"{label}: {tr('open a project first')}")
+            return False
+        try:
+            selected = manager.selected_design_model()
+        except Exception as error:
+            self.status.setText(f"{label} failed: {error}")
+            return False
+        if selected is None:
+            self.status.setText(f"{label}: {tr('save a Design Model revision first')}")
+            return False
+        revision_id = selected[0]["revision_id"]
+        chosen = self._choose_step(self)
+        if not chosen:
+            return False
+        source = Path(chosen)
+
+        def work() -> dict[str, Any]:
+            from packlab_core.cad_step_import import import_step_reference
+
+            reference = import_step_reference(source)
+            relative = manager.store_step_file(source, reference.file_sha256)
+            return {
+                **reference.as_dict(),
+                "artifact_path": relative,
+                "design_model_revision_id": revision_id,
+            }
+
+        def done(record: dict[str, Any]) -> str:
+            manager.record_step_reference(record)
+            self.refresh_project_design()
+            size = " × ".join(f"{value:.2f}" for value in record["size_mm"])
+            return tr(
+                "{name} kept with the Design Model; {size} mm as declared by the file "
+                "(not measured by PackLab)"
+            ).format(name=record["file_name"], size=size)
+
+        return self._background(label, tr("reading the STEP file"), work, done)
 
     def show_part(self, label: str | None, has_cloud: bool = True) -> None:
         """Name the selected project part on the load button (None: latest build)."""

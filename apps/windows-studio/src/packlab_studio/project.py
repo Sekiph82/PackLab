@@ -50,6 +50,7 @@ LABEL_PARTS = ("closure", "body")  # parts with their own Design Model + labels 
 # Design Model when the package was scanned as one assembled part.
 LABEL_DOCUMENT_PARTS = (*LABEL_PARTS, "assembled")
 _LABEL_ARTWORK = re.compile(r"derived/labels/[0-9a-f]{64}\.(png|svg)")
+_STEP_FILE = re.compile(r"derived/step_references/[0-9a-f]{64}\.step")
 _PACKAGE_DIGEST = re.compile(r"[0-9a-f]{64}")
 _BUILD_REVISION = re.compile(r"r-[0-9a-f]{32}")
 _PART_ROLE_EVENT_LIMIT = 200
@@ -945,6 +946,94 @@ class ProjectManager:
         if hashlib.sha256(content).hexdigest() != sha256:
             raise ProjectError(f"label artwork {relative} changed on disk")
         return content
+
+    # ------------------------------------------------------------ STEP references (PL-0498)
+
+    def store_step_file(self, source: Path, sha256: str) -> str:
+        """Content-addressed, create-only copy of an external STEP file (any thread)."""
+        layout = self.layout  # once: the project may be closed meanwhile
+        if layout is None:
+            raise ProjectError("no project is open")
+        try:
+            content = Path(source).read_bytes()
+        except OSError as error:
+            raise ProjectError("STEP file cannot be read") from error
+        if hashlib.sha256(content).hexdigest() != sha256:
+            raise ProjectError("STEP file changed while it was being read; try again")
+        relative = f"derived/step_references/{sha256}.step"
+        target = layout.path("derived", relative.removeprefix("derived/"))
+        if target.is_file() and target.stat().st_size != len(content):
+            target.unlink()  # a damaged copy (a crash mid-write): the bytes were just checked
+        if not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                self._write_new_bytes(target, content)
+            except ProjectError:
+                if not target.is_file():  # only a parallel copy of the same bytes is fine
+                    raise
+        return relative
+
+    def step_references(self) -> list[dict[str, Any]]:
+        """External STEP reference records, newest last."""
+        if self.layout is None:
+            return []
+        _, state = self._read_authority(self.layout)
+        value = state.get("step_references")
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+    def record_step_reference(self, record: dict[str, Any]) -> ProjectMetadata:
+        """Link an imported STEP file to the current Design Model as reference geometry.
+
+        Its sizes are what the file declares: never measured, never mould or manufacturing
+        authority. Recording the same file for the same Design Model again replaces the record.
+        """
+        from packlab_core.cad_step_import import STEP_IMPORT_CONTRACT
+
+        if self.layout is None or self.metadata is None:
+            raise ProjectError("no project is open")
+        sha = record.get("file_sha256")
+        size = record.get("size_mm")
+        if (
+            not isinstance(record.get("file_name"), str)
+            or type(record.get("byte_size")) is not int
+            or not isinstance(size, list)
+            or len(size) != 3
+            or not all(
+                type(value) in (int, float) and math.isfinite(value) and value >= 0
+                for value in size
+            )
+            or record.get("contract") != STEP_IMPORT_CONTRACT
+            or record.get("authority_class") != "EXTERNAL_CAD_REFERENCE"
+            or record.get("scale_state") != "DECLARED_BY_EXTERNAL_CAD"
+            or record.get("measured_by_packlab") is not False
+            or record.get("mold_use_authorized") is not False
+            or record.get("manufacturing_authorized") is not False
+            or not isinstance(sha, str)
+            or record.get("artifact_path") != f"derived/step_references/{sha}.step"
+            or not _STEP_FILE.fullmatch(str(record.get("artifact_path")))
+        ):
+            raise ProjectError("STEP reference record is invalid")
+        copy = self.layout.path("derived", f"step_references/{sha}.step")
+        # ponytail: size only, not a re-hash (up to 200 MB on the UI thread); the copy was
+        # hashed when it was written
+        if not copy.is_file() or copy.stat().st_size != record["byte_size"]:
+            raise ProjectError("STEP reference file is missing from the project or damaged")
+        _, state = self._read_authority(self.layout)
+        active = state.get("active_design_model_revision_id")
+        if active is None:
+            raise ProjectError(
+                "save a Design Model revision first; a STEP reference belongs to one"
+            )
+        if record.get("design_model_revision_id") != active:
+            raise ProjectError("the current Design Model changed; attach the STEP file again")
+        kept = [
+            item
+            for item in self.step_references()
+            if (item.get("file_sha256"), item.get("design_model_revision_id")) != (sha, active)
+        ]
+        next_state = dict(state)
+        next_state["step_references"] = [*kept, record]
+        return self.commit_edit(next_state, expected_revision=self.metadata.revision)
 
     # ------------------------------------------------------------ scan part roles (PL-0482)
 
