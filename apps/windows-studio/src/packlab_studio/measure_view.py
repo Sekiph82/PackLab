@@ -140,8 +140,9 @@ class MeasureDesignView(QWidget):
         self.scan_master: Any = None
         # Revolved model (round) or lofted section model (oval / rounded rectangle).
         self.design: md.DesignState | pf.FamilyDesign | None = None
-        # The project has a saved Design Model (it may not be open in this editor).
-        self._project_design_saved = False
+        # What the project's saved Design Model is ("fitted", "standalone", "unreadable" or
+        # None); it may not be open in this editor, which has no way to open a saved one.
+        self._project_design_kind: str | None = None
         # The measured frame that was promoted and the Scan Master revision it became.
         self._promoted: tuple[md.Frame, str] | None = None
         self._model_project: str | None = None  # project the loaded model was opened in
@@ -370,8 +371,17 @@ class MeasureDesignView(QWidget):
             selected, unreadable = None, error
         else:
             unreadable = None
-        if self._project_design_saved != (selected is not None):
-            self._project_design_saved = selected is not None
+        kind = (
+            "unreadable"
+            if unreadable is not None
+            else None
+            if selected is None
+            else "fitted"
+            if selected[0].get("scan_master_revision_id")
+            else "standalone"
+        )
+        if self._project_design_kind != kind:
+            self._project_design_kind = kind
             self._sync_buttons()  # the closure hint depends on it
         if current is None:
             self.project_design.setText("Project Design Model: no project open.")
@@ -525,11 +535,20 @@ class MeasureDesignView(QWidget):
         self.depth_mm.setEnabled(isinstance(self.design, pf.FamilyDesign))
         self.closure_button.setEnabled(isinstance(self.design, md.DesignState))
         # A disabled button says why, so the owner never meets a dead control.
-        if self.design is None and self._project_design_saved:
+        saved = self._project_design_kind
+        if self.design is None and saved == "fitted":
             reason = tr(
-                "The saved Design Model is not open here: fit it (4. Fit Design Model) "
-                "to edit it or add a neck finish."
+                "The project's saved Design Model is not open in this editor. "
+                "4. Fit Design Model makes a new automatic fit from the Scan Master and saves "
+                "it as a new revision; edits of the saved one are not carried over."
             )
+        elif self.design is None and saved == "standalone":
+            reason = tr(
+                "The project's saved Design Model is a standalone design (no Scan Master): "
+                "edit it on Package Families."
+            )
+        elif self.design is None and saved == "unreadable":
+            reason = tr("The project's saved Design Model cannot be read (see above).")
         elif self.design is None:
             reason = tr("No Design Model yet: fit one first (4. Fit Design Model).")
         elif not isinstance(self.design, md.DesignState):

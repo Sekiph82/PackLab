@@ -202,13 +202,25 @@ TURKISH: dict[str, str] = {
         "{name} Design Model ile birlikte saklandı; {size} mm dosyanın bildirdiği ölçü "
         "(PackLab ölçmedi)"
     ),
-    "The saved Design Model is not open here: fit it (4. Fit Design Model) "
-    "to edit it or add a neck finish.": (
-        "Kayıtlı Tasarım Modeli burada açık değil: düzenlemek veya boyun bitişi eklemek için "
-        "oturtun (4. Tasarım Modelini oturt)."
+    "The project's saved Design Model is not open in this editor. "
+    "4. Fit Design Model makes a new automatic fit from the Scan Master and saves "
+    "it as a new revision; edits of the saved one are not carried over.": (
+        "Projenin kayıtlı Tasarım Modeli bu düzenleyicide açık değil. "
+        "4. Tasarım Modelini oturt, Scan Master'dan yeni bir otomatik oturtma yapar ve "
+        "yeni bir revizyon olarak kaydeder; kayıtlı modeldeki düzenlemeler aktarılmaz."
+    ),
+    "The project's saved Design Model is a standalone design (no Scan Master): "
+    "edit it on Package Families.": (
+        "Projenin kayıtlı Tasarım Modeli bağımsız bir tasarım (Scan Master yok): "
+        "Ambalaj Aileleri sayfasında düzenleyin."
+    ),
+    "The project's saved Design Model cannot be read (see above).": (
+        "Projenin kayıtlı Tasarım Modeli okunamıyor (yukarıya bakın)."
     ),
     "Diameter / width (long side)": "Çap / genişlik (uzun kenar)",
-    "Depth (short side, non-round only)": "Derinlik (kısa kenar, yalnızca yuvarlak olmayanlar)",
+    "Depth (short side, non-round only)": (
+        "Derinlik (kısa kenar; yalnızca yuvarlak olmayanlar için)"
+    ),
     "No Design Model yet: fit one first (4. Fit Design Model).": (
         "Henüz Tasarım Modeli yok: önce bir tane oturtun (4. Tasarım Modelini oturt)."
     ),
