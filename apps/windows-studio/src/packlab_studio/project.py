@@ -43,6 +43,8 @@ _SELECTION_EVENTS = {
     "selected_part": "part_selection_events",
     # Which successful build feeds parts, {package_sha256: reconstruction revision}; unset = latest.
     "scan_builds": "scan_build_events",
+    # PL-0491: Scan Masters whose source scan was deleted; their files stay, undo un-archives.
+    "archived_scan_master_revision_ids": "scan_master_archive_events",
 }
 PROJECT_PARTS = ("closure", "body", "assembled")
 LABEL_PARTS = ("closure", "body")  # parts with their own Design Model + labels (PL-0487)
@@ -1123,6 +1125,99 @@ class ProjectManager:
         next_state["scan_builds"] = after
         self.commit_edit(next_state, expected_revision=self.metadata.revision)
         self._record_selection("scan_builds", before, after)
+
+    def archived_scan_master_revision_ids(self) -> list[str]:
+        """Scan Masters archived because their source scan was deleted (PL-0491)."""
+        if self.layout is None:
+            return []
+        _, state = self._read_authority(self.layout)
+        value = state.get("archived_scan_master_revision_ids")
+        return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+    def forget_scan(
+        self, package_sha256: str, cloud_digests: set[str], *, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Drop every project record that comes from one scan before its files are deleted.
+
+        Removes its part role and build choice, the Combine/placement/interior results built
+        from it, and archives (undoable) the Scan Masters promoted from a cloud in
+        ``cloud_digests``. Returns {"files": project-relative artifact paths no record uses
+        any more, "archived": Scan Master ids}. Design Models keep their own Scan Master copy.
+        ``dry_run``: only say which files would go (nothing is committed).
+        """
+        if self.layout is None or self.metadata is None:
+            raise ProjectError("no project is open")
+        if not isinstance(package_sha256, str) or not _PACKAGE_DIGEST.fullmatch(package_sha256):
+            raise ProjectError("package digest is invalid")
+        _, state = self._read_authority(self.layout)
+        next_state = dict(state)
+        files: list[str] = []
+        for key in ("scan_part_roles", "scan_builds"):
+            value = state.get(key)
+            if isinstance(value, dict) and package_sha256 in value:
+                next_state[key] = {k: v for k, v in value.items() if k != package_sha256}
+        merges = state.get("part_merges")
+        merges = merges if isinstance(merges, dict) else {}
+        kept: dict[str, Any] = {}
+        for part, record in merges.items():
+            sources = record.get("sources") if isinstance(record, dict) else None
+            if isinstance(sources, list) and any(
+                isinstance(source, dict) and source.get("package_sha256") == package_sha256
+                for source in sources
+            ):
+                files += [
+                    str(record[name])
+                    for name in ("artifact_path", "mesh_artifact_path", "photo_artifact_path")
+                    if isinstance(record.get(name), str)
+                ]
+            else:
+                kept[part] = record
+        if len(kept) != len(merges):
+            next_state["part_merges"] = kept
+        placement = state.get("part_placement")
+        if isinstance(placement, dict) and len(kept) != len(merges):
+            # a placement is built from the Combine results: one of them is gone
+            artifacts = placement.get("artifacts")
+            files += [str(v) for v in (artifacts or {}).values() if isinstance(v, str)]
+            next_state.pop("part_placement")
+        interior = state.get("interior_merge")
+        interior_sources = interior.get("sources") if isinstance(interior, dict) else None
+        body_removed = "body" in merges and "body" not in kept
+        if isinstance(interior, dict) and (
+            body_removed or package_sha256 in json.dumps(interior_sources, sort_keys=True)
+        ):
+            if isinstance(interior.get("artifact_path"), str):
+                files.append(str(interior["artifact_path"]))
+            next_state.pop("interior_merge")
+        before = state.get("archived_scan_master_revision_ids")
+        archived_before = self.archived_scan_master_revision_ids()
+        archived = [
+            str(record["revision_id"])
+            for record in state.get("scan_master_revisions", [])
+            if isinstance(record, dict)
+            and isinstance(record.get("source_frame"), dict)
+            and record["source_frame"].get("source_cloud_sha256") in cloud_digests
+            and record.get("revision_id") not in archived_before
+        ]
+        after = [*archived_before, *archived]
+        if archived:
+            next_state["archived_scan_master_revision_ids"] = after
+        if next_state != state and not dry_run:
+            next_state["scan_deletion_events"] = [
+                *(state.get("scan_deletion_events") or []),
+                {
+                    "project_revision": self.metadata.revision + 1,
+                    "package_sha256": package_sha256,
+                    "removed_artifacts": sorted(files),
+                    "archived_scan_master_revision_ids": archived,
+                    "actor_id": "studio-owner",
+                    "reason": "scan_deleted",
+                },
+            ]
+            self.commit_edit(next_state, expected_revision=self.metadata.revision)
+            if archived:
+                self._record_selection("archived_scan_master_revision_ids", before, after)
+        return {"files": sorted(set(files)), "archived": archived}
 
     # ------------------------------------------------------------ project parts (PL-0485)
 

@@ -301,6 +301,28 @@ TURKISH: dict[str, str] = {
         "ör. Temizlenmiş kavanoz taraması, ölçek matta kontrol edildi"
     ),
     "Build selected scan": "Seçili taramadan model oluştur",
+    "Delete scan": "Taramayı sil",
+    "Delete scan: wait until the running builds and Combine steps finish.": (
+        "Taramayı sil: çalışan model oluşturma ve birleştirme işleri bitene kadar bekleyin."
+    ),
+    "Delete scan: the last deletion is still running.": (
+        "Taramayı sil: önceki silme işlemi hâlâ sürüyor."
+    ),
+    "Delete scan {scan}? This removes the received scan and its report from the Capture Inbox, this project's copy, its {count} build(s) and every Combine result made from it. Scan Masters promoted from it are archived (Edit > Undo restores the archive state, not the files). Deleted files cannot be restored; other projects keep their own copy.": (
+        "{scan} taraması silinsin mi? Alınan tarama ve raporu Tarama Gelen Kutusu'ndan, bu "
+        "projedeki kopyası, {count} model oluşturma çıktısı ve ondan yapılan her birleştirme "
+        "sonucu silinir. Ondan oluşturulan Scan Master'lar arşivlenir (Düzen > Geri al arşivi "
+        "geri alır, dosyaları değil). Silinen dosyalar geri getirilemez; diğer projeler kendi "
+        "kopyalarını korur."
+    ),
+    "Deleting scan {scan}…": "{scan} taraması siliniyor…",
+    "Delete scan failed: {error}": "Tarama silinemedi: {error}",
+    "a scan is still being deleted": "bir tarama hâlâ siliniyor",
+    "Deleted scan {scan}.": "{scan} taraması silindi.",
+    "{count} Scan Master revision(s) made from it archived (Edit > Undo restores).": (
+        "Ondan yapılan {count} Scan Master revizyonu arşivlendi (Düzen > Geri al geri getirir)."
+    ),
+    "Could not delete: {files}": "Silinemedi: {files}",
     "Open selected model": "Seçili modeli aç",
     "Scans and builds": "Taramalar ve modeller",
     "not built yet": "henüz model yok",

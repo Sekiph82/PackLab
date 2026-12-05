@@ -120,6 +120,29 @@ class ProvenanceManager:
         self._apply_statuses(statuses)
         return tuple(self._records[item] for item in statuses)
 
+    def forget_input(self, relative: str) -> tuple[str, ...]:
+        """Drop the records made from a deleted input and everything downstream (PL-0491)."""
+        with _FILE_LOCK:
+            self._records = {**self._records, **self._load()}
+            gone = {
+                artifact_id
+                for artifact_id, record in self._records.items()
+                if relative in record.input_digests
+            }
+            grown = True
+            while grown:
+                before = len(gone)
+                gone |= {
+                    artifact_id
+                    for artifact_id, record in self._records.items()
+                    if any(parent in gone for parent in record.upstream)
+                }
+                grown = len(gone) != before
+            if gone:
+                self._records = {k: v for k, v in self._records.items() if k not in gone}
+                self._save()
+        return tuple(sorted(gone))
+
     def refresh_integrity(self) -> tuple[ArtifactRecord, ...]:
         invalid: dict[str, ArtifactStatus] = {}
         for artifact_id, record in self._records.items():
