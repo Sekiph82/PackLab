@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtGui import QResizeEvent
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -188,6 +188,8 @@ class SupplierComparisonWidget(QWidget):
         ]
         self.table.horizontalHeader().setStretchLastSection(False)
         self._fit_columns()
+        # refit whenever the visible table area changes, including when the dialog first opens
+        self.table.viewport().installEventFilter(self)
         self.table.setToolTip(
             tr("Values retain their source units and are not normalized or ranked.")
         )
@@ -204,9 +206,10 @@ class SupplierComparisonWidget(QWidget):
             self.table.setColumnWidth(index, min(self._content_widths[index], width))
         self.table.resizeRowsToContents()
 
-    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt override name
-        super().resizeEvent(event)
-        self._fit_columns()
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt name
+        if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_columns()
+        return super().eventFilter(watched, event)
 
 
 __all__ = [

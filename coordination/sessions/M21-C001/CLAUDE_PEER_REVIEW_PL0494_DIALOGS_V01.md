@@ -35,3 +35,34 @@ The translation half is correct and well done. The column-fit half does not do w
 ## Not verified
 - I did not run CI or GitHub Actions for this commit.
 - My screen check was my own native grab of the dialog with two synthetic assets, not the coordinator's real-app session with three assets.
+
+## R1 - re-review of 44d80fbe (on 5332187c)
+
+### R1 verdict: PASS_WITH_FINDINGS
+
+All five V01 findings are addressed, and the defects found in the real-app check are fixed. Three assets now fit the 900x600 dialog, and the revision header is a readable head…tail form with the full id in the tooltip. One rendering flaw remains: the first fit when the dialog opens uses a stale viewport (R1-1). It is cosmetic and does not lose traceability, so I don't consider it blocking, but it is worth fixing.
+
+### R1 evidence (my own runs)
+- Focused tests (offscreen), the same three files: 19 passed.
+- Native Windows probe (`QT_QPA_PLATFORM=windows`): the real browser compare dialog in Turkish, opened at 900x600, then resized. Grabbed to PNG; all scratch is deleted.
+  - 3 assets at 900: widths [111, 160, 160, 160], sum 591, viewport 848, no horizontal scroll. All three columns are visible.
+  - 3 assets resized to 1400: [111, 221, 221, 219], sum 772, viewport 1230. Each column is limited to its content width, which is correct.
+  - 3 assets resized to 700: [111, 179, 179, 179], sum 648, which equals viewport 648. This is exactly the share.
+  - 6 assets at 900 and 700: columns stay at the 160 px floor and scroll sideways, as intended.
+- The header's last line is `packaging-asset:cf384ad5…718598eb`. The tooltip holds the exact full revision id, and both tests now assert that.
+
+### V01 findings status
+- V01-1 (three assets don't fit): FIXED (`supplier_comparison.py:199-209`, sharing the viewport width with a minimum).
+- V01-2 (elide had no effect): FIXED. `_short_revision` (`supplier_comparison.py:26-31`) builds the visible head…tail. `ElideMiddle` is removed. The exact id is in the tooltip, and `test_supplier_comparison.py:125` now checks `toolTip() == revision_id`.
+- V01-3 (test name vs. what it checks): FIXED. The new test `test_three_assets_fit_the_comparison_dialog_with_short_revision_headers` creates three assets and asserts the summed column widths are at most the viewport width. The 5332187c cap would fail it (247 + 3 x 340 > 854 offscreen), so it is not tautological.
+- V01-4 (reads after close): FIXED. The asserts now run before `close()`.
+- V01-5 (completeness test missing keys): FIXED. The new keys are listed, and the `_FIELDS` labels are derived.
+
+### Remaining findings
+R1-1. LOW - `supplier_comparison.py:192,207-209`: the first fit when the dialog opens uses a stale viewport. `_fit_columns` runs in `__init__` and in the widget's `resizeEvent`. `_show_dialog` calls `resize(900, 600)` while the widget is still hidden, so the table viewport has not been laid out yet, and no new resize arrives after `open()`. In the native run at 900 px, the columns open at the 160 px floor although the share is (848 - 111) / 3 = 245 and the content needs 221. As a result the short revision line is still clipped at both ends on first open (`aging-asset:cf384ad5…71859`), with 257 px of empty space to the right. Resizing the dialog later gives the correct widths (179 at 700 px, 221 at 1400 px). Fix: also call `_fit_columns` on `showEvent` or on the table viewport's resize (an event filter on `self.table.viewport()`), or defer it with `QTimer.singleShot(0, ...)`. The new test cannot catch this because it asserts only `sum <= viewport`. Adding `min(content, share)` per column after show would catch it.
+
+R1-2. INFO - `_MIN_COLUMN_WIDTH = 160` (`supplier_comparison.py:23`) is narrower than the short header line (about 221 px native), so with many assets the revision line is clipped at both ends again. The full id remains in the tooltip. Using the header's short-line width as the floor, or left-aligning the header, would keep the visible head…tail intact.
+
+R1-3. INFO - In the 6-asset run at 1400 px, the horizontal scrollbar maximum was 117 although the column sum (1227) is below the viewport (1230). This looks like the same ordering issue as R1-1: the widget resizes before the table viewport. It is cosmetic.
+
+V01-6 to V01-8 (INFO) are unchanged. Not verified: CI or GitHub Actions for 44d80fbe.

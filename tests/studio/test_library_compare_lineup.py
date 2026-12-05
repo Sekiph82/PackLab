@@ -195,6 +195,9 @@ def test_three_assets_fit_the_comparison_dialog_with_short_revision_headers(
     table = widget.table
     widths = [table.columnWidth(c) for c in range(table.columnCount())]
     assert sum(widths) <= table.viewport().width(), widths  # no sideways scrolling for 3
+    # sized against the real viewport of the opened dialog, not a pre-show guess
+    share = (table.viewport().width() - widths[0]) // 3
+    assert widths[1:] == [min(c, max(160, share)) for c in widget._content_widths[1:]], widths
     for column, summary in enumerate(view.selected_summaries(), 1):
         header = table.horizontalHeaderItem(column)
         assert header.toolTip() == summary.revision_id  # the exact id stays reachable
