@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import hashlib
 import importlib
 import importlib.metadata
@@ -1076,6 +1077,28 @@ def sample_cad_surface_regions(
     ):
         if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
             raise CadAdapterError(code)
+    # A registered handle's shape never changes (same id = same digest), so one sampling
+    # serves the label analysis and the binding that re-checks it (PL-0492: twice per label).
+    # ponytail: last 8 shapes only; the registry keeps every shape alive anyway.
+    return _sample_regions(
+        handle,
+        cad_shape_geometry_digest(handle),
+        samples_per_axis,
+        maximum_faces,
+        maximum_regions,
+        maximum_differential_samples,
+    )
+
+
+@functools.lru_cache(maxsize=8)
+def _sample_regions(
+    handle: CadShapeHandle,
+    _digest: str,
+    samples_per_axis: int,
+    maximum_faces: int,
+    maximum_regions: int,
+    maximum_differential_samples: int,
+) -> tuple[CadSurfaceRegionSample, ...]:
     maximum_work_regions = maximum_faces * (samples_per_axis - 1) ** 2
     if maximum_work_regions > maximum_regions:
         raise CadAdapterError("cad_surface_region_work_bound_exceeded")
