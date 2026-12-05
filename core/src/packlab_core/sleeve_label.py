@@ -13,9 +13,12 @@ geometry:
   everywhere; required stretch = perimeter / circumference - 1; the film's declared elastic
   stretch must cover the largest need.
 
-Not modelled (disclosed in the result): machine-direction shrink and cut length, film thickness
-and fold allowance, shrink-temperature curves, tamper-band/neck sleeves, perforations, uneven
-distortion on oval sections, seam placement. All values are nominal mm_unverified design
+Not modelled (disclosed in the result as NOT_MODELLED): machine-direction shrink and cut length,
+film thickness and fold allowance, shrink-temperature curves, tamper-band/neck sleeves,
+perforations, uneven distortion on oval sections, seam placement, artwork pre-distortion, bleed,
+and for stretch sleeves applicator over-stretch, elastic recovery and height change. The SVG
+carries the label dieline contract's machine-readable markers (mm_unverified, METRIC_UNVERIFIED,
+source ids, 10 mm scale mark) and the JSON sidecar names the SVG by its SHA-256. All values are nominal mm_unverified design
 geometry; nothing is print-ready or manufacturing-authorised; the converter must confirm.
 """
 
@@ -26,9 +29,11 @@ import json
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 import numpy as np
+
+from .label_dieline_svg import SCALE_MARK_LENGTH_MM_UNVERIFIED
 
 SLEEVE_CONTRACT = "packlab.sleeve-label.v1"
 SLEEVE_KINDS = ("shrink", "stretch")
@@ -45,6 +50,7 @@ NOT_MODELLED = (
     "uneven distortion on oval sections",
     "seam placement",
     "artwork pre-distortion",
+    "bleed (artwork ends at the cut line; the converter adds bleed)",
     "stretch: applicator over-stretch while fitting",
     "stretch: elastic recovery and hold loss over time",
     "stretch: height change of stretched film",
@@ -350,10 +356,29 @@ def sleeve_dieline_svg(design: SleeveDesign) -> bytes:
         f"{design.revision_id} | Design Model {source.design_model_revision_id} | geometry "
         f"{source.geometry_revision_id} | {SLEEVE_DISCLAIMER}"
     )
+    # the label dieline contract's known 10 mm mark, to check the print scale
+    mark_y, mark_end = m + h + 3.0, m + SCALE_MARK_LENGTH_MM_UNVERIFIED
+    parts.append(
+        '<g id="scale-verification-layer" data-layer="SCALE_VERIFICATION" '
+        'data-coordinate-unit="mm_unverified" '
+        f'data-known-spacing-mm-unverified="{SCALE_MARK_LENGTH_MM_UNVERIFIED:g}">'
+        '<path id="known-10mm-scale-mark" fill="none" stroke="black" stroke-width="0.2" '
+        f'd="M {m} {mark_y - 1:.3f} L {m} {mark_y + 1:.3f} M {m} {mark_y:.3f} '
+        f'L {mark_end} {mark_y:.3f} M {mark_end} {mark_y - 1:.3f} L {mark_end} {mark_y + 1:.3f}"/>'
+        "</g>"
+    )
+    markers = (
+        'data-coordinate-unit="mm_unverified" data-scale-state="METRIC_UNVERIFIED" '
+        f"data-sleeve-revision-id={quoteattr(design.revision_id)} "
+        f"data-source-design-model-revision-id={quoteattr(source.design_model_revision_id)} "
+        f"data-source-design-document-sha256={quoteattr(source.design_document_sha256)} "
+        f"data-source-geometry-revision-id={quoteattr(source.geometry_revision_id)}"
+    )
     svg = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w + 2 * m:.3f}mm" '
-        f'height="{h + 2 * m + 8:.3f}mm" viewBox="0 0 {w + 2 * m:.3f} {h + 2 * m + 8:.3f}">'
+        f'height="{h + 2 * m + 8:.3f}mm" viewBox="0 0 {w + 2 * m:.3f} {h + 2 * m + 8:.3f}" '
+        f"{markers}>"
         f"<desc>{note}</desc>{''.join(parts)}"
         f'<text x="{m}" y="{h + 2 * m + 5:.3f}" font-size="2" font-family="sans-serif">{note}'
         "</text></svg>\n"
@@ -362,8 +387,13 @@ def sleeve_dieline_svg(design: SleeveDesign) -> bytes:
 
 
 def sleeve_record_json(design: SleeveDesign) -> bytes:
-    """Machine-readable sidecar with every flag, written next to the SVG."""
-    return (json.dumps(design.as_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8")
+    """Machine-readable sidecar with every flag, written next to the SVG it names by digest."""
+    record = {
+        **design.as_dict(),
+        "scale_state": "METRIC_UNVERIFIED",
+        "svg_sha256": hashlib.sha256(sleeve_dieline_svg(design)).hexdigest(),
+    }
+    return (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 def _bands_above(bands: Sequence[SleeveBand], limit_pct: float) -> tuple[tuple[float, float], ...]:
