@@ -66,8 +66,8 @@ def ask_weighing(parent: QWidget) -> dict[str, Any] | None:
         )
     )
     material = QComboBox()
-    for name, density in MATERIAL_DENSITY_G_CM3.items():
-        material.addItem(f"{name} ({density:g} g/cm³)", name)
+    for name, standard in MATERIAL_DENSITY_G_CM3.items():
+        material.addItem(f"{name} ({standard:g} g/cm³)", name)
     material.addItem(tr(OWN_DENSITY), OWN_DENSITY)
     density = QDoubleSpinBox()
     density.setRange(0.5, 3.0)
