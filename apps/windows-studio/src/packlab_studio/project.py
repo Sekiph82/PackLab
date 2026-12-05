@@ -55,6 +55,8 @@ _LABEL_ARTWORK = re.compile(r"derived/labels/[0-9a-f]{64}\.(png|svg)")
 _STEP_FILE = re.compile(r"derived/step_references/[0-9a-f]{64}\.step")
 _PACKAGE_DIGEST = re.compile(r"[0-9a-f]{64}")
 _BUILD_REVISION = re.compile(r"r-[0-9a-f]{32}")
+# Part clouds a Combine/placement/interior step writes; only these are ever deleted (PL-0491).
+_PART_FILE = re.compile(r"derived/parts/[a-z]+(-[a-z]+)?-[0-9a-f]{16}\.ply")
 _PART_ROLE_EVENT_LIMIT = 200
 
 
@@ -1189,6 +1191,8 @@ class ProjectManager:
             if isinstance(interior.get("artifact_path"), str):
                 files.append(str(interior["artifact_path"]))
             next_state.pop("interior_merge")
+        # a tampered project file must never steer a deletion outside derived/parts
+        files = [item for item in files if _PART_FILE.fullmatch(item)]
         before = state.get("archived_scan_master_revision_ids")
         archived_before = self.archived_scan_master_revision_ids()
         archived = [

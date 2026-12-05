@@ -12,7 +12,14 @@ from threading import Lock
 
 
 class IngestIdentityConflict(RuntimeError):
-    def __init__(self, code: str, *, capture_id: str | None = None, existing_digest: str | None = None, incoming_digest: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        capture_id: str | None = None,
+        existing_digest: str | None = None,
+        incoming_digest: str | None = None,
+    ) -> None:
         self.code = code
         self.capture_id = capture_id
         self.existing_digest = existing_digest
@@ -45,10 +52,17 @@ class IngestIndex:
             raise IngestIdentityConflict("index_corrupt") from error
 
     def _write(self, records: list[IngestIndexRecord]) -> None:
-        fd, temporary_name = tempfile.mkstemp(prefix=f".{self.path.name}-", suffix=".tmp", dir=self.path.parent)
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{self.path.name}-", suffix=".tmp", dir=self.path.parent
+        )
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                json.dump({"records": [asdict(record) for record in records]}, handle, sort_keys=True, separators=(",", ":"))
+                json.dump(
+                    {"records": [asdict(record) for record in records]},
+                    handle,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -62,9 +76,19 @@ class IngestIndex:
                 if record.capture_id == capture_id:
                     if record.package_sha256 == package_sha256:
                         return record
-                    raise IngestIdentityConflict("capture_id_conflict", capture_id=capture_id, existing_digest=record.package_sha256, incoming_digest=package_sha256)
+                    raise IngestIdentityConflict(
+                        "capture_id_conflict",
+                        capture_id=capture_id,
+                        existing_digest=record.package_sha256,
+                        incoming_digest=package_sha256,
+                    )
                 if record.package_sha256 == package_sha256:
-                    raise IngestIdentityConflict("digest_identity_ambiguity", capture_id=capture_id, existing_digest=record.package_sha256, incoming_digest=package_sha256)
+                    raise IngestIdentityConflict(
+                        "digest_identity_ambiguity",
+                        capture_id=capture_id,
+                        existing_digest=record.package_sha256,
+                        incoming_digest=package_sha256,
+                    )
         return None
 
     def register(self, record: IngestIndexRecord) -> IngestIndexRecord:
@@ -74,18 +98,42 @@ class IngestIndex:
                 if existing.capture_id == record.capture_id:
                     if existing.package_sha256 == record.package_sha256:
                         if existing.report_location is None and record.report_location is not None:
-                            updated = IngestIndexRecord(existing.capture_id, existing.package_sha256, existing.raw_location, record.report_location)
+                            updated = IngestIndexRecord(
+                                existing.capture_id,
+                                existing.package_sha256,
+                                existing.raw_location,
+                                record.report_location,
+                            )
                             records[records.index(existing)] = updated
                             self._write(records)
                             return updated
                         return existing
-                    raise IngestIdentityConflict("capture_id_conflict", capture_id=record.capture_id, existing_digest=existing.package_sha256, incoming_digest=record.package_sha256)
+                    raise IngestIdentityConflict(
+                        "capture_id_conflict",
+                        capture_id=record.capture_id,
+                        existing_digest=existing.package_sha256,
+                        incoming_digest=record.package_sha256,
+                    )
                 if existing.package_sha256 == record.package_sha256:
-                    raise IngestIdentityConflict("digest_identity_ambiguity", capture_id=record.capture_id, existing_digest=existing.package_sha256, incoming_digest=record.package_sha256)
+                    raise IngestIdentityConflict(
+                        "digest_identity_ambiguity",
+                        capture_id=record.capture_id,
+                        existing_digest=existing.package_sha256,
+                        incoming_digest=record.package_sha256,
+                    )
             records.append(record)
             records.sort(key=lambda item: (item.capture_id, item.package_sha256))
             self._write(records)
             return record
+
+    def remove(self, package_sha256: str) -> bool:
+        """Drop a deleted scan's record (PL-0491); False when it was not indexed."""
+        with self._lock:
+            records = self._read()
+            kept = [record for record in records if record.package_sha256 != package_sha256]
+            if len(kept) != len(records):
+                self._write(kept)
+            return len(kept) != len(records)
 
     def records(self) -> list[IngestIndexRecord]:
         with self._lock:
@@ -104,14 +152,23 @@ class IngestIndex:
             try:
                 value = json.loads(metadata.read_text(encoding="utf-8"))
                 record = IngestIndexRecord(
-                    capture_id=value["capture_id"], package_sha256=value["package_sha256"],
-                    raw_location=f"raw/{value['raw_filename']}", report_location=None,
+                    capture_id=value["capture_id"],
+                    package_sha256=value["package_sha256"],
+                    raw_location=f"raw/{value['raw_filename']}",
+                    report_location=None,
                 )
             except (OSError, ValueError, TypeError, KeyError) as error:
                 raise IngestIdentityConflict("raw_metadata_corrupt") from error
             package = root / record.raw_location.removeprefix("raw/")
-            if not package.is_file() or hashlib.sha256(package.read_bytes()).hexdigest() != record.package_sha256:
-                raise IngestIdentityConflict("raw_metadata_digest_mismatch", capture_id=record.capture_id, incoming_digest=record.package_sha256)
+            if (
+                not package.is_file()
+                or hashlib.sha256(package.read_bytes()).hexdigest() != record.package_sha256
+            ):
+                raise IngestIdentityConflict(
+                    "raw_metadata_digest_mismatch",
+                    capture_id=record.capture_id,
+                    incoming_digest=record.package_sha256,
+                )
             authoritative.append(record)
         authoritative.sort(key=lambda item: (item.capture_id, item.package_sha256))
         with self._lock:

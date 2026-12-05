@@ -54,8 +54,15 @@ def cloud_digests(paths: list[Path]) -> set[str]:
     return digests
 
 
-def _remove(path: Path) -> None:
-    """Delete a file or folder, read-only files included (the raw store is chmod 0o444)."""
+def _remove(path: Path, roots: tuple[Path, ...]) -> None:
+    """Delete a file or folder, read-only files included (the raw store is chmod 0o444).
+
+    Only ever inside ``roots`` (the project and the inbox): anything else is refused."""
+    resolved = path.resolve()
+    if not any(
+        resolved.is_relative_to(root.resolve()) and resolved != root.resolve() for root in roots
+    ):
+        raise OSError(f"outside the project and inbox folders: {path}")
 
     def writable(function: Callable[..., Any], target: str, _error: object) -> None:
         os.chmod(target, stat.S_IWRITE)
@@ -70,9 +77,11 @@ def _remove(path: Path) -> None:
 
 def inbox_files(data_root: Path, package_sha256: str) -> list[Path]:
     """The scan's files in the per-user inbox: raw package + metadata, report, transfers."""
+    # metadata first: a raw package without its metadata is simply gone, metadata without its
+    # package would make the index rebuild refuse the whole inbox
     files = [
-        data_root / "raw" / f"{package_sha256}.packscan",
         data_root / "raw" / f"{package_sha256}.json",
+        data_root / "raw" / f"{package_sha256}.packscan",
         data_root / "reports" / f"{package_sha256}.json",
     ]
     for transfer in sorted((data_root / "transfers").glob("*.json")):
@@ -83,16 +92,6 @@ def inbox_files(data_root: Path, package_sha256: str) -> list[Path]:
         if isinstance(value, dict) and value.get("package_sha256") == package_sha256:
             files += [transfer, data_root / "capture_inbox" / f"{transfer.stem}.packscan"]
     return [path for path in files if path.exists()]
-
-
-def remove_from_index(index: Any, package_sha256: str) -> bool:
-    """Drop the scan's ingest-index record (atomic rewrite); False when it was not there."""
-    with index._lock:
-        records = index._read()
-        kept = [record for record in records if record.package_sha256 != package_sha256]
-        if len(kept) != len(records):
-            index._write(kept)
-    return len(kept) != len(records)
 
 
 class _Bridge(QObject):
@@ -114,6 +113,7 @@ class ScanDeleter(QObject):
         self._bridge.hashed.connect(self._forget)
         self._bridge.removed.connect(self._done)
         self._scan: tuple[str, str] | None = None
+        self._root: Path | None = None  # the project the owner confirmed the delete in
 
     def start(self, capture_id: str, package_sha256: str) -> None:
         if self.busy:
@@ -124,7 +124,7 @@ class ScanDeleter(QObject):
         if root is not None:
             going = self.projects.forget_scan(package_sha256, set(), dry_run=True)["files"]
             clouds = [*scan_builds(root, package_sha256), *(root / item for item in going)]
-        self.busy, self._scan = True, (capture_id, package_sha256)
+        self.busy, self._scan, self._root = True, (capture_id, package_sha256), root
 
         def work() -> None:
             try:
@@ -143,9 +143,20 @@ class ScanDeleter(QObject):
             return
         files: list[Path] = []
         archived: list[str] = []
+        layout = self.projects.layout
+        jobs = getattr(self.projects, "job_manager", None)
+        if (None if layout is None else layout.root) != self._root:
+            self._finish(
+                tr("Delete scan: nothing deleted - the project changed meanwhile. Press again.")
+            )
+            return
+        if jobs is not None and any(j.job_type in BUSY_JOB_TYPES for j in jobs.active_jobs()):
+            self._finish(tr("Delete scan: nothing deleted - a build or Combine started meanwhile."))
+            return
+        roots: tuple[Path, ...] = ()
         try:
-            layout = self.projects.layout
             if layout is not None:
+                roots += (layout.root,)
                 builds = scan_builds(layout.root, sha)
                 forgotten = self.projects.forget_scan(sha, cast(set[str], digests))
                 archived = forgotten["archived"]
@@ -159,11 +170,16 @@ class ScanDeleter(QObject):
             if session is not None:
                 index = session.receiver.ingest.index
                 if index is not None:
-                    remove_from_index(index, sha)
+                    index.remove(sha)
                 session._summaries.pop(sha, None)
+                roots += (Path(session.data_root),)
                 files += inbox_files(Path(session.data_root), sha)
-        except Exception as error:
-            self._finish(tr("Delete scan failed: {error}").format(error=error))
+        except Exception as error:  # records may be partly dropped; files are all still there
+            self._finish(
+                tr(
+                    "Delete scan stopped: {error}. No files were deleted; press Delete scan again."
+                ).format(error=error)
+            )
             return
         count = len(archived)
 
@@ -171,7 +187,7 @@ class ScanDeleter(QObject):
             left = []
             for path in files:
                 try:
-                    _remove(path)
+                    _remove(path, roots)
                 except OSError as error:
                     left.append(f"{path.name} ({error.strerror or error})")
             self._bridge.removed.emit((capture_id, count, left))
@@ -191,5 +207,5 @@ class ScanDeleter(QObject):
 
     def _finish(self, text: str) -> None:
         sha = "" if self._scan is None else self._scan[1]
-        self.busy, self._scan = False, None
+        self.busy, self._scan, self._root = False, None, None
         self.finished.emit(text, sha)

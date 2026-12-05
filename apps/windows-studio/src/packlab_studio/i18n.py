@@ -323,6 +323,16 @@ TURKISH: dict[str, str] = {
         "Ondan yapılan {count} Scan Master revizyonu arşivlendi (Düzen > Geri al geri getirir)."
     ),
     "Could not delete: {files}": "Silinemedi: {files}",
+    "Delete scan: nothing deleted - the project changed meanwhile. Press again.": (
+        "Taramayı sil: hiçbir şey silinmedi - bu sırada proje değişti. Yeniden basın."
+    ),
+    "Delete scan: nothing deleted - a build or Combine started meanwhile.": (
+        "Taramayı sil: hiçbir şey silinmedi - bu sırada bir model oluşturma veya birleştirme "
+        "başladı."
+    ),
+    "Delete scan stopped: {error}. No files were deleted; press Delete scan again.": (
+        "Tarama silme durdu: {error}. Hiçbir dosya silinmedi; Taramayı sil'e yeniden basın."
+    ),
     "Open selected model": "Seçili modeli aç",
     "Scans and builds": "Taramalar ve modeller",
     "not built yet": "henüz model yok",
