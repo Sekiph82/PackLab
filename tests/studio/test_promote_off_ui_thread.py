@@ -191,7 +191,15 @@ def test_an_autosaved_draft_is_restored_on_a_worker_and_adopted_on_the_ui_thread
         assert gate.wait(60), "the test never released the fit"
         return real(scan_master, actor_id=actor_id)
 
+    edits = []
+    real_edit = md.edit_dimensions
+
+    def recorded(*args, **options):
+        edits.append(threading.current_thread())
+        return real_edit(*args, **options)
+
     monkeypatch.setattr(md, "fit_design_automatically", gated)
+    monkeypatch.setattr(md, "edit_dimensions", recorded)
     assert view.restore_draft(draft)  # True: started
     assert view.design is None and view._step is not None and "stays usable" in view.status.text()
     assert not view.fit_button.isEnabled()
@@ -201,6 +209,7 @@ def test_an_autosaved_draft_is_restored_on_a_worker_and_adopted_on_the_ui_thread
     _pump(lambda: view._step is None)
     assert view.design is not None and "restored autosaved draft" in view.status.text()
     assert view.height_mm.value() == pytest.approx(draft["height_mm"])
+    assert edits and all(thread is not threading.main_thread() for thread in edits)
 
     assert not view.restore_draft({"contract": "something else"})
     assert view.status.text() == "Recover draft failed: autosaved draft has an unknown format"
