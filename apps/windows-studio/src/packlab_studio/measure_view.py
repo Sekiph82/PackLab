@@ -531,6 +531,7 @@ class MeasureDesignView(QWidget):
         self.closure_hint.setVisible(bool(reason))
         fitting = self._fit_job is not None or self._step is not None
         self.fit_button.setEnabled(not fitting)
+        self.step_button.setEnabled(True)  # refuses with a reason when nothing is saved
         if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
             for widget in (
                 self.isolate_button,

@@ -140,3 +140,52 @@ def test_record_refuses_authority_claims_and_a_stale_design_model(tmp_path: Path
     manager.record_step_reference(good)
     assert len(manager.step_references()) == 1
     manager.close()
+
+
+def test_step_button_is_usable_again_after_a_background_step(app, tmp_path: Path) -> None:
+    manager = _project(tmp_path)
+    view = _view(manager, NIST)
+    assert view.step_button.isEnabled()
+    view._step = (object(), "x", lambda _r: "", "p", None)  # a step in flight
+    view._sync_buttons()
+    assert not view.step_button.isEnabled()
+    view._step = None
+    view._sync_buttons()
+    assert view.step_button.isEnabled()
+    manager.close()
+
+
+def test_record_checks_contract_scale_sizes_copy_and_design_model(tmp_path: Path) -> None:
+    from packlab_core.cad_step_import import import_step_reference
+
+    manager = _project(tmp_path)
+    reference = import_step_reference(NIST)
+    relative = manager.store_step_file(NIST, reference.file_sha256)
+    good = {
+        **reference.as_dict(),
+        "artifact_path": relative,
+        "design_model_revision_id": manager.selected_design_model()[0]["revision_id"],
+    }
+    for change in (
+        {"contract": "other"},
+        {"scale_state": "METRIC_VERIFIED"},
+        {"size_mm": [1.0, 2.0]},
+        {"size_mm": [1.0, 2.0, float("nan")]},
+        {"file_name": None},
+    ):
+        with pytest.raises(ProjectError, match="invalid"):
+            manager.record_step_reference({**good, **change})
+    copy = manager.layout.path("derived", relative.removeprefix("derived/"))
+    copy.write_bytes(copy.read_bytes()[:-1])  # a damaged copy
+    with pytest.raises(ProjectError, match="missing from the project or damaged"):
+        manager.record_step_reference(good)
+    copy.unlink()
+    with pytest.raises(ProjectError, match="missing from the project"):
+        manager.record_step_reference(good)
+    manager.close()
+
+    bare = _project(tmp_path / "bare", design=False)
+    bare.store_step_file(NIST, reference.file_sha256)
+    with pytest.raises(ProjectError, match="save a Design Model revision first"):
+        bare.record_step_reference({**good, "design_model_revision_id": None})
+    bare.close()

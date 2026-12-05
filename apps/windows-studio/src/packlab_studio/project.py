@@ -951,7 +951,8 @@ class ProjectManager:
 
     def store_step_file(self, source: Path, sha256: str) -> str:
         """Content-addressed, create-only copy of an external STEP file (any thread)."""
-        if self.layout is None:
+        layout = self.layout  # once: the project may be closed meanwhile
+        if layout is None:
             raise ProjectError("no project is open")
         try:
             content = Path(source).read_bytes()
@@ -960,7 +961,7 @@ class ProjectManager:
         if hashlib.sha256(content).hexdigest() != sha256:
             raise ProjectError("STEP file changed while it was being read; try again")
         relative = f"derived/step_references/{sha256}.step"
-        target = self.layout.path("derived", relative.removeprefix("derived/"))
+        target = layout.path("derived", relative.removeprefix("derived/"))
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -989,8 +990,17 @@ class ProjectManager:
         if self.layout is None or self.metadata is None:
             raise ProjectError("no project is open")
         sha = record.get("file_sha256")
+        size = record.get("size_mm")
         if (
-            record.get("contract") != STEP_IMPORT_CONTRACT
+            not isinstance(record.get("file_name"), str)
+            or type(record.get("byte_size")) is not int
+            or not isinstance(size, list)
+            or len(size) != 3
+            or not all(
+                type(value) in (int, float) and math.isfinite(value) and value >= 0
+                for value in size
+            )
+            or record.get("contract") != STEP_IMPORT_CONTRACT
             or record.get("authority_class") != "EXTERNAL_CAD_REFERENCE"
             or record.get("scale_state") != "DECLARED_BY_EXTERNAL_CAD"
             or record.get("measured_by_packlab") is not False
@@ -1001,8 +1011,11 @@ class ProjectManager:
             or not _STEP_FILE.fullmatch(str(record.get("artifact_path")))
         ):
             raise ProjectError("STEP reference record is invalid")
-        if not self.layout.path("derived", f"step_references/{sha}.step").is_file():
-            raise ProjectError("STEP reference file is missing from the project")
+        copy = self.layout.path("derived", f"step_references/{sha}.step")
+        # ponytail: size only, not a re-hash (up to 200 MB on the UI thread); the copy was
+        # hashed when it was written
+        if not copy.is_file() or copy.stat().st_size != record["byte_size"]:
+            raise ProjectError("STEP reference file is missing from the project or damaged")
         _, state = self._read_authority(self.layout)
         active = state.get("active_design_model_revision_id")
         if active is None:
