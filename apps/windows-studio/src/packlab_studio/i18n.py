@@ -202,6 +202,13 @@ TURKISH: dict[str, str] = {
         "{name} Design Model ile birlikte saklandı; {size} mm dosyanın bildirdiği ölçü "
         "(PackLab ölçmedi)"
     ),
+    "The saved Design Model is not open here: fit it (4. Fit Design Model) "
+    "to edit it or add a neck finish.": (
+        "Kayıtlı Tasarım Modeli burada açık değil: düzenlemek veya boyun bitişi eklemek için "
+        "oturtun (4. Tasarım Modelini oturt)."
+    ),
+    "Diameter / width (long side)": "Çap / genişlik (uzun kenar)",
+    "Depth (short side, non-round only)": "Derinlik (kısa kenar, yalnızca yuvarlak olmayanlar)",
     "No Design Model yet: fit one first (4. Fit Design Model).": (
         "Henüz Tasarım Modeli yok: önce bir tane oturtun (4. Tasarım Modelini oturt)."
     ),

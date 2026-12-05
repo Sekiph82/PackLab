@@ -262,3 +262,35 @@ def test_turkish_strings_exist_for_the_section(app) -> None:
     ):
         assert key in i18n.TURKISH, key
     assert "mm_unverified" in i18n.TURKISH["mm_unverified, not for mould use"]
+
+
+def test_hint_says_a_saved_design_model_is_not_open_here(app, tmp_path: Path) -> None:
+    from packlab_studio import i18n
+    from packlab_studio.project import ProjectManager
+
+    manager = ProjectManager()
+    manager.new_project(tmp_path / "project", "Hint")
+    view = MeasureDesignView(manager)
+    assert view.closure_hint.text().startswith("No Design Model yet")  # nothing saved
+    tube = pf.create_standalone(
+        "tube",
+        pf.default_parameters("tube"),
+        project_id=manager.current.project_id,
+        preset="",
+        actor_id="owner",
+    )
+    manager.persist_design_model_revision(
+        tube.as_dict(), expected_revision=manager.current.revision
+    )  # listeners refresh the page
+    assert view.closure_hint.text().startswith("The saved Design Model is not open here")
+    assert view.closure_button.toolTip() == view.closure_hint.text()
+    manager.close()
+    view.refresh_project_design()
+    assert view.closure_hint.text().startswith("No Design Model yet")  # project closed
+    i18n.set_language("tr")
+    try:
+        for text in ("Diameter / width (long side)", "Depth (short side, non-round only)"):
+            assert i18n.tr(text) != text
+        assert MeasureDesignView().closure_hint.text().startswith("Henüz Tasarım Modeli yok")
+    finally:
+        i18n.set_language("en")
