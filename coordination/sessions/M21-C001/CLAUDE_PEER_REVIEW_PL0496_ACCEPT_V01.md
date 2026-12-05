@@ -91,3 +91,34 @@ UI V01 (A):
 - CI Windows Python Quality for 7352c9fd was in progress at review time.
 - No physical print/scale proof, supplier die confirmation or board testing. print_ready=false and
   manufacturing_authorized=false remain correct.
+
+## R1 (re-review of aacd3b46 on 7352c9fd), 2026-12-05, same reviewer
+
+### Verdict R1: PASS
+
+Evidence (reviewer-run from the worktree root, so the pyproject pythonpath loads the worktree code; I confirmed
+packlab_core.carton_case resolves to the worktree): pytest tests/core/test_carton_case.py and
+tests/studio/test_shipping_case_view.py gave 29 passed (basetemp deleted). ruff is clean on carton_case.py,
+test_carton_case.py, shipping_case_view.py and i18n.py. The diff is limited to carton_case.py, shipping_case_view.py,
+i18n.py and test_carton_case.py, plus the V01 record.
+
+- F1 RESOLVED. DESIGN_DISCLAIMER (carton_case.py:20-25) now reads "Only the board caliper is allowed for; flute profile,
+  flute direction, print side and scoring allowances are not modelled". It goes into the SVG desc and footer text and
+  into the DXF 999 comment. The page note (shipping_case_view.py:106-112) names flute direction, print side and scoring
+  allowances. The Turkish entry (i18n.py:861) is updated and its key matches the new English text: the translation
+  test passes, and I checked separately that there is exactly one "Regular slotted case" key and that it contains
+  "flute direction". The Turkish wording ("oluk yönü, baskı yüzü ve bigi payları modellenmez") is accurate. Nothing
+  else in the repo asserted the old disclaimer text (grep).
+- F2 RESOLVED. The root has data-coordinate-unit="mm_design_nominal", equal to as_dict coordinate_unit. The test now
+  ties the two together instead of hard-coding the value. The scale layer has data-coordinate-unit="mm_unverified"
+  and data-known-spacing-mm-unverified="10", matching label_dieline_svg.py:176. The new assertions read these
+  attributes and the desc directly, so they are not tautological.
+- F3-F6 remain INFO as stated (no change needed for acceptance).
+
+New notes (INFO only):
+- The page note omits "flute profile", which the exported disclaimer includes. This is acceptable because caliper
+  stands in for the profile.
+- The footer disclaimer is a single SVG text line and is now longer. On small blanks it runs past the viewBox width.
+  It always did; the full text remains in the desc and DXF. This is cosmetic.
+
+NOT_VERIFIED in R1: CI for aacd3b46, CAD-tool DXF read, real-app window check.
