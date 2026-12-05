@@ -192,6 +192,9 @@ TURKISH: dict[str, str] = {
     "Neck finish / closure…": "Boyun bitişi / kapak dişi…",
     "Neck finish / closure": "Boyun bitişi / kapak dişi",
     "Neck finish / closure attached": "Boyun bitişi / kapak dişi eklendi",
+    "Attach STEP reference…": "STEP referansı ekle…",
+    "Attach STEP reference": "STEP referansı ekle",
+    "reading the STEP file": "STEP dosyası okunuyor",
     "No Design Model yet: fit one first (4. Fit Design Model).": (
         "Henüz Tasarım Modeli yok: önce bir tane oturtun (4. Tasarım Modelini oturt)."
     ),
