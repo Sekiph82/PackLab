@@ -211,3 +211,45 @@ def test_a_result_that_cannot_be_shown_leaves_the_steps_usable(page, monkeypatch
     _pump(lambda: view._step is None)
     assert view.status.text() == "Isolate failed: viewer unavailable"
     assert view.isolate_button.isEnabled() and view.fit_button.isEnabled()
+
+
+def test_apply_dimensions_runs_on_a_worker_and_a_stale_result_is_not_used(
+    page, monkeypatch
+) -> None:
+    view, path, gate, threads = page
+    _measured(view, path, gate)
+    gate.set()
+    view.fit_design()
+    _pump(lambda: view._fit_job is None and view._step is None)
+    fitted = view.design
+    assert isinstance(fitted, md.DesignState), view.status.text()
+    gate.clear()
+    threads.clear()
+    real = md.edit_dimensions
+
+    def held(*args, **options):
+        threads.append(threading.current_thread())
+        assert gate.wait(60), "the test never released the step"
+        return real(*args, **options)
+
+    monkeypatch.setattr(md, "edit_dimensions", held)
+    view.height_mm.setValue(fitted.height + 5.0)
+    target = view.height_mm.value()
+    assert view.apply_dimensions()  # started; the window comes straight back
+    _pump(lambda: threads)
+    assert view.design is fitted and "applying the dimensions" in view.status.text()
+    assert not view.apply_button.isEnabled() and not view.save_button.isEnabled()
+    gate.set()
+    _pump(lambda: view._step is None)
+    edited = view.design
+    assert edited is not fitted and edited.height == pytest.approx(target)
+    assert "not saved yet" in view.status.text() and _off_the_ui_thread(threads)
+    assert view.apply_button.isEnabled()
+
+    gate.clear()
+    view.height_mm.setValue(edited.height + 5.0)
+    assert view.apply_dimensions()
+    view.design = fitted  # the Design Model on screen changed while the worker ran
+    gate.set()
+    _pump(lambda: view._step is None)
+    assert view.design is fitted and "changed while the new dimensions" in view.status.text()
