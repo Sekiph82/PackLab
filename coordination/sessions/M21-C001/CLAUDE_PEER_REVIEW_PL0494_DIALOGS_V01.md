@@ -66,3 +66,24 @@ R1-2. INFO - `_MIN_COLUMN_WIDTH = 160` (`supplier_comparison.py:23`) is narrower
 R1-3. INFO - In the 6-asset run at 1400 px, the horizontal scrollbar maximum was 117 although the column sum (1227) is below the viewport (1230). This looks like the same ordering issue as R1-1: the widget resizes before the table viewport. It is cosmetic.
 
 V01-6 to V01-8 (INFO) are unchanged. Not verified: CI or GitHub Actions for 44d80fbe.
+
+## R2 - re-review of 2f34d8ed (on 44d80fbe)
+
+### R2 verdict: PASS
+
+R1-1 is fixed, and that was my only remaining LOW finding. R1-3 is also gone. R1-2 stays INFO.
+
+### R2 evidence (my own runs)
+- Focused tests (offscreen), the same three files: 19 passed.
+- Native Windows probe (`QT_QPA_PLATFORM=windows`): the real browser compare dialog in Turkish, first open at 900x600, then resized and closed. All scratch is deleted.
+  - 3 assets, first open at 900: widths [111, 221, 221, 219], which equal the content widths. Sum 772, viewport 848, no horizontal scroll. The short revision line is no longer forced down to the 160 px floor (it was in R1).
+  - 3 assets at 1400: unchanged at the content widths. At 700: [111, 179, 179, 179], sum 648, which equals the viewport.
+  - 6 assets at 900 and 700: the 160 px floor plus sideways scrolling, as intended. At 1400: 186 each, sum 1227 against viewport 1230, and the scrollbar maximum is now 0 (R1-3 is resolved).
+  - Closing the dialog and running the event loop gave no errors from the viewport event filter during teardown.
+
+### Status
+- R1-1 (stale first fit): FIXED. `supplier_comparison.py` installs an event filter for Resize on `table.viewport()` and calls `_fit_columns` from it. `test_library_compare_lineup.py:198-200` asserts that each column equals `min(content, max(160, share))` against the opened dialog's viewport.
+- R1-2 (INFO, 160 px floor below the header line width with many assets): unchanged. The full id stays in the tooltip.
+- R1-3 (INFO, stale scrollbar maximum): no longer seen.
+
+Not verified: I did not run a mutation check showing the new assertion fails on 44d80fbe's resizeEvent-based fit under offscreen. CI and GitHub Actions for 2f34d8ed were not checked.
