@@ -16,6 +16,7 @@ from packlab_core.packaging_asset import (
 )
 from packlab_core.packaging_sku_library import PackagingSkuRevision
 
+from .i18n import tr
 from .wrap_label import WrapLabel
 
 _MIN_ITEMS = 2
@@ -164,7 +165,10 @@ class _ShelfPlot(QWidget):
         self.plan = plan
         self.setMinimumHeight(240)
         self.setToolTip(
-            "Schematic dimension-scaled silhouettes; not product geometry or shelf-fit certification."
+            tr(
+                "Schematic dimension-scaled silhouettes; not product geometry or shelf-fit "
+                "certification."
+            )
         )
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt override name
@@ -206,7 +210,7 @@ class ShelfLineupWidget(QWidget):
             raise ShelfLineupError("shelf_lineup_plan_required")
         self.plan = plan
         self.authority_label = QLabel(
-            "SCHEMATIC PREVIEW · NOT PRODUCT GEOMETRY · NOT SHELF-FIT CERTIFICATION"
+            tr("SCHEMATIC PREVIEW · NOT PRODUCT GEOMETRY · NOT SHELF-FIT CERTIFICATION")
         )
         self.rows_label = WrapLabel(self._entry_text())
         self.rows_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -220,7 +224,7 @@ class ShelfLineupWidget(QWidget):
     def _entry_text(self) -> str:
         return "\n".join(
             f"{item.display_name} [{item.sku_id} / {item.sku_revision_id}] → "
-            f"asset {item.asset_id} / {item.asset_revision_id}; "
+            f"{tr('asset')} {item.asset_id} / {item.asset_revision_id}; "
             f"H {item.height_mm:g} mm ({item.height_provenance.value}); "
             f"D {item.body_diameter_mm:g} mm ({item.diameter_provenance.value})"
             for item in self.plan.entries

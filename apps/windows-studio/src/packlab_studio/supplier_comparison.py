@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -14,6 +15,21 @@ from PySide6.QtWidgets import (
 )
 
 from packlab_core.packaging_asset import PackagingAsset, PackagingMeasurement, ProvenanceClass
+
+from .i18n import tr
+
+# asset columns share the visible width (never narrower than this); a column never grows past
+# its content, and more assets than fit scroll sideways
+_MIN_COLUMN_WIDTH = 160
+
+
+def _short_revision(revision_id: str) -> str:
+    """'packaging-asset:5e6b9707…20a0ab7f87'-style head and tail; the full id is the tooltip."""
+    prefix, _, digest = revision_id.rpartition(":")
+    if len(digest) <= 20:
+        return revision_id
+    return f"{prefix}:{digest[:8]}…{digest[-8:]}"
+
 
 _FIELDS = (
     ("supplier_name", "Supplier name"),
@@ -132,42 +148,68 @@ class SupplierComparisonWidget(QWidget):
             raise SupplierComparisonError("supplier_comparison_report_required")
         self.report = report
         self.authority_label = QLabel(
-            "DESCRIPTIVE COMPARISON · NON-AUTHORITATIVE · NO RANKING OR RECOMMENDATION"
+            tr("DESCRIPTIVE COMPARISON · NON-AUTHORITATIVE · NO RANKING OR RECOMMENDATION")
         )
         self.limitation_label = QLabel(
-            "Does not establish supplier eligibility, compliance, quality, price, availability, or suitability."
+            tr(
+                "Does not establish supplier eligibility, compliance, quality, price, "
+                "availability, or suitability."
+            )
         )
         self.limitation_label.setWordWrap(True)
         self.table = QTableWidget(len(_FIELDS), len(report.columns) + 1, self)
-        self.table.setHorizontalHeaderLabels(
-            ["Field"]
-            + [
-                f"{column.display_name}\n{column.asset_id}\n{column.asset_revision_id}"
-                for column in report.columns
-            ]
-        )
+        self.table.setHorizontalHeaderItem(0, QTableWidgetItem(tr("Field")))
+        for column_index, column in enumerate(report.columns, 1):
+            header = QTableWidgetItem(
+                f"{column.display_name}\n{column.asset_id}\n"
+                f"{_short_revision(column.asset_revision_id)}"
+            )
+            header.setToolTip(column.asset_revision_id)
+            self.table.setHorizontalHeaderItem(column_index, header)
         self.table.setVerticalHeaderLabels([""] * len(_FIELDS))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setWordWrap(True)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         for row, (field, label) in enumerate(_FIELDS):
-            self.table.setItem(row, 0, QTableWidgetItem(label))
+            self.table.setItem(row, 0, QTableWidgetItem(tr(label)))
             for column_index, column in enumerate(report.columns, 1):
                 cell = next(item for item in column.cells if item.field == field)
                 self.table.setItem(
                     row,
                     column_index,
-                    QTableWidgetItem(f"{cell.display_value}\nProvenance: {cell.provenance}"),
+                    QTableWidgetItem(
+                        f"{cell.display_value}\n{tr('Provenance:')} {cell.provenance}"
+                    ),
                 )
-        self.table.resizeRowsToContents()
         self.table.resizeColumnsToContents()
+        self._content_widths = [
+            self.table.columnWidth(index) for index in range(self.table.columnCount())
+        ]
         self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.setToolTip("Values retain their source units and are not normalized or ranked.")
+        self._fit_columns()
+        # refit whenever the visible table area changes, including when the dialog first opens
+        self.table.viewport().installEventFilter(self)
+        self.table.setToolTip(
+            tr("Values retain their source units and are not normalized or ranked.")
+        )
         layout = QVBoxLayout(self)
         layout.addWidget(self.authority_label)
         layout.addWidget(self.limitation_label)
         layout.addWidget(self.table)
+
+    def _fit_columns(self) -> None:
+        assets = self.table.columnCount() - 1
+        share = (self.table.viewport().width() - self.table.columnWidth(0)) // max(assets, 1)
+        width = max(_MIN_COLUMN_WIDTH, share)
+        for index in range(1, self.table.columnCount()):
+            self.table.setColumnWidth(index, min(self._content_widths[index], width))
+        self.table.resizeRowsToContents()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt name
+        if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_columns()
+        return super().eventFilter(watched, event)
 
 
 __all__ = [

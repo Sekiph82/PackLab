@@ -122,7 +122,7 @@ def test_qt_table_shows_authority_limitations_and_exact_revision_provenance() ->
 
     assert "NO RANKING OR RECOMMENDATION" in widget.authority_label.text()
     assert "quality" in widget.limitation_label.text()
-    assert first.revision_id in widget.table.horizontalHeaderItem(1).text()
+    assert widget.table.horizontalHeaderItem(1).toolTip() == first.revision_id
     assert "180 mm\nProvenance: SUPPLIER_FACT" in widget.table.item(4, 1).text()
     assert widget.table.item(5, 1).text() == "UNKNOWN\nProvenance: UNKNOWN"
     widget.close()
