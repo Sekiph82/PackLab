@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -18,8 +18,18 @@ from packlab_core.packaging_asset import PackagingAsset, PackagingMeasurement, P
 
 from .i18n import tr
 
-# widest asset column; the full revision id stays in the header text and its tooltip
-_MAX_COLUMN_WIDTH = 340
+# asset columns share the visible width (never narrower than this); a column never grows past
+# its content, and more assets than fit scroll sideways
+_MIN_COLUMN_WIDTH = 160
+
+
+def _short_revision(revision_id: str) -> str:
+    """'packaging-asset:5e6b9707…20a0ab7f87'-style head and tail; the full id is the tooltip."""
+    prefix, _, digest = revision_id.rpartition(":")
+    if len(digest) <= 20:
+        return revision_id
+    return f"{prefix}:{digest[:8]}…{digest[-8:]}"
+
 
 _FIELDS = (
     ("supplier_name", "Supplier name"),
@@ -151,11 +161,11 @@ class SupplierComparisonWidget(QWidget):
         self.table.setHorizontalHeaderItem(0, QTableWidgetItem(tr("Field")))
         for column_index, column in enumerate(report.columns, 1):
             header = QTableWidgetItem(
-                f"{column.display_name}\n{column.asset_id}\n{column.asset_revision_id}"
+                f"{column.display_name}\n{column.asset_id}\n"
+                f"{_short_revision(column.asset_revision_id)}"
             )
             header.setToolTip(column.asset_revision_id)
             self.table.setHorizontalHeaderItem(column_index, header)
-        self.table.horizontalHeader().setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.setVerticalHeaderLabels([""] * len(_FIELDS))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -173,11 +183,11 @@ class SupplierComparisonWidget(QWidget):
                     ),
                 )
         self.table.resizeColumnsToContents()
-        for column_index in range(1, self.table.columnCount()):
-            if self.table.columnWidth(column_index) > _MAX_COLUMN_WIDTH:
-                self.table.setColumnWidth(column_index, _MAX_COLUMN_WIDTH)
-        self.table.resizeRowsToContents()
+        self._content_widths = [
+            self.table.columnWidth(index) for index in range(self.table.columnCount())
+        ]
         self.table.horizontalHeader().setStretchLastSection(False)
+        self._fit_columns()
         self.table.setToolTip(
             tr("Values retain their source units and are not normalized or ranked.")
         )
@@ -185,6 +195,18 @@ class SupplierComparisonWidget(QWidget):
         layout.addWidget(self.authority_label)
         layout.addWidget(self.limitation_label)
         layout.addWidget(self.table)
+
+    def _fit_columns(self) -> None:
+        assets = self.table.columnCount() - 1
+        share = (self.table.viewport().width() - self.table.columnWidth(0)) // max(assets, 1)
+        width = max(_MIN_COLUMN_WIDTH, share)
+        for index in range(1, self.table.columnCount()):
+            self.table.setColumnWidth(index, min(self._content_widths[index], width))
+        self.table.resizeRowsToContents()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt override name
+        super().resizeEvent(event)
+        self._fit_columns()
 
 
 __all__ = [
