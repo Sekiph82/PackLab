@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from packlab_core.carton_case import (
+    DESIGN_DISCLAIMER,
     CartonCaseError,
     CartonCaseSpec,
     carton_dieline_dxf,
@@ -111,10 +112,15 @@ def test_exported_files_say_print_ready_false_and_carry_a_10_mm_scale_mark() -> 
     ns = "{http://www.w3.org/2000/svg}"
     assert root.get("data-print-ready") == "false"
     assert root.get("data-scale-state") == "METRIC_UNVERIFIED"
-    assert root.get("data-coordinate-unit") == "mm"
+    # same spellings as the as_dict record and the label dieline contract's scale layer
+    assert root.get("data-coordinate-unit") == design.as_dict()["coordinate_unit"]
     assert root.get("data-carton-revision-id") == design.revision_id
     layer = root.find(f"{ns}g[@id='scale-verification-layer']")
     assert layer is not None and layer.get("data-layer") == "SCALE_VERIFICATION"
+    assert layer.get("data-coordinate-unit") == "mm_unverified"
+    assert layer.get("data-known-spacing-mm-unverified") == "10"
+    disclosed = root.findtext(f"{ns}desc") or ""
+    assert "flute direction, print side" in disclosed and "flute direction" in DESIGN_DISCLAIMER
     numbers = [float(v) for v in layer[0].get("d", "").split() if v not in ("M", "L")]
     xs, ys = numbers[0::2], numbers[1::2]
     assert max(xs) - min(xs) == pytest.approx(10.0)  # the known 10 mm

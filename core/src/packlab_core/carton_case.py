@@ -18,9 +18,10 @@ from .label_dieline_svg import SCALE_MARK_LENGTH_MM_UNVERIFIED
 
 CARTON_CASE_CONTRACT = "packlab.carton-case-fefco0201.v1"
 DESIGN_DISCLAIMER = (
-    "DESIGN OUTPUT ONLY - nominal mm from declared inputs. Board scoring allowances, "
-    "compression strength and print fit are not verified; the board supplier must confirm "
-    "the die before manufacturing."
+    "DESIGN OUTPUT ONLY - nominal mm from declared inputs. Only the board caliper is "
+    "allowed for; flute profile, flute direction, print side and scoring allowances are not "
+    "modelled, and compression strength and print fit are not verified; the board supplier "
+    "must confirm the die before manufacturing."
 )
 
 Point = tuple[float, float]
@@ -216,7 +217,8 @@ def carton_dieline_svg(design: CartonCaseDesign) -> bytes:
     mark_y, mark_end = h + m + 4.0, m + SCALE_MARK_LENGTH_MM_UNVERIFIED
     scale_mark = (
         '<g id="scale-verification-layer" data-layer="SCALE_VERIFICATION" '
-        f'data-known-spacing-mm="{SCALE_MARK_LENGTH_MM_UNVERIFIED:g}">'
+        'data-coordinate-unit="mm_unverified" '
+        f'data-known-spacing-mm-unverified="{SCALE_MARK_LENGTH_MM_UNVERIFIED:g}">'
         '<path id="known-10mm-scale-mark" fill="none" stroke="black" stroke-width="0.2" '
         f'd="M {m} {mark_y - 1:.3f} L {m} {mark_y + 1:.3f} M {m} {mark_y:.3f} '
         f'L {mark_end} {mark_y:.3f} M {mark_end} {mark_y - 1:.3f} L {mark_end} {mark_y + 1:.3f}"/>'
@@ -226,7 +228,8 @@ def carton_dieline_svg(design: CartonCaseDesign) -> bytes:
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w + 2 * m:.3f}mm" '
         f'height="{h + 2 * m + 8:.3f}mm" viewBox="0 0 {w + 2 * m:.3f} {h + 2 * m + 8:.3f}" '
-        'data-coordinate-unit="mm" data-scale-state="METRIC_UNVERIFIED" data-print-ready="false" '
+        'data-coordinate-unit="mm_design_nominal" data-scale-state="METRIC_UNVERIFIED" '
+        'data-print-ready="false" '
         f"data-carton-revision-id={quoteattr(design.revision_id)}>"
         f"<desc>{note}</desc>"
         f'<g id="cut">{lines(design.cut_lines, chr(32).join(_CUT))}</g>'

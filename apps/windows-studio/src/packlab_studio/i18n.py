@@ -858,7 +858,7 @@ TURKISH: dict[str, str] = {
     "Edge crush (ECT)": "Kenar ezilme direnci (ECT)",
     "Export dieline (SVG)…": "Dieline'ı dışa aktar (SVG)…",
     "Export dieline (DXF)…": "Dieline'ı dışa aktar (DXF)…",
-    "Regular slotted case (FEFCO 0201). Sizes are nominal design values from the inputs; the board supplier must confirm the die before manufacturing.": "Amerikan koli (FEFCO 0201). Ölçüler girilen değerlerden hesaplanan nominal tasarım değerleridir; üretimden önce bıçak kalıbını mukavva tedarikçisi onaylamalıdır.",
+    "Regular slotted case (FEFCO 0201). Sizes are nominal design values from the inputs; only the board caliper is allowed for (flute direction, print side and scoring allowances are not modelled). The board supplier must confirm the die before manufacturing.": "Amerikan koli (FEFCO 0201). Ölçüler girilen değerlerden hesaplanan nominal tasarım değerleridir; yalnızca mukavva kalınlığı hesaba katılır (oluk yönü, baskı yüzü ve bigi payları modellenmez). Üretimden önce bıçak kalıbını mukavva tedarikçisi onaylamalıdır.",
     "Cannot design this case: ": "Bu koli tasarlanamıyor: ",
     "Units per case: ": "Koli başına adet: ",
     "Inside (L x W x D): ": "İç ölçü (U x G x D): ",

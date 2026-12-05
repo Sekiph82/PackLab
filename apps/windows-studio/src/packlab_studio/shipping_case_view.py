@@ -106,7 +106,9 @@ class ShippingCaseView(QWidget):
         note = WrapLabel(
             tr(
                 "Regular slotted case (FEFCO 0201). Sizes are nominal design values from the "
-                "inputs; the board supplier must confirm the die before manufacturing."
+                "inputs; only the board caliper is allowed for (flute direction, print side and "
+                "scoring allowances are not modelled). The board supplier must confirm the die "
+                "before manufacturing."
             )
         )
         column.addWidget(note)
