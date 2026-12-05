@@ -134,3 +134,32 @@ def test_new_texts_have_turkish() -> None:
         "Close",
     }
     assert texts - set(i18n.TURKISH) == set()
+
+
+def test_dialogs_follow_the_turkish_ui_and_fit_three_assets(tmp_path: Path) -> None:
+    create_application(["packlab-library-compare-test"])
+    view, service = _view(tmp_path)
+    _sku(service, "bottle-a", "sku-a", PackagingSkuStatus.ACTIVE)
+    _sku(service, "bottle-b", "sku-b", PackagingSkuStatus.ACTIVE)
+    _select_all(view)
+    i18n.set_language("tr")
+    try:
+        view.compare_button.click()
+        table = view.last_dialog.findChild(SupplierComparisonWidget)
+        view.last_dialog.close()
+        view.lineup_button.click()
+        lineup = view.last_dialog.findChild(ShelfLineupWidget)
+        view.last_dialog.close()
+    finally:
+        i18n.set_language("en")
+    assert "SIRALAMA VEYA ÖNERİ YOK" in table.authority_label.text()
+    assert table.table.horizontalHeaderItem(0).text() == "Alan"
+    assert table.table.item(0, 0).text() == "Tedarikçi adı"
+    assert "\nKaynak: " in table.table.item(0, 1).text()
+    header = table.table.horizontalHeaderItem(1)
+    revision = header.toolTip()
+    assert revision.startswith("packaging-asset:") and revision in header.text()
+    # the long revision id no longer makes one column fill a 900 px dialog
+    assert all(table.table.columnWidth(c) <= 340 for c in range(1, table.table.columnCount()))
+    assert "RAFA SIĞMA ONAYI DEĞİL" in lineup.authority_label.text()
+    assert "→ varlık bottle-a / " in lineup.rows_label.text()

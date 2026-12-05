@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -14,6 +15,11 @@ from PySide6.QtWidgets import (
 )
 
 from packlab_core.packaging_asset import PackagingAsset, PackagingMeasurement, ProvenanceClass
+
+from .i18n import tr
+
+# widest asset column; the full revision id stays in the header text and its tooltip
+_MAX_COLUMN_WIDTH = 340
 
 _FIELDS = (
     ("supplier_name", "Supplier name"),
@@ -132,38 +138,49 @@ class SupplierComparisonWidget(QWidget):
             raise SupplierComparisonError("supplier_comparison_report_required")
         self.report = report
         self.authority_label = QLabel(
-            "DESCRIPTIVE COMPARISON · NON-AUTHORITATIVE · NO RANKING OR RECOMMENDATION"
+            tr("DESCRIPTIVE COMPARISON · NON-AUTHORITATIVE · NO RANKING OR RECOMMENDATION")
         )
         self.limitation_label = QLabel(
-            "Does not establish supplier eligibility, compliance, quality, price, availability, or suitability."
+            tr(
+                "Does not establish supplier eligibility, compliance, quality, price, "
+                "availability, or suitability."
+            )
         )
         self.limitation_label.setWordWrap(True)
         self.table = QTableWidget(len(_FIELDS), len(report.columns) + 1, self)
-        self.table.setHorizontalHeaderLabels(
-            ["Field"]
-            + [
+        self.table.setHorizontalHeaderItem(0, QTableWidgetItem(tr("Field")))
+        for column_index, column in enumerate(report.columns, 1):
+            header = QTableWidgetItem(
                 f"{column.display_name}\n{column.asset_id}\n{column.asset_revision_id}"
-                for column in report.columns
-            ]
-        )
+            )
+            header.setToolTip(column.asset_revision_id)
+            self.table.setHorizontalHeaderItem(column_index, header)
+        self.table.horizontalHeader().setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.setVerticalHeaderLabels([""] * len(_FIELDS))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setWordWrap(True)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         for row, (field, label) in enumerate(_FIELDS):
-            self.table.setItem(row, 0, QTableWidgetItem(label))
+            self.table.setItem(row, 0, QTableWidgetItem(tr(label)))
             for column_index, column in enumerate(report.columns, 1):
                 cell = next(item for item in column.cells if item.field == field)
                 self.table.setItem(
                     row,
                     column_index,
-                    QTableWidgetItem(f"{cell.display_value}\nProvenance: {cell.provenance}"),
+                    QTableWidgetItem(
+                        f"{cell.display_value}\n{tr('Provenance:')} {cell.provenance}"
+                    ),
                 )
-        self.table.resizeRowsToContents()
         self.table.resizeColumnsToContents()
+        for column_index in range(1, self.table.columnCount()):
+            if self.table.columnWidth(column_index) > _MAX_COLUMN_WIDTH:
+                self.table.setColumnWidth(column_index, _MAX_COLUMN_WIDTH)
+        self.table.resizeRowsToContents()
         self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.setToolTip("Values retain their source units and are not normalized or ranked.")
+        self.table.setToolTip(
+            tr("Values retain their source units and are not normalized or ranked.")
+        )
         layout = QVBoxLayout(self)
         layout.addWidget(self.authority_label)
         layout.addWidget(self.limitation_label)

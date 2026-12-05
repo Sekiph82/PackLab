@@ -891,6 +891,35 @@ TURKISH: dict[str, str] = {
     "Supplier comparison": "Tedarikçi karşılaştırması",
     "Unable to build the shelf lineup: ": "Raf dizilimi oluşturulamıyor: ",
     "Shelf lineup": "Raf dizilimi",
+    "DESCRIPTIVE COMPARISON · NON-AUTHORITATIVE · NO RANKING OR RECOMMENDATION": (
+        "TANIMLAYICI KARŞILAŞTIRMA · BAĞLAYICI DEĞİL · SIRALAMA VEYA ÖNERİ YOK"
+    ),
+    "Does not establish supplier eligibility, compliance, quality, price, availability, "
+    "or suitability.": (
+        "Tedarikçinin uygunluğunu, mevzuata uyumunu, kalitesini, fiyatını, bulunabilirliğini "
+        "veya elverişliliğini belirlemez."
+    ),
+    "Field": "Alan",
+    "Supplier name": "Tedarikçi adı",
+    "Supplier ID": "Tedarikçi kimliği",
+    "Nominal volume": "Nominal hacim",
+    "Body diameter": "Gövde çapı",
+    "Empty package weight": "Boş ambalaj ağırlığı",
+    "Base material": "Ana malzeme",
+    "Closure type": "Kapak tipi",
+    "Asset status": "Varlık durumu",
+    "Provenance:": "Kaynak:",
+    "Values retain their source units and are not normalized or ranked.": (
+        "Değerler kaynak birimlerini korur; normalleştirilmez ve sıralanmaz."
+    ),
+    "SCHEMATIC PREVIEW · NOT PRODUCT GEOMETRY · NOT SHELF-FIT CERTIFICATION": (
+        "ŞEMATİK ÖNİZLEME · ÜRÜN GEOMETRİSİ DEĞİL · RAFA SIĞMA ONAYI DEĞİL"
+    ),
+    "Schematic dimension-scaled silhouettes; not product geometry or shelf-fit certification.": (
+        "Ölçülere göre ölçeklenmiş şematik silüetler; ürün geometrisi veya rafa sığma onayı "
+        "değildir."
+    ),
+    "asset": "varlık",
     "Close": "Kapat",
     "Select assets whose active SKUs (2 to 12 in total) should stand side by side.": "Aktif SKU'ları (toplam 2 ile 12 arası) yan yana dizilecek varlıkları seçin.",
     "{count} assets selected.": "{count} varlık seçildi.",
