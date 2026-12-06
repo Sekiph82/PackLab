@@ -2,11 +2,11 @@
 
 No thread standard table is embedded (PL-0524): the catalogue holds the finishes the owner
 enters from supplier datasheets (for example a 28 mm PCO 1881 or a GPI 400 finish they buy).
-The fitted profile gives the neck envelope: the top run of the revolved profile that is clearly
-narrower than the body, its largest diameter (about the thread crest T) and its height (about
+The fitted profile gives the neck envelope: the top run of the revolved profile above the
+support ring or shoulder, its median diameter (about the thread crest T) and its height (about
 the finish height H, down to the support ring or shoulder). Each catalogue finish is compared
 on T and H within a tolerance from the scan's scale uncertainty; the result names the closest
-finishes, never a measured or certified finish. Everything stays METRIC_UNVERIFIED.
+finishes, never a measured or certified finish. Relative (unscaled) profiles are refused.
 """
 
 from __future__ import annotations
@@ -14,14 +14,19 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-METHOD = "fitted_neck_envelope_vs_owner_catalogue_v1"
-NECK_RATIO = 0.75  # a neck is at most this fraction of the body radius
+METHOD = "fitted_neck_envelope_vs_owner_catalogue_v2"
+NECK_RATIO = 0.75  # the neck (and the top of the profile) must be under this x body radius
+STEP_MM = 1.0  # a radius this much over the neck's median ends the neck (ring or shoulder)
+STEP_RATIO = 0.05  # ... or this fraction of the neck radius, whichever is larger
+EDGE_RATIO = 0.25  # the neck ends where the radius first rises this fraction of that step
 MIN_TOLERANCE_T_MM = 0.8  # crest diameter: scan noise and the thread itself
 MIN_TOLERANCE_H_MM = 1.5  # finish height: where the support ring/shoulder starts is soft
 CLEAR_MARGIN = 0.5  # the runner-up must score this much worse for a single match
+SCALE_STATES = ("METRIC_UNVERIFIED", "METRIC_VERIFIED")  # RELATIVE units are refused
 
 
 class NeckFinishMatchError(ValueError):
@@ -32,11 +37,32 @@ class NeckFinishMatchError(ValueError):
         self.code = code
 
 
+def _positive_mm(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and 0 < value < 500
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class NeckEnvelope:
-    t_diameter_mm: float  # largest neck diameter (thread crest region)
-    h_height_mm: float  # top of the profile down to where the neck widens
+    t_diameter_mm: float  # median neck diameter above the ring/shoulder (thread crest region)
+    h_height_mm: float  # top of the profile down to the support ring or shoulder
     body_diameter_mm: float
+    scale_state: str = "METRIC_UNVERIFIED"
+
+    def __post_init__(self) -> None:
+        if self.scale_state not in SCALE_STATES:
+            raise NeckFinishMatchError(
+                "scale_not_metric",
+                "the Design Model is in relative reconstruction units: set the scale first",
+            )
+        if not all(
+            _positive_mm(v) for v in (self.t_diameter_mm, self.h_height_mm, self.body_diameter_mm)
+        ):
+            raise NeckFinishMatchError("profile_invalid", "the neck envelope is not usable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,43 +75,76 @@ class CatalogueFinish:
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
             raise NeckFinishMatchError("catalogue_entry_invalid", "every finish needs a name")
-        for value in (self.t_diameter_mm, self.h_height_mm):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or not 0 < value < 500
-            ):
-                raise NeckFinishMatchError(
-                    "catalogue_entry_invalid",
-                    f"{self.name}: T and H must be numbers between 0 and 500 mm",
-                )
+        if not (_positive_mm(self.t_diameter_mm) and _positive_mm(self.h_height_mm)):
+            raise NeckFinishMatchError(
+                "catalogue_entry_invalid",
+                f"{self.name}: T and H must be numbers between 0 and 500 mm",
+            )
 
 
-def neck_envelope(points: Sequence[tuple[float, float]]) -> NeckEnvelope:
-    """``points``: (axial, radius) of the revolved profile in mm, any order."""
-    ordered = sorted((float(a), float(r)) for a, r in points)
-    if len(ordered) < 2 or any(not (math.isfinite(a) and math.isfinite(r)) for a, r in ordered):
+def _point(item: object) -> tuple[float, float]:
+    if isinstance(item, (tuple, list)) and len(item) == 2:
+        a, r = item
+        if (
+            all(
+                not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+                for v in (a, r)
+            )
+            and r >= 0
+        ):
+            return float(a), float(r)
+    raise NeckFinishMatchError("profile_invalid", "the Design Model profile is unusable")
+
+
+def neck_envelope(
+    points: Sequence[tuple[float, float]], *, scale_state: str = "METRIC_UNVERIFIED"
+) -> NeckEnvelope:
+    """``points``: (axial, radius) of the revolved body profile in mm, any order.
+
+    Walks down from the top: the neck ends at the first radius more than a step over the
+    median of the neck so far (the support ring, a transfer bead or the shoulder). T is the
+    median neck diameter above that point, H the height from the top down to it. The
+    profile must be the bottle without its closure: a closure narrower than 0.75 x body
+    cannot be told apart from a neck and would be measured as one."""
+    if scale_state not in SCALE_STATES:
+        raise NeckFinishMatchError(
+            "scale_not_metric",
+            "the Design Model is in relative reconstruction units: set the scale first",
+        )
+    ordered = sorted(_point(item) for item in points)
+    if len(ordered) < 2:
         raise NeckFinishMatchError("profile_invalid", "the Design Model profile is unusable")
     body = max(r for _a, r in ordered)
-    limit = NECK_RATIO * body
-    if body <= 0 or ordered[-1][1] > limit:
+    top_axial, top_radius = ordered[-1]
+    if body <= 0 or top_radius > NECK_RATIO * body:
         raise NeckFinishMatchError(
             "no_narrow_neck",
             "the top of the Design Model is not clearly narrower than the body "
-            f"(top Ø {2 * ordered[-1][1]:.1f} mm vs body Ø {2 * body:.1f} mm): a wide-mouth "
-            "jar or a cap still on; no neck finish to match",
+            f"(top Ø {2 * top_radius:.1f} mm vs body Ø {2 * body:.1f} mm): a wide-mouth "
+            "jar or a wide closure still on; no neck finish to match",
         )
-    index = len(ordered) - 1
-    while index > 0 and ordered[index - 1][1] <= limit:
-        index -= 1
-    top = ordered[-1][0]
-    if index == 0:
-        raise NeckFinishMatchError("no_body", "the whole profile is narrow; no body to compare")
-    (a0, r0), (a1, r1) = ordered[index - 1], ordered[index]
-    start = a1 if r0 == r1 else a0 + (limit - r0) * (a1 - a0) / (r1 - r0)
-    crest = max(r for _a, r in ordered[index:])
-    return NeckEnvelope(2 * crest, top - start, 2 * body)
+    neck = [top_radius]
+    for index in range(len(ordered) - 2, -1, -1):
+        axial, radius = ordered[index]
+        reference = statistics.median(neck)
+        limit = reference + max(STEP_MM, STEP_RATIO * reference)
+        if radius > limit:
+            # the median, not the max: the fitted profile is smooth (no thread detail) and the
+            # last samples before the step can already sit on a shoulder cone
+            crest = statistics.median(neck)
+            if crest > NECK_RATIO * body:
+                break
+            # the neck ends where the profile first leaves the neck radius (a cone starts
+            # widening well before it is a full step wider)
+            edge = crest + EDGE_RATIO * (limit - reference)
+            below = next(j for j in range(len(ordered) - 2, index - 1, -1) if ordered[j][1] > edge)
+            (a0, r0), (a1, r1) = ordered[below], ordered[below + 1]
+            start = a1 - (edge - r1) * (a1 - a0) / (r0 - r1) if r0 != r1 else a1
+            return NeckEnvelope(2 * crest, top_axial - start, 2 * body, scale_state)
+        neck.append(radius)
+    raise NeckFinishMatchError(
+        "no_narrow_neck", "no support ring or shoulder found under a narrow neck"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +160,7 @@ class FinishMatch:
             **context,
             "method": METHOD,
             "provenance": "DERIVED_FROM_FITTED_DESIGN_MODEL",
-            "scale_state": "METRIC_UNVERIFIED",
+            "scale_state": self.envelope.scale_state,
             "catalogue_source": "OWNER_ENTERED",
             "standard_table_embedded": False,
             "status": self.status,
@@ -123,9 +182,11 @@ class FinishMatch:
                 for finish, dt, dh, score in self.ranked
             ],
         }
-        record["record_sha256"] = hashlib.sha256(
-            json.dumps(record, sort_keys=True).encode()
-        ).hexdigest()
+        try:
+            canonical = json.dumps(record, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise NeckFinishMatchError("record_invalid", f"record context: {error}") from error
+        record["record_sha256"] = hashlib.sha256(canonical.encode()).hexdigest()
         return record
 
 
@@ -145,7 +206,9 @@ def match_neck_finish(
             "no finishes in the catalogue: enter the finishes you use from their datasheets",
         )
     if not (math.isfinite(scale_uncertainty) and 0 <= scale_uncertainty < 0.5):
-        raise NeckFinishMatchError("uncertainty_invalid", "scale uncertainty must be 0-0.5")
+        raise NeckFinishMatchError(
+            "uncertainty_invalid", "scale uncertainty must be at least 0 and under 0.5"
+        )
     tol_t = max(MIN_TOLERANCE_T_MM, 2 * scale_uncertainty * envelope.t_diameter_mm)
     tol_h = max(MIN_TOLERANCE_H_MM, 2 * scale_uncertainty * envelope.h_height_mm)
     ranked = sorted(

@@ -5,10 +5,15 @@ envelope and the ranking, not that a real bottle carries a given finish."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
+
 import pytest
 
 from packlab_core.neck_finish_match import (
     CatalogueFinish,
+    NeckEnvelope,
     NeckFinishMatchError,
     match_neck_finish,
     neck_envelope,
@@ -16,7 +21,31 @@ from packlab_core.neck_finish_match import (
 
 # body Ø70 up to 155 mm, steep shoulder, neck Ø28 crest from 156 to 175 mm
 BOTTLE = [(0, 35), (155, 35), (156, 14), (170, 14), (175, 13)]
-CROSSING = 155 + (35 - 0.75 * 35) / (35 - 14)  # where the shoulder passes 0.75 x body
+CROSSING = 156 - 0.25 / 21  # shoulder passes the neck median (14) + 0.25 x the 1 mm step
+
+
+def _dense(radius_at, top: float = 175.0, step: float = 0.5) -> list[tuple[float, float]]:
+    return [(i * step, radius_at(i * step)) for i in range(int(top / step) + 1)]
+
+
+def _ringed(z: float) -> float:  # Ø70 body, 20 mm cone shoulder, Ø40 base, Ø33 ring, Ø28 neck
+    if z < 130:
+        return 35.0
+    if z < 150:
+        return 35 - (z - 130) * 15 / 20
+    if z < 155:
+        return 20.0
+    if z < 157:
+        return 16.5  # support ring Ø33
+    return 14.0  # neck Ø28 up to 175 (H = 18 above the ring)
+
+
+def _cone(z: float) -> float:  # Ø70 body, conical shoulder straight into a Ø28 neck at 157
+    if z < 120:
+        return 35.0
+    if z < 157:
+        return 35 - (z - 120) * 21 / 37
+    return 14.0
 
 
 def _finish(name: str, t: float, h: float) -> CatalogueFinish:
@@ -60,19 +89,68 @@ def test_scale_uncertainty_widens_the_tolerance() -> None:
     assert match_neck_finish(envelope, catalogue, scale_uncertainty=0.03).status == "matched"
 
 
+def test_a_support_ring_ends_the_neck_and_is_not_taken_as_the_crest() -> None:
+    envelope = neck_envelope(_dense(_ringed))
+    assert envelope.t_diameter_mm == pytest.approx(28.0)
+    assert envelope.h_height_mm == pytest.approx(18.0, abs=0.2)
+    # a catalogue entry at the ring diameter must not win
+    catalogue = [_finish("Finish A", 28.0, 18.0), _finish("Ring sized", 33.0, 20.0)]
+    result = match_neck_finish(envelope, catalogue)
+    assert result.status == "matched" and result.ranked[0][0].name == "Finish A"
+
+
+def test_a_conical_shoulder_ends_the_neck_where_it_starts_widening() -> None:
+    envelope = neck_envelope(_dense(_cone))
+    assert envelope.t_diameter_mm == pytest.approx(28.0)
+    assert envelope.h_height_mm == pytest.approx(18.0, abs=0.6)
+    result = match_neck_finish(envelope, [_finish("Finish A", 28.0, 18.0)])
+    assert result.status == "matched"
+
+
+def test_the_seal_recomputes_and_bad_context_is_refused() -> None:
+    record = match_neck_finish(neck_envelope(BOTTLE), [_finish("Finish A", 28, 19)]).as_dict(
+        design_model_revision_id="dm-1"
+    )
+    body = {k: v for k, v in record.items() if k != "record_sha256"}
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    assert record["record_sha256"] == digest
+    with pytest.raises(NeckFinishMatchError, match="record_invalid"):
+        match_neck_finish(neck_envelope(BOTTLE), [_finish("Finish A", 28, 19)]).as_dict(
+            note=math.nan
+        )
+
+
 @pytest.mark.parametrize(
-    ("points", "catalogue", "code"),
+    ("points", "catalogue", "code", "options"),
     [
-        ([(0, 30), (100, 30)], [_finish("Finish A", 28, 19)], "no_narrow_neck"),  # wide jar
-        ([(0, 10), (100, 10)], [_finish("Finish A", 28, 19)], "no_narrow_neck"),
-        ([(0, 10)], [_finish("Finish A", 28, 19)], "profile_invalid"),
-        (BOTTLE, [], "catalogue_empty"),
+        ([(0, 30), (100, 30)], [_finish("Finish A", 28, 19)], "no_narrow_neck", {}),  # wide jar
+        ([(0, 10)], [_finish("Finish A", 28, 19)], "profile_invalid", {}),
+        ([(0, 35), (100, -14)], [_finish("Finish A", 28, 19)], "profile_invalid", {}),
+        ([(0, 35), (100, 14, 1)], [_finish("Finish A", 28, 19)], "profile_invalid", {}),
+        ([(0, 35), ("x", 14)], [_finish("Finish A", 28, 19)], "profile_invalid", {}),
+        (BOTTLE, [_finish("Finish A", 28, 19)], "scale_not_metric", {"scale_state": "RELATIVE"}),
+        (BOTTLE, [], "catalogue_empty", {}),
     ],
 )
-def test_refusals_are_typed(points, catalogue, code) -> None:
+def test_refusals_are_typed(points, catalogue, code, options) -> None:
     with pytest.raises(NeckFinishMatchError) as refused:
-        match_neck_finish(neck_envelope(points), catalogue)
+        match_neck_finish(neck_envelope(points, **options), catalogue)
     assert refused.value.code == code
+
+
+@pytest.mark.parametrize("uncertainty", [-0.01, 0.5, math.nan])
+def test_a_bad_uncertainty_is_refused(uncertainty) -> None:
+    with pytest.raises(NeckFinishMatchError, match="uncertainty_invalid"):
+        match_neck_finish(
+            neck_envelope(BOTTLE), [_finish("A", 28, 19)], scale_uncertainty=uncertainty
+        )
+
+
+def test_a_relative_envelope_cannot_be_built_directly() -> None:
+    with pytest.raises(NeckFinishMatchError, match="scale_not_metric"):
+        NeckEnvelope(28, 19, 70, "RELATIVE")
+    with pytest.raises(NeckFinishMatchError, match="profile_invalid"):
+        NeckEnvelope(math.nan, 19, 70)
 
 
 @pytest.mark.parametrize(("t", "h"), [(0, 19), (28, float("nan")), (True, 19), ("28", 19)])
