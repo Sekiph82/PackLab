@@ -205,7 +205,7 @@ TURKISH: dict[str, str] = {
         "Tartımdan iç hacim: kayıtlı sonuç okunamıyor."
     ),
     # PL-0488 (b) neck finish against the owner's own catalogue
-    "Neck finish…": "Ağız ölçüsü (boyun)…",
+    "Match neck to catalogue…": "Boynu kataloğumla eşleştir…",
     "Neck finish": "Ağız ölçüsü (boyun)",
     "matching the neck": "boyun eşleştiriliyor",
     "Neck finish: the stored result is unreadable.": ("Ağız ölçüsü: kayıtlı sonuç okunamıyor."),
