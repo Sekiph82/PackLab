@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -47,6 +49,7 @@ BAR_SETTING = "calibration/mat_bar_measured_mm"
 STEP_FILTER = "STEP (*.step *.stp)"
 _DESIGN_COLOR = "design"
 OWN_DENSITY = "Own density"
+NECK_CATALOGUE_SETTING = "neck/finish_catalogue"  # per user, never in the project
 
 
 def ask_weighing(parent: QWidget) -> dict[str, Any] | None:
@@ -123,6 +126,106 @@ def _weighing_text(record: dict[str, Any]) -> str:
         mismatch=float(record["mismatch"]),
     )
     return "\n".join([text, *(f"⚠ {item}" for item in record.get("warnings", ()))])
+
+
+NECK_COLUMNS = ("name", "t_diameter_mm", "h_height_mm", "source")
+
+
+def ask_neck_catalogue(parent: QWidget, rows: list[dict[str, Any]]) -> list[dict[str, str]] | None:
+    """The owner's own neck finishes (name, T, H, source) from their datasheets (PL-0488 b).
+
+    PackLab embeds no finish standard; the rows are kept per user, not in the project."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(tr("Neck finish"))
+    form = QFormLayout(dialog)
+    form.addRow(
+        WrapLabel(
+            tr(
+                "Enter the neck finishes you use, copied from their datasheets: T is the thread "
+                "outside diameter, H the height from the top of the neck down to the support "
+                "ring or shoulder, both in mm. The saved Design Model's neck is matched against "
+                "them; the result is derived from the fit, never measured."
+            )
+        )
+    )
+    table = QTableWidget(len(rows) + 3, len(NECK_COLUMNS))
+    table.setObjectName("packlab.measure.neck-catalogue")
+    table.setHorizontalHeaderLabels(
+        [tr("Name"), tr("T (mm)"), tr("H (mm)"), tr("Source (datasheet)")]
+    )
+    for row, item in enumerate(rows):
+        for column, key in enumerate(NECK_COLUMNS):
+            table.setItem(row, column, QTableWidgetItem(str(item.get(key, ""))))
+    add = QPushButton(tr("Add row"))
+    add.clicked.connect(lambda: table.insertRow(table.rowCount()))
+    form.addRow(table)
+    form.addRow(add)
+    buttons = QDialogButtonBox(
+        QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+    )
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    dialog.resize(640, 360)
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return None
+    return [
+        {
+            key: (cell.text().strip() if (cell := table.item(row, column)) else "")
+            for column, key in enumerate(NECK_COLUMNS)
+        }
+        for row in range(table.rowCount())
+    ]
+
+
+def _neck_catalogue(rows: list[dict[str, str]]) -> list[Any]:
+    """Owner rows -> CatalogueFinish; blank rows are skipped, a bad row is refused."""
+    from packlab_core.neck_finish_match import CatalogueFinish, NeckFinishMatchError
+
+    finishes = []
+    for row in rows:
+        if not any(str(row.get(key, "")).strip() for key in NECK_COLUMNS):
+            continue
+        name = str(row.get("name", "")).strip()
+        try:
+            t, h = (float(str(row.get(key, "")).replace(",", ".")) for key in NECK_COLUMNS[1:3])
+        except ValueError:
+            raise NeckFinishMatchError(
+                "catalogue_entry_invalid", f"{name or '?'}: T and H must be numbers in mm"
+            ) from None
+        finishes.append(CatalogueFinish(name, t, h, str(row.get("source", "")).strip()))
+    if not finishes:
+        raise NeckFinishMatchError(
+            "catalogue_empty",
+            "no finishes in the catalogue: enter the finishes you use from their datasheets",
+        )
+    return finishes
+
+
+def _neck_text(record: dict[str, Any]) -> str:
+    candidates = record["candidates"]
+    best = candidates[0]
+    head = tr(
+        "Neck finish (DERIVED from the fitted Design Model, not measured): T {t:.1f} mm, "
+        "H {h:.1f} mm"
+    ).format(t=float(record["neck_t_diameter_mm"]), h=float(record["neck_h_height_mm"]))
+    if record["status"] == "matched":
+        tail = tr("matches {name} (T {dt:+.1f} mm, H {dh:+.1f} mm)").format(
+            name=best["name"], dt=float(best["delta_t_mm"]), dh=float(best["delta_h_mm"])
+        )
+    elif record["status"] == "ambiguous":
+        tail = tr("ambiguous: {first} or {second}; check the neck with a caliper").format(
+            first=best["name"], second=candidates[1]["name"]
+        )
+    else:
+        tail = tr(
+            "no finish in your catalogue within ±{tt:.1f} mm T / ±{th:.1f} mm H; nearest {name}"
+        ).format(
+            tt=float(record["tolerance_t_mm"]),
+            th=float(record["tolerance_h_mm"]),
+            name=best["name"],
+        )
+    return f"{head}: {tail}"
 
 
 def _display(points: np.ndarray) -> tuple[tuple[float, float, float], ...]:
@@ -346,6 +449,11 @@ class MeasureDesignView(QWidget):
             tr("Interior from weighing…"), "weighing", self.interior_from_weighing
         )
         self._ask_weighing: Callable[[QWidget], dict[str, Any] | None] = ask_weighing
+        # PL-0488 (b): neck finish of the saved Design Model against the owner's catalogue.
+        self.neck_button = button(tr("Neck finish…"), "neck-finish", self.neck_finish_match)
+        self._ask_neck_catalogue: Callable[
+            [QWidget, list[dict[str, Any]]], list[dict[str, str]] | None
+        ] = ask_neck_catalogue
         self.project_design = WrapLabel("")
         self.project_design.setObjectName("packlab.measure.project-design")
         self.project_design.setWordWrap(True)
@@ -385,6 +493,7 @@ class MeasureDesignView(QWidget):
         design_form.addRow(self.closure_hint)
         design_form.addRow(self.step_button)
         design_form.addRow(self.weighing_button)
+        design_form.addRow(self.neck_button)
 
         controls = QWidget()
         column = QVBoxLayout(controls)
@@ -514,6 +623,12 @@ class MeasureDesignView(QWidget):
                 references += "\n" + _weighing_text(weighing)
             except (KeyError, TypeError, ValueError):
                 references += "\n" + tr("Interior from weighing: the stored result is unreadable.")
+        neck = manager.neck_finish()
+        if neck is not None and neck.get("design_model_revision_id") == record["revision_id"]:
+            try:
+                references += "\n" + _neck_text(neck)
+            except (KeyError, IndexError, TypeError, ValueError):
+                references += "\n" + tr("Neck finish: the stored result is unreadable.")
         self.project_design.setText(
             f"Project Design Model (current): {record['revision_id'][:34]}… "
             f"H {float(size.get('height', 0)):.2f} × {section}"
@@ -673,6 +788,7 @@ class MeasureDesignView(QWidget):
         self.fit_button.setEnabled(not fitting)
         self.step_button.setEnabled(True)  # refuses with a reason when nothing is saved
         self.weighing_button.setEnabled(True)  # likewise
+        self.neck_button.setEnabled(True)  # likewise
         if fitting:  # nothing may change what is being fitted, or save over it, meanwhile
             for widget in (
                 self.isolate_button,
@@ -685,6 +801,7 @@ class MeasureDesignView(QWidget):
                 self.closure_button,
                 self.step_button,
                 self.weighing_button,
+                self.neck_button,
                 self.height_mm,
                 self.diameter_mm,
                 self.depth_mm,
@@ -893,6 +1010,94 @@ class MeasureDesignView(QWidget):
             return _weighing_text(result)
 
         return self._background(label, tr("computing the interior"), work, done)
+
+    def neck_finish_match(self) -> bool:
+        """Match the saved Design Model's neck against the owner's finishes (PL-0488 b).
+
+        The Body's Design Model when one is linked, else the project's current one; its
+        revolved profile gives T and H (no standard table is embedded). Computed on a worker
+        thread; the catalogue is kept per user in the settings."""
+        label, manager = tr("Neck finish"), self.project_manager
+        if getattr(manager, "current", None) is None:
+            self.status.setText(f"{label}: {tr('open a project first')}")
+            return False
+        try:
+            body = manager.part_design_model("body")
+            selected = body or manager.selected_design_model()
+        except Exception as error:
+            self.status.setText(f"{label} failed: {error}")
+            return False
+        if selected is None:
+            self.status.setText(f"{label}: {tr('save a Design Model revision first')}")
+            return False
+        record, document = selected
+        revision_id = str(record["revision_id"])
+        source = "body_part" if body is not None else "selected_design_model"
+        try:
+            stored = json.loads(str(self.settings.value(NECK_CATALOGUE_SETTING, "[]") or "[]"))
+        except ValueError:
+            stored = []
+        rows = self._ask_neck_catalogue(
+            self,
+            [item for item in stored if isinstance(item, dict)] if isinstance(stored, list) else [],
+        )
+        if rows is None:
+            return False
+        try:
+            finishes = _neck_catalogue(rows)
+        except ValueError as error:
+            self.status.setText(f"{label} failed: {error}")
+            return False
+        self.settings.setValue(
+            NECK_CATALOGUE_SETTING,
+            json.dumps(
+                [
+                    {
+                        "name": item.name,
+                        "t_diameter_mm": item.t_diameter_mm,
+                        "h_height_mm": item.h_height_mm,
+                        "source": item.source,
+                    }
+                    for item in finishes
+                ]
+            ),
+        )
+
+        def work() -> dict[str, Any]:
+            from packlab_core.neck_finish_match import (
+                NeckFinishMatchError,
+                match_neck_finish,
+                neck_envelope,
+            )
+
+            from .design_workbench import load_design_model_session
+
+            session = load_design_model_session(json.dumps(document).encode("utf-8"))
+            profile = session.profile
+            if profile is None:
+                raise NeckFinishMatchError(
+                    "profile_not_revolved",
+                    "the Design Model is an oval or flat section loft with no round neck profile",
+                )
+            start, end = profile.domain
+            count = max(2, int((end - start) / 0.5) + 1)  # every 0.5 mm, both ends included
+            samples = (
+                profile.evaluate(start + (end - start) * i / (count - 1)) for i in range(count)
+            )
+            envelope = neck_envelope(
+                [(sample.axial, sample.radius) for sample in samples],
+                scale_state=session.model.scale_state,
+            )
+            return match_neck_finish(envelope, finishes).as_dict(
+                design_model_revision_id=revision_id, design_model_source=source
+            )
+
+        def done(result: dict[str, Any]) -> str:
+            manager.record_neck_finish(result)
+            self.refresh_project_design()
+            return _neck_text(result)
+
+        return self._background(label, tr("matching the neck"), work, done)
 
     def show_part(self, label: str | None, has_cloud: bool = True) -> None:
         """Name the selected project part on the load button (None: latest build)."""

@@ -1385,6 +1385,47 @@ class ProjectManager:
         next_state["interior_weighing"] = record
         return self.commit_edit(next_state, expected_revision=self.metadata.revision)
 
+    def neck_finish(self) -> dict[str, Any] | None:
+        """Latest neck finish match (PL-0488 b); DERIVED from the fitted Design Model."""
+        if self.layout is None:
+            return None
+        _, state = self._read_authority(self.layout)
+        value = state.get("neck_finish_match")
+        return value if isinstance(value, dict) else None
+
+    def record_neck_finish(self, record: dict[str, Any]) -> ProjectMetadata:
+        """Store a sealed neck finish match against the owner's own finish catalogue."""
+        from packlab_core.neck_finish_match import METHOD
+
+        if self.layout is None or self.metadata is None:
+            raise ProjectError("no project is open")
+        _, state = self._read_authority(self.layout)
+        revisions = state.get("design_model_revisions")
+        numbers = ("neck_t_diameter_mm", "neck_h_height_mm", "tolerance_t_mm", "tolerance_h_mm")
+        unsealed = {key: value for key, value in record.items() if key != "record_sha256"}
+        if (
+            record.get("method") != METHOD
+            or record.get("provenance") != "DERIVED_FROM_FITTED_DESIGN_MODEL"
+            or record.get("status") not in ("matched", "ambiguous", "no_match")
+            or not any(
+                isinstance(item, dict)
+                and item.get("revision_id") == record.get("design_model_revision_id")
+                for item in (revisions if isinstance(revisions, list) else [])
+            )
+            or not all(
+                type(record.get(key)) in (int, float) and math.isfinite(record[key])
+                for key in numbers
+            )
+            or not isinstance(record.get("candidates"), list)
+            or not record["candidates"]
+            or record.get("record_sha256")
+            != hashlib.sha256(json.dumps(unsealed, sort_keys=True).encode()).hexdigest()
+        ):
+            raise ProjectError("neck finish record is invalid")
+        next_state = dict(state)
+        next_state["neck_finish_match"] = record
+        return self.commit_edit(next_state, expected_revision=self.metadata.revision)
+
     # ------------------------------------------------------------ undo / redo (PL-0456)
 
     def _open_history(self) -> None:

@@ -204,6 +204,37 @@ TURKISH: dict[str, str] = {
     "Interior from weighing: the stored result is unreadable.": (
         "Tartımdan iç hacim: kayıtlı sonuç okunamıyor."
     ),
+    # PL-0488 (b) neck finish against the owner's own catalogue
+    "Neck finish…": "Ağız ölçüsü (boyun)…",
+    "Neck finish": "Ağız ölçüsü (boyun)",
+    "matching the neck": "boyun eşleştiriliyor",
+    "Neck finish: the stored result is unreadable.": ("Ağız ölçüsü: kayıtlı sonuç okunamıyor."),
+    "T (mm)": "T (mm)",
+    "H (mm)": "H (mm)",
+    "Source (datasheet)": "Kaynak (teknik föy)",
+    "Add row": "Satır ekle",
+    "Enter the neck finishes you use, copied from their datasheets: T is the thread "
+    "outside diameter, H the height from the top of the neck down to the support "
+    "ring or shoulder, both in mm. The saved Design Model's neck is matched against "
+    "them; the result is derived from the fit, never measured.": (
+        "Kullandığınız ağız ölçülerini teknik föylerinden girin: T diş dış çapı, H boyun "
+        "üstünden destek halkasına ya da omuza kadar olan yükseklik, ikisi de mm. Kayıtlı "
+        "Design Model'in boynu bunlarla eşleştirilir; sonuç fitten türetilir, ölçülmez."
+    ),
+    "Neck finish (DERIVED from the fitted Design Model, not measured): T {t:.1f} mm, "
+    "H {h:.1f} mm": (
+        "Ağız ölçüsü (fit edilmiş Design Model'den TÜRETİLMİŞ, ölçülmedi): T {t:.1f} mm, "
+        "H {h:.1f} mm"
+    ),
+    "matches {name} (T {dt:+.1f} mm, H {dh:+.1f} mm)": (
+        "{name} ile eşleşiyor (T {dt:+.1f} mm, H {dh:+.1f} mm)"
+    ),
+    "ambiguous: {first} or {second}; check the neck with a caliper": (
+        "belirsiz: {first} ya da {second}; boynu kumpasla kontrol edin"
+    ),
+    "no finish in your catalogue within ±{tt:.1f} mm T / ±{th:.1f} mm H; nearest {name}": (
+        "kataloğunuzda ±{tt:.1f} mm T / ±{th:.1f} mm H içinde ağız yok; en yakını {name}"
+    ),
     "Own density": "Kendi yoğunluğum",
     "Density": "Yoğunluk",
     "Empty mass": "Boş ağırlık",
