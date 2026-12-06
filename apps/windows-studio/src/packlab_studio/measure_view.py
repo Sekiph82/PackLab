@@ -1016,7 +1016,8 @@ class MeasureDesignView(QWidget):
 
         The Body's Design Model when one is linked, else the project's current one; its
         revolved profile gives T and H (no standard table is embedded). Computed on a worker
-        thread; the catalogue is kept per user in the settings."""
+        thread; the catalogue is kept per user in the settings as soon as its rows are valid,
+        even when the match is then refused, so the owner never types it twice."""
         label, manager = tr("Neck finish"), self.project_manager
         if getattr(manager, "current", None) is None:
             self.status.setText(f"{label}: {tr('open a project first')}")
