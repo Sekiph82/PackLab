@@ -232,3 +232,31 @@ def test_a_badly_fitting_base_slice_does_not_set_the_depth() -> None:
     assert fit.classification is SectionShapeClass.OVAL
     assert fit.width == pytest.approx(62.0, abs=0.6)
     assert fit.depth == pytest.approx(34.0, abs=0.6)
+
+
+@pytest.mark.parametrize("neck", [3.0, 4.0])
+def test_a_small_noisy_neck_stays_observed(neck) -> None:
+    """The slice gate has a 1 mm floor: 0.5 mm scan noise on a 6-8 mm neck is not a bad fit
+    (without the floor every neck slice was dropped and the neck took the shoulder size)."""
+    fit = fit_oval_sections(bottle(31.0, 17.0, 2.0, neck=neck, noise=0.5))
+    assert fit.neck_diameter == pytest.approx(2 * neck, abs=1.0)
+
+
+def _with_handle(cloud: np.ndarray, z0: float, z1: float) -> np.ndarray:
+    tube = np.array(
+        [
+            (50 + 4 * math.cos(t), 4 * math.sin(t), z)
+            for z in np.linspace(z0, z1, 60)
+            for t in np.linspace(0, math.tau, 30, endpoint=False)
+        ]
+    )
+    turn = math.radians(30)
+    rotation = np.array([[math.cos(turn), -math.sin(turn)], [math.sin(turn), math.cos(turn)]])
+    tube[:, :2] = tube[:, :2] @ rotation.T + (3, -2)
+    return np.vstack([cloud, tube])
+
+
+def test_a_handle_over_many_side_sections_is_refused_not_interpolated_over() -> None:
+    with pytest.raises(OvalFitRefusal) as refused:
+        fit_oval_sections(_with_handle(bottle(31.0, 17.0, 2.0), 30.0, 60.0))
+    assert refused.value.code == "section_not_round_or_oval"
