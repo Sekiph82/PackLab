@@ -1,4 +1,4 @@
-"""PL-0488 (b): Measure & Design "Neck finish…" on the saved Design Model.
+"""PL-0488 (b): Measure & Design "Match neck to catalogue…" on the saved Design Model.
 
 Synthetic bottle profile (60 mm body, 24 mm neck 14 mm tall over a support ring) and a
 made-up owner catalogue: passing proves the wiring and the record, not physical accuracy.

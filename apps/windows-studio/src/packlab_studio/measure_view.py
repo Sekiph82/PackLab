@@ -450,7 +450,9 @@ class MeasureDesignView(QWidget):
         )
         self._ask_weighing: Callable[[QWidget], dict[str, Any] | None] = ask_weighing
         # PL-0488 (b): neck finish of the saved Design Model against the owner's catalogue.
-        self.neck_button = button(tr("Neck finish…"), "neck-finish", self.neck_finish_match)
+        self.neck_button = button(
+            tr("Match neck to catalogue…"), "neck-finish", self.neck_finish_match
+        )
         self._ask_neck_catalogue: Callable[
             [QWidget, list[dict[str, Any]]], list[dict[str, str]] | None
         ] = ask_neck_catalogue
