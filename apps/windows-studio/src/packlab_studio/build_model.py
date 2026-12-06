@@ -93,8 +93,8 @@ RING_MOSTLY_ROUND_DEG = 270.0  # a ring can end once it has gone this far round
 # --estimate-roi 0: OpenMVS's automatic region of interest is a box around most sparse
 # points (mostly the mat), and the dense cloud is cropped to it. On the owner's 81-photo
 # scan (2026-12-06) the High box cut the cap off flat (dense top 0.295 vs sparse 0.326 of
-# the camera distance, ~20 mm); fusing the same depth maps without it gave 0.328 and kept
-# the cap. The object is isolated from the mat later, so nothing is cropped here.
+# the camera distance, ~20 mm); densifying the same scene again without it (which also
+# drops the ROI weighting of the neighbour views) gave 0.328 and kept the cap. The object is isolated from the mat later, so nothing is cropped here.
 NO_ROI = ("--estimate-roi", "0")
 DENSIFY_ARGS = {
     "fast": ("--resolution-level", "1", "--max-resolution", "750", *NO_ROI),
