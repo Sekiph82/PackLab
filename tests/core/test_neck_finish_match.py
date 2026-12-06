@@ -199,3 +199,25 @@ def test_a_narrow_closure_left_on_does_not_match_the_neck_finish() -> None:
         [_finish("Finish A", 28.0, 18.0)],
     )
     assert result.status == "no_match"
+
+
+@pytest.mark.parametrize(("drop_mm", "count"), [(0.5, 2), (1.0, 3)])
+def test_a_top_bead_wider_than_the_neck_keeps_the_full_finish_height(drop_mm, count) -> None:
+    profile = _dense(_ringed)
+    beaded = [
+        (a, r + drop_mm) if i >= len(profile) - count else (a, r)
+        for i, (a, r) in enumerate(profile)
+    ]
+    envelope = neck_envelope(beaded, scale_state=ScaleState.METRIC_UNVERIFIED)
+    assert envelope.h_height_mm == pytest.approx(18.0, abs=0.2)
+    assert envelope.t_diameter_mm == pytest.approx(28.0, abs=0.6)
+
+
+@pytest.mark.parametrize("seed", range(100))
+def test_noise_never_cuts_the_finish_short(seed) -> None:
+    import random
+
+    rng = random.Random(seed)
+    noisy = [(a, r + rng.gauss(0, 0.15)) for a, r in _dense(_ringed)]
+    envelope = neck_envelope(noisy, scale_state=ScaleState.METRIC_UNVERIFIED)
+    assert envelope.h_height_mm == pytest.approx(18.0, abs=0.8)

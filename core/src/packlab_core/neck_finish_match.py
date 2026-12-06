@@ -138,7 +138,15 @@ def neck_envelope(
             # the neck ends where the profile first leaves the neck radius (a cone starts
             # widening well before it is a full step wider)
             edge = crest + max(EDGE_RATIO * (limit - reference), NOISE_SIGMAS * noise)
-            below = next(j for j in range(len(ordered) - 2, index - 1, -1) if ordered[j][1] > edge)
+            # search up from the step (never down from the top: a top bead or noisy top
+            # samples above the edge would cut the finish short)
+            below = index
+            while below + 1 < len(ordered) and ordered[below + 1][1] > edge:
+                below += 1
+            if below + 1 == len(ordered):
+                raise NeckFinishMatchError(
+                    "no_narrow_neck", "the neck never settles under the ring or shoulder"
+                )
             (a0, r0), (a1, r1) = ordered[below], ordered[below + 1]
             start = a1 - (edge - r1) * (a1 - a0) / (r0 - r1)  # r0 > edge >= r1
             return NeckEnvelope(2 * crest, top_axial - start, 2 * body)
