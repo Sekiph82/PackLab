@@ -76,6 +76,7 @@ def test_the_bottle_neck_matches_the_owner_finish_and_the_catalogue_is_kept(
 ) -> None:
     manager, saved = _project(tmp_path, monkeypatch, bottle=True)
     view = _view(manager, tmp_path, CATALOGUE)
+    assert view.neck_button.text() == "Match neck to catalogue…"  # not 'Neck finish / closure…'
     assert view.neck_finish_match(), view.status.text()
 
     record = manager.neck_finish()
