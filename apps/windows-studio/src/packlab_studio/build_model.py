@@ -90,9 +90,15 @@ RING_MOSTLY_ROUND_DEG = 270.0  # a ring can end once it has gone this far round
 # alone changes nothing: 500 px is under OpenMVS's --min-resolution 640.) Owner scan
 # 2026-11-27: 750 px densified in 8 min vs 13 min and kept the 35-40 mm cap; 500 px
 # took about as long and widened the measured base slice by 5 mm.
+# --estimate-roi 0: OpenMVS's automatic region of interest is a box around most sparse
+# points (mostly the mat), and the dense cloud is cropped to it. On the owner's 81-photo
+# scan (2026-12-06) the High box cut the cap off flat (dense top 0.295 vs sparse 0.326 of
+# the camera distance, ~20 mm); fusing the same depth maps without it gave 0.328 and kept
+# the cap. The object is isolated from the mat later, so nothing is cropped here.
+NO_ROI = ("--estimate-roi", "0")
 DENSIFY_ARGS = {
-    "fast": ("--resolution-level", "1", "--max-resolution", "750"),
-    "high": ("--resolution-level", "1"),
+    "fast": ("--resolution-level", "1", "--max-resolution", "750", *NO_ROI),
+    "high": ("--resolution-level", "1", *NO_ROI),
 }
 # Without RefineMesh (which decimates, ~370k faces on the 81-photo scan) the raw ~2M-face
 # ReconstructMesh surface made TextureMesh take 35 min; Fast decimates it to this size.

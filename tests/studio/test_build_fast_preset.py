@@ -115,6 +115,7 @@ def test_fast_plan_matches_pair_list_densifies_lower_and_skips_refine(monkeypatc
     stages["dense-point-cloud"].execute(_context([]))
     densify = commands["dense-point-cloud"][0]
     assert densify[densify.index("--max-resolution") + 1] == "750"
+    assert densify[densify.index("--estimate-roi") + 1] == "0"  # never crop the cap off
 
     stages["mesh-reconstruction"].execute(_context([]))
     mesh = commands["mesh-reconstruction"][0]
@@ -150,6 +151,7 @@ def test_high_quality_plan_is_the_original_pipeline(monkeypatch, tmp_path) -> No
     densify = commands["dense-point-cloud"][0]
     assert densify[densify.index("--resolution-level") + 1] == "1"
     assert "--max-resolution" not in densify
+    assert densify[densify.index("--estimate-roi") + 1] == "0"  # never crop the cap off
     assert commands["mesh-refinement"][0][0].endswith("refine_mesh.exe")
     stages["mesh-reconstruction"].execute(_context([]))
     assert "--target-face-num" not in commands["mesh-reconstruction"][0]
