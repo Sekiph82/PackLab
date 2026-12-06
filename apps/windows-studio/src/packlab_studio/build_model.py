@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -19,6 +20,7 @@ import threading
 import time
 import uuid
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field, replace
@@ -73,12 +75,17 @@ BUILD_PRESET = "studio-cpu-v1"  # High quality: the original pipeline
 BUILD_QUALITIES = {"fast": "studio-cpu-fast-v1", "high": BUILD_PRESET}
 DEFAULT_BUILD_QUALITY = "fast"
 # Fast pair list: the iOS guide takes about RING_SIZE photos per height ring in capture
-# order (owner scan 2026-11-27: rings of 16-17 photos), so the adjacent-ring partner of a
-# photo is index +/- RING_SIZE, give or take one.
-# ponytail: ring size is a calibration knob for the current guide; read it from the package
-# if the guide ever records rings.
+# order (owner scan 2026-11-27: rings of 16-17 photos). When the package carries the ARKit
+# camera poses the rings and wedges come from the camera azimuths (a ring with an extra
+# photo no longer shifts every later pairing); without poses the adjacent-ring partner of
+# a photo is index +/- RING_SIZE, give or take one.
 FAST_MATCH_OVERLAP = 12
 RING_SIZE = 16
+ADJACENT_RING_PARTNERS = 3  # nearest-azimuth photos paired in the ring above
+RING_CLOSE_DEG = 50.0  # photos of one ring this close in azimuth are paired (ring wrap)
+ADJACENT_RING_MAX_DEG = 60.0  # ... and ring-above partners no further round than this
+MIN_POSED_PHOTOS = 8
+RING_MOSTLY_ROUND_DEG = 270.0  # a ring can end once it has gone this far round
 # 2000 px photos: level 1 gives 1000 px depth maps; Fast caps them at 750 px. (Level 2
 # alone changes nothing: 500 px is under OpenMVS's --min-resolution 640.) Owner scan
 # 2026-11-27: 750 px densified in 8 min vs 13 min and kept the 35-40 mm cap; 500 px
@@ -149,7 +156,10 @@ def determinism(
         "build_quality": quality,
         "matching": (
             f"pair list: capture-order overlap {FAST_MATCH_OVERLAP} + quadratic, "
-            f"ring closure and adjacent rings (ring size {RING_SIZE})"
+            "ring closure and adjacent rings: from the ARKit camera azimuths when every "
+            f"photo has a pose and the capture goes round (wrap within {RING_CLOSE_DEG:g} deg, "
+            f"{ADJACENT_RING_PARTNERS} nearest within {ADJACENT_RING_MAX_DEG:g} deg in the ring "
+            f"above), else fixed rings of {RING_SIZE}; the matching log names the one used"
             if fast
             else "exhaustive"
         ),
@@ -216,13 +226,14 @@ def canonicalize_image_ids(database: Path) -> None:
                 )
 
 
-def fast_match_pairs(count: int) -> list[tuple[int, int]]:
+def fast_match_pairs(count: int, azimuths: Sequence[float] | None = None) -> list[tuple[int, int]]:
     """Image index pairs (capture order) for the Fast preset, i < j, sorted.
 
     Neighbours within FAST_MATCH_OVERLAP, quadratic jumps beyond it (like COLMAP's
     sequential matcher), the wrap-around of each height ring, and the same azimuth wedge
-    in the adjacent ring (index +/- RING_SIZE). No vocabulary tree is bundled, so there is
-    no loop detection.
+    in the adjacent ring. ``azimuths`` (camera azimuth in degrees per image, capture order)
+    gives the rings and wedges; without it rings are RING_SIZE photos (index +/- RING_SIZE).
+    No vocabulary tree is bundled, so there is no loop detection.
     """
     pairs: set[tuple[int, int]] = set()
     for i in range(count):
@@ -232,6 +243,10 @@ def fast_match_pairs(count: int) -> list[tuple[int, int]]:
             if step > FAST_MATCH_OVERLAP:
                 pairs.add((i, i + step))
             step *= 2
+    if fast_ring_source(count, azimuths) == "pose":
+        pairs.update(_ring_pairs_from_azimuths(list(azimuths or ())))
+        return sorted(pairs)
+    for i in range(count):
         pairs.update((i, j) for j in range(i + RING_SIZE - 1, i + RING_SIZE + 2) if j < count)
         start = i - i % RING_SIZE
         for k in (1, 2):  # ring closure: the last photos of a ring meet its first ones
@@ -239,6 +254,128 @@ def fast_match_pairs(count: int) -> list[tuple[int, int]]:
             if i < j < count:
                 pairs.add((i, j))
     return sorted(pairs)
+
+
+def fast_ring_source(count: int, azimuths: Sequence[float] | None) -> str:
+    """ "pose" when every photo has an azimuth and the capture goes at least most of the way
+    round (a turntable with a fixed camera or a short arc would put every photo in one ring
+    and make Fast exhaustive), else "fixed"."""
+    if azimuths is None or len(azimuths) != count or count < 2:
+        return "fixed"
+    turned = 0.0
+    for a, b in zip(azimuths, azimuths[1:], strict=False):
+        turned += (b - a + 180.0) % 360.0 - 180.0
+    return "pose" if abs(turned) >= RING_MOSTLY_ROUND_DEG else "fixed"
+
+
+def _angle(a: float, b: float) -> float:
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def capture_rings(azimuths: Sequence[float]) -> list[int]:
+    """Ring number per photo (capture order), in whichever direction the capture went round.
+
+    Owner scans (2026-11-27) start each new height ring with a near-duplicate of the last
+    wedge (azimuth step under half the usual one, or backwards) once the ring has gone most
+    of the way round; a ring that has turned a full wedge-less turn also ends."""
+    if not azimuths:
+        return []
+    unwrapped = [float(azimuths[0])]
+    for value in azimuths[1:]:
+        unwrapped.append(unwrapped[-1] + (value - unwrapped[-1] + 180.0) % 360.0 - 180.0)
+    sign = 1.0 if unwrapped[-1] >= unwrapped[0] else -1.0
+    steps = [sign * (b - a) for a, b in zip(unwrapped, unwrapped[1:], strict=False)]
+    forward = sorted(step for step in steps if step > 0)
+    usual = forward[len(forward) // 2] if forward else 360.0 / RING_SIZE
+    turn = 360.0 - usual / 2  # without a retake: the next ring's first photo, not the last wedge
+    rings, ring, start = [0], 0, unwrapped[0]
+    for index in range(1, len(unwrapped)):
+        gone = sign * (unwrapped[index - 1] - start)
+        if (gone >= RING_MOSTLY_ROUND_DEG and steps[index - 1] < 0.5 * usual) or sign * (
+            unwrapped[index] - start
+        ) >= turn:
+            ring, start = ring + 1, unwrapped[index]
+        rings.append(ring)
+    return rings
+
+
+def _ring_pairs_from_azimuths(azimuths: list[float]) -> set[tuple[int, int]]:
+    rings = capture_rings(azimuths)
+    members: dict[int, list[int]] = {}
+    for index, ring in enumerate(rings):
+        members.setdefault(ring, []).append(index)
+    pairs: set[tuple[int, int]] = set()
+    for ring, indices in members.items():
+        for i in indices:
+            pairs.update(
+                (i, j)
+                for j in indices
+                if j > i and _angle(azimuths[i], azimuths[j]) <= RING_CLOSE_DEG
+            )
+            above = members.get(ring + 1, [])
+            close = [j for j in above if _angle(azimuths[i], azimuths[j]) <= ADJACENT_RING_MAX_DEG]
+            nearest = sorted(close, key=lambda j: (_angle(azimuths[i], azimuths[j]), j))
+            pairs.update((min(i, j), max(i, j)) for j in nearest[:ADJACENT_RING_PARTNERS])
+    return pairs
+
+
+def capture_azimuths(package: Path) -> dict[str, float]:
+    """{"images/<file>": camera azimuth in degrees} from the ARKit poses in the package's
+    accepted records (joined to photos.json by sequence); {} when fewer than
+    MIN_POSED_PHOTOS photos have a tracked pose. The azimuth is that of the camera's viewing
+    direction in the horizontal plane (ARKit y is up; the transform is stored row-major), so
+    it needs no object centre: photos taken round the object step through 360 degrees."""
+    try:
+        with zipfile.ZipFile(package) as archive:
+            photos = json.loads(archive.read("metadata/photos.json")).get("photos")
+            paths = {
+                photo["sequence"]: photo["image_path"]
+                for photo in photos
+                if isinstance(photo.get("image_path"), str) and type(photo.get("sequence")) is int
+            }
+            directions: dict[str, tuple[float, float]] = {}
+            for name in archive.namelist():
+                if not name.startswith("metadata/accepted-records/") or not name.endswith(".json"):
+                    continue
+                record = json.loads(archive.read(name))
+                aligned = (record.get("poseBinding") or {}).get("aligned") or {}
+                sample = aligned.get("sample") or {}
+                transform = sample.get("transform")
+                if (  # one record without a usable pose only leaves that photo out
+                    aligned.get("status") != "available"
+                    or sample.get("tracking") != "normal"
+                    or type(record.get("sequence")) is not int
+                    or record["sequence"] not in paths
+                    or not isinstance(transform, list)
+                    or len(transform) != 16
+                    or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in transform)
+                ):
+                    continue
+                # camera +Z (row-major column 2) points from the object back to the camera
+                directions[paths[record["sequence"]]] = (float(transform[2]), float(transform[10]))
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, zipfile.BadZipFile):
+        return {}
+    if len(directions) < MIN_POSED_PHOTOS:
+        return {}
+    return {
+        path: math.degrees(math.atan2(z, x)) % 360.0
+        for path, (x, z) in directions.items()
+        if math.hypot(x, z) > 1e-6  # a camera looking straight down has no azimuth
+    }
+
+
+def _read_azimuths(path: Path, count: int) -> list[float] | None:
+    try:
+        values = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        isinstance(values, list)
+        and len(values) == count
+        and all(isinstance(v, (int, float)) and math.isfinite(v) for v in values)
+    ):
+        return [float(v) for v in values]
+    return None
 
 
 def capture_sequence(package: Path) -> dict[str, int]:
@@ -567,6 +704,17 @@ class ColmapOpenMvsBackend:
                 w / Path(item).relative_to(workspace_asset)
                 for item in sorted(context.job.inputs.image_asset_ids, key=order)
             ]
+            azimuth_of = cast(dict[str, float], facts.get("capture_azimuths") or {})
+            keys = [
+                Path(item).relative_to(inputs).as_posix()
+                for item in sorted(context.job.inputs.image_asset_ids, key=order)
+            ]
+            azimuth_list = out / "colmap/capture_azimuths.json"
+            azimuth_list.parent.mkdir(parents=True, exist_ok=True)
+            if keys and all(key in azimuth_of for key in keys):
+                azimuth_list.write_text(json.dumps([azimuth_of[k] for k in keys]), "utf-8")
+            else:
+                azimuth_list.unlink(missing_ok=True)  # no poses: Fast uses fixed rings
             for position, source in enumerate(sources):
                 suffix = source.suffix.lower()
                 name = f"{position:04d}_{working_image_name(source)}"
@@ -616,10 +764,21 @@ class ColmapOpenMvsBackend:
                 names = sorted(path.name for path in images.glob("*"))  # capture order
                 pair_list = out / "colmap/match_pairs.txt"
                 pair_list.parent.mkdir(parents=True, exist_ok=True)
+                azimuths = _read_azimuths(out / "colmap/capture_azimuths.json", len(names))
+                fast_pairs = fast_match_pairs(len(names), azimuths)
                 pair_list.write_text(
-                    "".join(f"{names[i]} {names[j]}\n" for i, j in fast_match_pairs(len(names))),
-                    encoding="utf-8",
+                    "".join(f"{names[i]} {names[j]}\n" for i, j in fast_pairs), encoding="utf-8"
                 )
+                if fast_ring_source(len(names), azimuths) == "pose":
+                    sizes = Counter(capture_rings(azimuths or []))
+                    ring_note = (
+                        "rings from the ARKit camera azimuths, "
+                        + "/".join(str(sizes[r]) for r in sorted(sizes))
+                        + " photos"
+                    )
+                else:
+                    ring_note = f"fixed rings of {RING_SIZE} photos (no usable poses)"
+                pair_note = f"\nFast pair list: {len(fast_pairs)} pairs, {ring_note}\n"
                 matcher = ("matches_importer", "--match_list_path", str(pair_list))
                 matcher += ("--match_type", "pairs")
             result = _run_commands(
@@ -645,6 +804,8 @@ class ColmapOpenMvsBackend:
                 ],
                 context.cancel,
             )
+            if fast:
+                result = replace(result, stdout=result.stdout + pair_note)
             return done("matching", result, {"database": database})
 
         def mapping(context: ReconstructionStageContext) -> ReconstructionStageExecution:
@@ -1076,6 +1237,7 @@ class BuildModelController(QObject):
             )
             working_set = workspaces.materialize_working_set(workspace)
             facts["capture_sequence"] = capture_sequence(layout.root / source_asset)
+            facts["capture_azimuths"] = capture_azimuths(layout.root / source_asset)
             if cancelled():
                 workspaces.cancel(workspace, "cancelled before start")
                 jobs.finish_cancel(job_id)
