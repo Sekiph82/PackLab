@@ -213,3 +213,22 @@ def test_a_stray_fragment_under_an_upright_base_is_not_read_as_lean() -> None:
     ]
     fit = fit_oval_sections(np.vstack([cloud, fragment]))
     assert fit.classification is SectionShapeClass.OVAL
+
+
+def test_a_badly_fitting_base_slice_does_not_set_the_depth() -> None:
+    """PL-0462: on a real build the base band merged with mat noise fitted at 5 mm RMS and
+    its half-minor (27 mm) became the overall depth (54 mm instead of about 34)."""
+    cloud = bottle(31.0, 17.0, 2.0)
+    rng = np.random.default_rng(5)
+    centre = np.median(cloud[:, :2], axis=0)
+    # ragged mat noise around the base: no clean outline, so its fit misses by several mm
+    theta, radius = rng.uniform(0, math.tau, 600), rng.uniform(20.0, 45.0, 600)
+    blob = np.c_[
+        centre[0] + radius * np.cos(theta),
+        centre[1] + radius * np.sin(theta),
+        rng.uniform(0.0, 3.0, 600),
+    ]
+    fit = fit_oval_sections(np.vstack([cloud, blob]))
+    assert fit.classification is SectionShapeClass.OVAL
+    assert fit.width == pytest.approx(62.0, abs=0.6)
+    assert fit.depth == pytest.approx(34.0, abs=0.6)

@@ -38,6 +38,9 @@ MIN_BODY_SLICES = 4
 ROUND_MIN_ASPECT = 0.95  # minor/major at or above: round
 RECTANGLE_MIN_EXPONENT = 2.6  # superellipse exponent at or above: rounded rectangle
 MAX_RELATIVE_RESIDUAL = 0.03  # median radial RMS / half-major on the body
+# One slice whose fit misses its points by more than this (radial RMS / half-major) is not
+# observed: a base merged with the mat or a stray blob must not set the overall size (PL-0462).
+MAX_SLICE_RESIDUAL = 0.10
 MAX_ORIENTATION_SPREAD_DEG = 10.0
 LEVEL_TOLERANCE_DEG = 0.5  # body-centre drift below this angle counts as upright
 MAX_TILT_DEG = 15.0  # a larger axis tilt is refused: the Scan Master base needs levelling
@@ -394,7 +397,11 @@ def _fit_slice(
         mask = np.abs(residual) <= max(3 * 1.4826 * mad, 0.3)
     ellipse = _superellipse(local[mask], a0, b0, exponents=(2.0,))
     coverage = _coverage(xy[mask], (cx, cy))
-    observed = coverage >= MIN_SLICE_COVERAGE and 0 < min(a, b)
+    observed = (
+        coverage >= MIN_SLICE_COVERAGE
+        and 0 < min(a, b)
+        and min(rms, ellipse[3]) <= MAX_SLICE_RESIDUAL * max(a, b)
+    )
     if frame is None and b > a:  # a squarer fit may swap which axis is longer
         a, b, angle = b, a, angle + math.pi / 2
     return SliceFit(
