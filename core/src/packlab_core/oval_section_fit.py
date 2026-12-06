@@ -10,7 +10,8 @@ module fits one section per height band in the Scan Master's base-levelled frame
 
 Per-slice parameters are re-expressed in one common orientation (circular mean of the
 major-axis angles), smoothed along the height (median of 3), and slices without enough
-evidence (holes, < ``MIN_SLICE_COVERAGE`` of the circumference) are interpolated and
+evidence (holes, < ``MIN_SLICE_COVERAGE`` of the circumference, or a fit missing its points
+by more than ``MAX_SLICE_RESIDUAL`` of the half-width) are interpolated and
 flagged, never invented beyond the observed height. Zones (base, body, shoulder, neck) come
 from the smoothed half-axes like the revolved profile zones. The shape is classified ROUND /
 OVAL / ROUNDED_RECTANGLE with the fixed thresholds below, or refused with a typed reason.
@@ -38,6 +39,13 @@ MIN_BODY_SLICES = 4
 ROUND_MIN_ASPECT = 0.95  # minor/major at or above: round
 RECTANGLE_MIN_EXPONENT = 2.6  # superellipse exponent at or above: rounded rectangle
 MAX_RELATIVE_RESIDUAL = 0.03  # median radial RMS / half-major on the body
+# One slice whose fit misses its points by more than this (radial RMS / half-major) is not
+# observed: a base merged with the mat or a stray blob must not set the overall size (PL-0462).
+MAX_SLICE_RESIDUAL = 0.10
+MIN_SLICE_RESIDUAL_MM = 1.0  # ... never stricter than this: small noisy necks stay observed
+# More than this fraction of the 20-80 % side slices failing their own fit (a handle, a
+# deep grip) is refused instead of being silently interpolated over.
+MAX_BAD_FIT_BODY_FRACTION = 0.25
 MAX_ORIENTATION_SPREAD_DEG = 10.0
 LEVEL_TOLERANCE_DEG = 0.5  # body-centre drift below this angle counts as upright
 MAX_TILT_DEG = 15.0  # a larger axis tilt is refused: the Scan Master base needs levelling
@@ -394,7 +402,11 @@ def _fit_slice(
         mask = np.abs(residual) <= max(3 * 1.4826 * mad, 0.3)
     ellipse = _superellipse(local[mask], a0, b0, exponents=(2.0,))
     coverage = _coverage(xy[mask], (cx, cy))
-    observed = coverage >= MIN_SLICE_COVERAGE and 0 < min(a, b)
+    observed = (
+        coverage >= MIN_SLICE_COVERAGE
+        and 0 < min(a, b)
+        and min(rms, ellipse[3]) <= max(MAX_SLICE_RESIDUAL * max(a, b), MIN_SLICE_RESIDUAL_MM)
+    )
     if frame is None and b > a:  # a squarer fit may swap which axis is longer
         a, b, angle = b, a, angle + math.pi / 2
     return SliceFit(
@@ -665,6 +677,13 @@ def _finish(
         slices.append(_fit_slice(band, float(z), rng, (centre, math.radians(orientation))))
         tick()
     observed = np.array([s.observed for s in slices])
+    bad_fit = np.array([not s.observed and s.coverage >= MIN_SLICE_COVERAGE for s in slices])
+    if int((bad_fit & middle).sum()) > MAX_BAD_FIT_BODY_FRACTION * int(middle.sum()):
+        raise OvalFitRefusal(
+            "section_not_round_or_oval",
+            f"{int((bad_fit & middle).sum())} of {int(middle.sum())} side sections between 20 "
+            "and 80 % of the height do not fit an oval (a handle, a grip or a noisy scan)",
+        )
     if int((observed & middle).sum()) < MIN_BODY_SLICES:
         raise OvalFitRefusal(
             "insufficient_observed_sections",
@@ -780,7 +799,8 @@ def _finish(
     notes = (
         [
             f"{int((~observed).sum())} of {slice_count} height slices had too little of the "
-            "circumference observed and were interpolated from their neighbours",
+            "circumference observed or did not fit an oval and were interpolated from their "
+            "neighbours",
         ]
         if (~observed).any()
         else []
