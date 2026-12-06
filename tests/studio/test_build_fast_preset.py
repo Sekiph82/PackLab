@@ -20,6 +20,7 @@ from packlab_studio.build_model import (
     capture_sequence,
     determinism,
     fast_match_pairs,
+    fast_ring_source,
 )
 
 ASSET = "working/reconstruction/r1"
@@ -244,6 +245,9 @@ def test_capture_azimuths_reads_the_arkit_view_direction(tmp_path) -> None:
     assert all(
         math.isclose(read[f"images/P{n:02d}.heic"], a, abs_tol=1e-6) for n, a in enumerate(azimuths)
     )
+    _posed_package(tmp_path / "one_missing.packscan", azimuths, drop=5)
+    partial = capture_azimuths(tmp_path / "one_missing.packscan")
+    assert len(partial) == 15 and "images/P05.heic" not in partial  # only that photo is out
     _posed_package(tmp_path / "few.packscan", azimuths[:7])
     assert capture_azimuths(tmp_path / "few.packscan") == {}
     assert capture_azimuths(tmp_path / "missing.packscan") == {}
@@ -268,5 +272,20 @@ def test_fast_plan_uses_the_pose_rings_only_when_every_photo_has_one(monkeypatch
     stages["matching"].execute(_context([]))
     args = commands["matching"][0]
     lines = Path(args[args.index("--match_list_path") + 1]).read_text("utf-8").splitlines()
-    assert len(lines) == len(fast_match_pairs(len(names), azimuths))
+    expected = [f"{names[i][:-4]} {names[j][:-4]}" for i, j in fast_match_pairs(84, azimuths)]
+    assert [" ".join(n.split("_", 1)[1][:-4] for n in line.split()) for line in lines] == expected
     assert len(lines) != len(fast_match_pairs(len(names)))
+
+
+def test_a_capture_that_does_not_go_round_keeps_the_fixed_rings() -> None:
+    turntable = [90.0] * 80  # fixed camera, object turning: every photo one azimuth
+    arc = [n * 4.0 for n in range(40)]  # a 156 degree arc
+    for azimuths in (turntable, arc):
+        assert fast_ring_source(len(azimuths), azimuths) == "fixed"
+        assert fast_match_pairs(len(azimuths), azimuths) == fast_match_pairs(len(azimuths))
+    assert fast_ring_source(84, _owner_like_azimuths()) == "pose"
+
+
+def test_without_retakes_the_rings_still_split_on_the_turn() -> None:
+    azimuths = [(n * 22.5) % 360.0 for n in range(80)]  # 5 clean rings of 16
+    assert capture_rings(azimuths) == [n // 16 for n in range(80)]
