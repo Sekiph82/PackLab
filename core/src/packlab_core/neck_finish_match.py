@@ -18,6 +18,8 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from .reconstruction import ScaleState
+
 METHOD = "fitted_neck_envelope_vs_owner_catalogue_v2"
 NECK_RATIO = 0.75  # the neck (and the top of the profile) must be under this x body radius
 STEP_MM = 1.0  # a radius this much over the neck's median ends the neck (ring or shoulder)
@@ -26,7 +28,8 @@ EDGE_RATIO = 0.25  # the neck ends where the radius first rises this fraction of
 MIN_TOLERANCE_T_MM = 0.8  # crest diameter: scan noise and the thread itself
 MIN_TOLERANCE_H_MM = 1.5  # finish height: where the support ring/shoulder starts is soft
 CLEAR_MARGIN = 0.5  # the runner-up must score this much worse for a single match
-SCALE_STATES = ("METRIC_UNVERIFIED", "METRIC_VERIFIED")  # RELATIVE units are refused
+NOISE_SIGMAS = 4.0  # the step and the neck edge stay this many noise sigmas (MAD) clear
+SEED_MM = 3.0  # the neck run starts from the samples this close to the top (a rounded lip)
 
 
 class NeckFinishMatchError(ValueError):
@@ -51,14 +54,8 @@ class NeckEnvelope:
     t_diameter_mm: float  # median neck diameter above the ring/shoulder (thread crest region)
     h_height_mm: float  # top of the profile down to the support ring or shoulder
     body_diameter_mm: float
-    scale_state: str = "METRIC_UNVERIFIED"
 
     def __post_init__(self) -> None:
-        if self.scale_state not in SCALE_STATES:
-            raise NeckFinishMatchError(
-                "scale_not_metric",
-                "the Design Model is in relative reconstruction units: set the scale first",
-            )
         if not all(
             _positive_mm(v) for v in (self.t_diameter_mm, self.h_height_mm, self.body_diameter_mm)
         ):
@@ -97,7 +94,7 @@ def _point(item: object) -> tuple[float, float]:
 
 
 def neck_envelope(
-    points: Sequence[tuple[float, float]], *, scale_state: str = "METRIC_UNVERIFIED"
+    points: Sequence[tuple[float, float]], *, scale_state: ScaleState
 ) -> NeckEnvelope:
     """``points``: (axial, radius) of the revolved body profile in mm, any order.
 
@@ -106,10 +103,12 @@ def neck_envelope(
     median neck diameter above that point, H the height from the top down to it. The
     profile must be the bottle without its closure: a closure narrower than 0.75 x body
     cannot be told apart from a neck and would be measured as one."""
-    if scale_state not in SCALE_STATES:
+    # A fitted Design Model is never metric-verified; anything but metric-unverified is refused.
+    if scale_state is not ScaleState.METRIC_UNVERIFIED:
         raise NeckFinishMatchError(
             "scale_not_metric",
-            "the Design Model is in relative reconstruction units: set the scale first",
+            f"the Design Model scale is {scale_state!s}, not metric-unverified mm: set the "
+            "scale from the mat first",
         )
     ordered = sorted(_point(item) for item in points)
     if len(ordered) < 2:
@@ -123,11 +122,13 @@ def neck_envelope(
             f"(top Ø {2 * top_radius:.1f} mm vs body Ø {2 * body:.1f} mm): a wide-mouth "
             "jar or a wide closure still on; no neck finish to match",
         )
-    neck = [top_radius]
-    for index in range(len(ordered) - 2, -1, -1):
+    seed = min(sum(a >= top_axial - SEED_MM for a, _r in ordered), len(ordered) - 1)
+    neck = [r for _a, r in ordered[len(ordered) - seed :]]
+    for index in range(len(ordered) - seed - 1, -1, -1):
         axial, radius = ordered[index]
         reference = statistics.median(neck)
-        limit = reference + max(STEP_MM, STEP_RATIO * reference)
+        noise = 1.4826 * statistics.median(abs(r - reference) for r in neck)
+        limit = reference + max(STEP_MM, STEP_RATIO * reference, NOISE_SIGMAS * noise)
         if radius > limit:
             # the median, not the max: the fitted profile is smooth (no thread detail) and the
             # last samples before the step can already sit on a shoulder cone
@@ -136,11 +137,11 @@ def neck_envelope(
                 break
             # the neck ends where the profile first leaves the neck radius (a cone starts
             # widening well before it is a full step wider)
-            edge = crest + EDGE_RATIO * (limit - reference)
+            edge = crest + max(EDGE_RATIO * (limit - reference), NOISE_SIGMAS * noise)
             below = next(j for j in range(len(ordered) - 2, index - 1, -1) if ordered[j][1] > edge)
             (a0, r0), (a1, r1) = ordered[below], ordered[below + 1]
-            start = a1 - (edge - r1) * (a1 - a0) / (r0 - r1) if r0 != r1 else a1
-            return NeckEnvelope(2 * crest, top_axial - start, 2 * body, scale_state)
+            start = a1 - (edge - r1) * (a1 - a0) / (r0 - r1)  # r0 > edge >= r1
+            return NeckEnvelope(2 * crest, top_axial - start, 2 * body)
         neck.append(radius)
     raise NeckFinishMatchError(
         "no_narrow_neck", "no support ring or shoulder found under a narrow neck"
@@ -160,7 +161,7 @@ class FinishMatch:
             **context,
             "method": METHOD,
             "provenance": "DERIVED_FROM_FITTED_DESIGN_MODEL",
-            "scale_state": self.envelope.scale_state,
+            "scale_state": "METRIC_UNVERIFIED",
             "catalogue_source": "OWNER_ENTERED",
             "standard_table_embedded": False,
             "status": self.status,
