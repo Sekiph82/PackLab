@@ -24,3 +24,21 @@ SDK documents HeadPLUS V3 and JibPLUS layout axes pan, tilt, jib_pan, jib_tilt; 
 - Reuse iPhone capture result and quality gates, never advance on refusal or timeout. Physical hardware and iPhone tests remain required. Verify SDK commercial-use terms and exact supported hardware before procurement.
 
 Documentation only; no implementation or hardware validation claimed.
+
+
+## Open issues register (all OPEN; not validated)
+
+| ID | Unresolved issue | Required closure evidence |
+|---|---|---|
+| EDK-01 | Public vendor SDK source repository not located; commercial license and redistribution terms unverified | Vendor source link if available, written license confirmation and pinned package version |
+| EDK-02 | Exact JibPLUS/JibONE, HeadPLUS V3, HeadONE V2 and turntable firmware compatibility | Vendor confirmation and real Windows BLE discovery/control logs for selected models |
+| EDK-03 | Arbitrary absolute target positioning not documented in SDK 0.1.2 | Supported API or calibrated closed-loop/stored-pose approach; measured repeatability at all required platter positions |
+| EDK-04 | Coordinated independent control of platter, phone height and phone tilt; point mode limitation with turntable | Demonstrate all axes controlled from PackLab without manual Edelkrone app intervention; verify connection topology and settling |
+| EDK-05 | Mechanical reach at 10, 20, 30, 40, 50 and 90 degrees, including true overhead position | Physical rig measurements, framing, clearance, payload and collision checks across intended package sizes |
+| EDK-06 | 91-image recipe exact pose distribution | Inspect existing recipe and obtain owner confirmation of remaining poses; no invented angles or counts |
+| EDK-07 | BLE disconnect, timeout, reconnect, emergency stop and residual motion | Fault injection on real hardware; independent physical stop and safe re-home/recovery verified |
+| EDK-08 | End-to-end automatic iPhone trigger and capture acknowledgement on physical iPhone | Reuse PL-0429; verify real LAN, quality gates, per-pose acknowledgement, retries without duplicates and final delivery |
+| EDK-09 | Existing turntable transport is simulation-only; actual encoder semantics and calibration unknown | Implement vendor adapter; validate clockwise reference, homing, backlash, angle error and settled status against physical measurements |
+| EDK-10 | Full unattended 91-capture run not demonstrated | Real hardware run with pose/angle/height/capture audit logs, 91 accepted unique images, no manual motor control and successful handoff to existing PackLab pipeline |
+
+Resolve procurement-critical issues EDK-01 through EDK-05 and safety feasibility EDK-07 with vendor evidence before committing to hardware purchase where possible. Physical acceptance requires actual equipment. Do not mark any issue closed on simulation alone. No changes to existing iPhone integration, CPU optimization or reconstruction engine are requested. This register is documentation, not a claim of completed implementation.
