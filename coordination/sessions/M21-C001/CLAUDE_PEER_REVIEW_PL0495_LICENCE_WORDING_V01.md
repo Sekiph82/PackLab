@@ -59,3 +59,17 @@ Method: `git diff`, `git log`, `git show origin/main:<file>`, `grep -c '^- \[x\]
 - F1: TASKS.md restored to LF; diff vs origin/main is now 3 lines in TASKS.md and 1 line in each audit doc.
 - F2/F3: wording now says the LICENSE does not settle the Blender script guidance, and lists every open counsel item in register row 158, internal use included. The "only remaining gate" wording is removed.
 - F4: "planned for 2026-12-10" replaced with "date set by the owner".
+
+## V01-R1 verdict (reviewer, read-only; the builder committed 396a21a3 before this review, the reviewer did not commit)
+
+**PASS_WITH_FOLLOWUPS.** Scope: HEAD `396a21a3` vs `origin/main`.
+
+- F1 fixed: `TASKS.md` is LF on the diff (no CRLF churn). `git diff --stat origin/main...HEAD` shows 6 lines in TASKS.md, 1 line each in the two audit docs, and this review file. The `[x]` count is 456 on origin/main and 456 on HEAD; the `[ ]` count is 78 on both.
+- F2 fixed: "only remaining gate" is gone. The PL-0495 note, `PACKLAB_PROPOSED_BACKLOG.md` and `POVU_590_PACKLAB_AUDIT.md` now list the open counsel items, including for internal use. "before any distribution outside the organisation" no longer appears in the changed text.
+- F3 fixed: the wording is now "fall under" and "does not settle Blender's script guidance".
+- F4 fixed: the unsupported "2026-12-10" date is removed.
+
+Residual follow-ups (non-blocking, small):
+1. TASKS.md lines 925 and 929 (PL-0488, PL-0492) still end in CR, so the file has mixed line endings (2 CR lines, all others LF). Convert those two lines to LF.
+2. TASKS.md line 925 (PL-0488) reads "on a real bottle with the owner, with the owner (date set by the owner), and the A4 mat scale". The sentence is garbled; "with the owner" appears twice. Reword to "on a real bottle with the owner, on a date the owner sets, and the A4 mat scale".
+3. F5 (pre-existing `CLAUDE.md` count mismatch, 88 open / 439 checked) is unchanged and out of this PR's scope.
