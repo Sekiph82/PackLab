@@ -8,7 +8,7 @@ against the local rehearsal gate ERP (2026-12-04, see Limits).
 - Pin: `povu-ecosystem` 1.3.0, content_sha256 `683ff864…ab48a5`, ERP fa16a930 (contracts unchanged
   in 6b0dff2d). Vendored as `contracts/erp/povu-ecosystem-1.3.0/`; the 1.2.1 copy was replaced,
   as every earlier pin was (it stays in Git history). 1.3.0 is additive. The current pin is
-  1.5.0 (ERP 56b9aba2; 1.4.0 added the `product_barcode` entity and 1.5.0 its carton/pallet
+  1.6.0 (ERP 2ce2e06b; 1.6.0 added BOM, lot, stock and filling-target projections, 1.4.0 added the `product_barcode` entity and 1.5.0 its carton/pallet
   symbology for PL-0518); the two 1.3.0 commands are unchanged in it.
 - Route: `POST /api/v1/sync/commands`, service scope `commands.write`. The issuing person
   (`issued_by.user_id`, IdP subject) needs the ERP right `quality.create`.
