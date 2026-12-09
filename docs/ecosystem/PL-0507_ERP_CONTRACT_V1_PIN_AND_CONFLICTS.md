@@ -12,7 +12,7 @@ Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED
 | Source | `Sekiph82/fmcg-erp-system` 2ce2e06b |
 | Vendored copy | `contracts/erp/povu-ecosystem-1.6.0/` (`RELEASE.json` and `v1/` from ERP 2ce2e06b `contracts/` via `git archive`; ERP's `release.py` not vendored; PackLab's `release_hash` recomputes the pinned digest; 1.5.0 stays in Git history) |
 
-1.6.0 is additive (PL-0508): feed and snapshot entities `bom` (header: bom_code, bom_name, bom_type,
+1.6.0 is additive (PL-0508): new entity names `bom_line`, `lot` and `filling_target`; `bom` and `stock_balance` were already enum names and now carry published fields. `bom` (header: bom_code, bom_name, bom_type,
 product_id, base_qty, base_uom, expected_process_yield_pct, version_no, revision_no, is_default,
 lifecycle, effective_from/to), `bom_line` (own record per line, linked by data.bom_id: line_no,
 component_type, item_type, item_id, item_code, child_bom_id, required_qty, required_uom,
