@@ -201,7 +201,7 @@ For internal use on the owner's machines the current set works. Before any insta
 
 Inconsistency found: the Blender row in the register contradicts the code (a render path and a button exist).
 
-Status 2026-12-04 (PL-0495): the register's Blender row was corrected (optional owner-installed executable, separate process, never bundled; PackLab's Blender-API scripts covered by the top-level proprietary, internal-use `LICENSE` added in PR #118, 08aa05e0; the remaining gate is a counsel review against Blender's script guidance before any distribution outside the organisation). The PyTorch, SAM 2, VGGT, cryptography and segno rows were also brought in line with `uv.lock` and the source; no licence was cleared.
+Status 2026-12-04 (PL-0495): the register's Blender row was corrected (optional owner-installed executable, separate process, never bundled; PackLab's Blender-API scripts now fall under the top-level proprietary, internal-use `LICENSE` added in PR #118, 08aa05e0; the licence does not settle Blender's script guidance; the open counsel items in the register still apply, including for internal use: copyright holder and written grant to the using entity, whether handing builds over is conveying, the OpenMVS `ibfs` term and the `bpy` script review). The PyTorch, SAM 2, VGGT, cryptography and segno rows were also brought in line with `uv.lock` and the source; no licence was cleared.
 
 ## 7. Technical integration
 
