@@ -111,7 +111,7 @@ def _body(s: Callable[..., np.ndarray], *, under_lid: bool = False) -> Faces:
         "boss": s("box", 38.7, 44, -10, 10, 15, 45),
         "bottom": s("disc", 0, 40, 0),
     }
-    if under_lid:  # only what the seated lid leaves in view
+    if under_lid:  # neck up to the lid skirt; the 2 mm shoulder ring under the lid is left out (mostly shadowed)
         faces["neck"] = s("cyl", 35, 65, SEAT)
     else:
         faces["shoulder"] = s("disc", 35, 40, 65)

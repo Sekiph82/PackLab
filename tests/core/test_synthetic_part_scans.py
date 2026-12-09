@@ -134,7 +134,7 @@ def test_pl0484_closure_placed_on_body_at_the_known_seat(scans, merged) -> None:
     assert result.observed_seat_mm == pytest.approx(SEAT, abs=0.5)
     assert result.engaged_depth_mm == pytest.approx(ENGAGED_DEPTH, abs=0.5)
     assert result.interference_depth_mm < 0.5
-    # truth: in the parts' own frames the lid sits 67 mm up, tab over the boss
+    # truth: in the parts' own frames the lid sits 67 mm up, tab at the boss's azimuth
     lift = np.eye(4)
     lift[2, 3] = SEAT
     body_frame = merged["body"].alignments[0].matrix @ scans["body"].object_to_scan
