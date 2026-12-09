@@ -3,7 +3,30 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Current pin: 1.5.0 (2026-12-04)
+## Current pin: 1.6.0 (2026-12-09)
+
+| Field | Value |
+|---|---|
+| Version | `1.6.0` |
+| content_sha256 | `45ffcb341de84586280cf4bc29d632424fe4276df158f8b2d9a85f4e88a17bd4` |
+| Source | `Sekiph82/fmcg-erp-system` 2ce2e06b |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.6.0/` (`RELEASE.json` and `v1/` from ERP 2ce2e06b `contracts/` via `git archive`; ERP's `release.py` not vendored; PackLab's `release_hash` recomputes the pinned digest; 1.5.0 stays in Git history) |
+
+1.6.0 is additive (PL-0508): new entity names `bom_line`, `lot` and `filling_target`; `bom` and `stock_balance` were already enum names and now carry published fields. `bom` (header: bom_code, bom_name, bom_type,
+product_id, base_qty, base_uom, expected_process_yield_pct, version_no, revision_no, is_default,
+lifecycle, effective_from/to), `bom_line` (own record per line, linked by data.bom_id: line_no,
+component_type, item_type, item_id, item_code, child_bom_id, required_qty, required_uom,
+basis_type, wastage_pct, process_loss_pct, is_optional, critical_component; deleted line =
+tombstone), `lot` (lot_number, batch_number, manufacture/expiry date, is_quarantine, product or
+material, supplier), `stock_balance` (per warehouse/location/lot: on hand, reserved, available
+in the item's ERP unit, is_blocked; read-only, stock changes only via `stock.*` commands) and
+`filling_target` (profile, version, effective dates, bulk and SKU product, standard fill volume +
+unit, symmetric tolerance %, density g/ml, linked packaging BOM, active). No costs. Not in 1.6.0
+(ERP has no source): headspace/fill height, declared quantity, asymmetric tolerance and line /
+filler constraints. The generic projection (`erp_sync`) already stores every entity; no
+PackLab view reads the new entities yet.
+
+## Pin 1.5.0 (2026-12-04, superseded by 1.6.0)
 
 | Field | Value |
 |---|---|
