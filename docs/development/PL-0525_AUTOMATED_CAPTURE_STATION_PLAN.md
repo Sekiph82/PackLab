@@ -105,6 +105,12 @@ Rules kept from the existing code:
   (edelkrone and other items; open vendor questions marked), connection list, setup steps,
   searchable supported-camera table, the 81-shot recipe and capture format for the choice.
 - Guide only: no device control (that is PL-0531). Every text TR/EN.
+- As built (`packlab_studio/studio_setup_view.py`, route `studio-setup`, nav title "Studio Setup" / "Stüdyo Kurulumu" (the longer title widened the nav and overflowed 1280x720), first in SCAN):
+  iPhone/Camera choice; tabs Shopping list (open vendor questions marked "To confirm"),
+  Connections, numbered Setup steps (per choice), Recipe and capture format (from
+  `owner_recipe()` and `station_formats.capture_format`), Supported cameras (search + table with
+  source and retrieval date). Strings in `i18n.TURKISH`; tests for routing, choice, search and
+  Turkish entries. Owner real-app check pending.
 
 ### PL-0526 Rig kinematics and safe motion envelope
 - `rig_kinematics.py`: from jib geometry (pivot height, arm length, head offset; all measured
