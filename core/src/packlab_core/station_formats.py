@@ -22,6 +22,10 @@ CAMERA_LIST_RETRIEVED: Final = "2026-12-14"
 CAMERA_LIST_NOTE: Final = (
     "Listed by digiCamControl, not tested by PackLab. The source page lists Canon EOS M50 twice;"
     " it appears once here. Model names are as the source writes them (Sony alpha spelled out)."
+    " Not copied: Canon EOS M50 Mark II (missed when the list was taken; check the source) and"
+    " the source's non-Canon/Nikon/Sony cameras (GoPro, Xiaomi Yi, Panono, Ricoh Theta). The"
+    " source's 'Others' table is headed 'Only Wifi connection is supported*', so its models"
+    " are marked 'check' rather than USB."
 )
 
 
@@ -132,12 +136,24 @@ class SupportedCamera:
 
     @property
     def connection(self) -> str:
-        return "wifi" if self.make == "Sony" else "usb"
+        if self.make == "Sony":
+            return "wifi"
+        return "check" if self.name in _OTHERS_TABLE else "usb"
 
     @property
     def name(self) -> str:
         return f"{self.make} {self.model}"
 
+
+_OTHERS_TABLE: Final = frozenset(
+    {
+        "Canon G6",
+        "Nikon Coolpix L830",
+        "Nikon COOLPIX 5400",
+        "Nikon Coolpix S5300",
+        "Canon PowerShot G9",
+    }
+)
 
 # (make, model, flags) with flags = Control, Live view, Bulb, Record video (Y/N), as listed.
 _LISTED: Final = (

@@ -40,7 +40,8 @@ def test_supported_list_has_no_duplicates_and_every_entry_a_connection() -> None
     names = [camera.name for camera in SUPPORTED_CAMERAS]
     assert len(names) == len(set(names)) == 132
     assert CAMERA_LIST_SOURCE.startswith("https://digicamcontrol.com/")
-    assert {c.connection for c in SUPPORTED_CAMERAS} == {"usb", "wifi"}
+    assert {c.connection for c in SUPPORTED_CAMERAS} == {"usb", "wifi", "check"}
+    assert sum(c.connection == "check" for c in SUPPORTED_CAMERAS) == 5
     assert all(c.connection == "wifi" for c in SUPPORTED_CAMERAS if c.make == "Sony")
     assert all(c.control for c in SUPPORTED_CAMERAS)
     assert all(name.isascii() for name in names)

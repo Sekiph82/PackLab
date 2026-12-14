@@ -15,8 +15,8 @@ pose turned with ``turntable_sync.virtual_camera_to_world``). Priors are plannin
 unverified geometry (``mm_unverified``), never ground truth or Scan Master authority.
 
 Photo metadata: pixel size is read from the image header (PNG, JPEG); focal length, exposure,
-ISO and white balance are ``not_recorded`` unless the capture format supplies them
-(``operator``). EXIF reading is not implemented yet. photos.json is checked against its schema
+ISO and white balance are ``not_recorded`` unless the capture settings supply them and the
+operator confirmed they were set on the camera (``operator_confirmed: true``; then ``operator``). EXIF reading is not implemented yet. photos.json is checked against its schema
 before writing; non-finite numbers are refused. Turntable ``frame_index``/``frame_count`` run
 across all ring photos of the run (not per ring); a per-ring turntable mode is derived from
 ``ring_index``/``stop_index``, not copied from these fields.
@@ -148,6 +148,9 @@ def _measurement(settings: Mapping[str, object], key: str, unit: str) -> dict[st
     if value <= 0 or (unit in {"iso", "K"} and value != int(value)):
         raise StationPackageError("capture_setting_invalid", key)
     number: float | int = int(value) if unit in {"iso", "K"} else float(value)
+    if settings.get("operator_confirmed") is not True:
+        # Defaults or commanded values nobody confirmed on the camera: not a recorded value.
+        return {"status": "not_recorded"}
     return {"status": "available", "value": number, "unit": unit, "source": "operator"}
 
 
@@ -256,9 +259,15 @@ def write_station_package(
         )
         reported = record.platter_reported_deg
         if reported is not None:
-            if isinstance(reported, bool) or not math.isfinite(reported):
+            if (
+                isinstance(reported, bool)
+                or not isinstance(reported, (int, float))
+                or not math.isfinite(reported)
+            ):
                 raise StationPackageError("platter_angle_invalid", record.shot.label)
             reported = float(reported) % 360.0
+            if reported >= 360.0:  # -1e-17 % 360.0 == 360.0
+                reported = 0.0
         if not record.shot.top_down:
             events.append(
                 TurntableAngleEvent(

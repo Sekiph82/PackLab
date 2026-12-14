@@ -57,7 +57,12 @@ def test_owner_run_writes_a_valid_packscan_with_station_record(tmp_path: Path) -
         recipe=recipe,
         device=CAMERA,
         records=records,
-        settings={"iso": 100, "exposure_s": 0.008, "focal_length_mm": 50},
+        settings={
+            "iso": 100,
+            "exposure_s": 0.008,
+            "focal_length_mm": 50,
+            "operator_confirmed": True,
+        },
         target_height_mm=200.0,
         rig={"geometry_source": "SYNTHETIC"},
     )
@@ -197,8 +202,8 @@ def _small(tmp_path: Path):
 @pytest.mark.parametrize(
     ("settings", "code"),
     [
-        ({"white_balance_k": 500}, "photo_metadata_invalid"),
-        ({"iso": 2_000_000}, "photo_metadata_invalid"),
+        ({"white_balance_k": 500, "operator_confirmed": True}, "photo_metadata_invalid"),
+        ({"iso": 2_000_000, "operator_confirmed": True}, "photo_metadata_invalid"),
         ({"exposure_s": float("inf")}, "capture_setting_invalid"),
         ({"iso": 100.5}, "capture_setting_invalid"),
         ({"note": float("nan")}, "non_finite_value"),
@@ -257,3 +262,30 @@ def test_other_refusal_codes(tmp_path: Path) -> None:
     records[0].photo.path.unlink()  # type: ignore[union-attr]
     with pytest.raises(StationPackageError, match="photo_file_missing"):
         write_station_package(tmp_path / "x", capture_id="r", records=records, **base)
+
+
+def test_unconfirmed_defaults_are_not_recorded_as_values(tmp_path: Path) -> None:
+    from packlab_core.station_formats import CAMERA_FORMAT
+
+    recipe, records = _small(tmp_path)
+    package = write_station_package(
+        tmp_path / "d.packscan",
+        capture_id="run-f",
+        recipe=recipe,
+        device=CAMERA,
+        records=records,
+        settings=CAMERA_FORMAT.as_settings(),
+    )
+    photo = _read(package, "metadata/photos.json")["photos"][0]
+    assert photo["iso"] == {"status": "not_recorded"}
+    assert _read(package, "metadata/station.json")["capture_settings"]["iso"] == 100
+    confirmed = CAMERA_FORMAT.as_settings() | {"operator_confirmed": True}
+    package = write_station_package(
+        tmp_path / "c.packscan",
+        capture_id="run-f",
+        recipe=recipe,
+        device=CAMERA,
+        records=records,
+        settings=confirmed,
+    )
+    assert _read(package, "metadata/photos.json")["photos"][0]["iso"]["value"] == 100
