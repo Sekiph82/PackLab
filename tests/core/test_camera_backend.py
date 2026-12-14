@@ -66,7 +66,9 @@ def test_hot_folder_pairs_one_new_image_and_keeps_raw_beside_it(tmp_path: Path) 
     def trigger(watch: Path):
         def fire() -> None:
             counter["n"] += 1
-            (watch / f"IMG_{counter['n']:04d}.JPG").write_bytes(b"jpeg %d" % counter["n"])
+            (watch / f"IMG_{counter['n']:04d}.JPG").write_bytes(
+                b"\xff\xd8jpeg %d\xff\xd9" % counter["n"]
+            )
             (watch / f"IMG_{counter['n']:04d}.CR3").write_bytes(b"raw %d" % counter["n"])
 
         return fire
@@ -76,7 +78,9 @@ def test_hot_folder_pairs_one_new_image_and_keeps_raw_beside_it(tmp_path: Path) 
     second = camera.shoot("e10-s02", 5.0)
     assert first.path is not None and first.path.name == "001_e10-s01.jpg"
     assert first.raw_path is not None and first.raw_path.name == "001_e10-s01.cr3"
-    assert first.path.read_bytes() == b"jpeg 1" and second.path.read_bytes() == b"jpeg 2"
+    assert first.path.read_bytes().endswith(
+        b"jpeg 1\xff\xd9"
+    ) and second.path.read_bytes().endswith(b"jpeg 2\xff\xd9")
     assert (watch / "IMG_0001.JPG").exists()  # copied, never moved
     assert first.detail["source_file"] == "IMG_0001.JPG"
 
@@ -130,19 +134,19 @@ def test_digicamcontrol_trigger_runs_remote_capture_and_maps_failures() -> None:
         return SimpleNamespace(returncode=3)
 
     with pytest.raises(CameraRefusal, match="digicamcontrol_failed"):
-        digicamcontrol_trigger(Path("x.exe"), runner=failing)()
+        digicamcontrol_trigger(Path("C:/Tools/x.exe"), runner=failing)()
 
     def missing(args, **kwargs):
         raise FileNotFoundError(args[0])
 
     with pytest.raises(CameraRefusal, match="digicamcontrol_not_found"):
-        digicamcontrol_trigger(Path("x.exe"), runner=missing)()
+        digicamcontrol_trigger(Path("C:/Tools/x.exe"), runner=missing)()
 
     def slow(args, **kwargs):
         raise subprocess.TimeoutExpired(args, 20)
 
     with pytest.raises(CameraRefusal, match="digicamcontrol_timeout"):
-        digicamcontrol_trigger(Path("x.exe"), runner=slow)()
+        digicamcontrol_trigger(Path("C:/Tools/x.exe"), runner=slow)()
 
 
 def test_edelkrone_shutter_trigger_fires_the_head_signal() -> None:
@@ -202,3 +206,64 @@ def test_phone_remote_camera_waits_for_the_result_of_its_own_command(tmp_path: P
 
     with pytest.raises(CameraRefusal, match="phone_not_connected"):
         PhoneRemoteCamera(FakeHub(connected=False), "phone-1").prepare(CameraSession(tmp_path))
+
+
+JPEG = b"\xff\xd8 synthetic test bytes \xff\xd9"
+
+
+def test_hot_folder_refuses_a_stray_file_before_firing(tmp_path: Path) -> None:
+    watch, fired = tmp_path / "watch", []
+    watch.mkdir()
+    camera = HotFolderCamera(watch, trigger=lambda: fired.append(1), poll_s=0.01, stable_polls=1)
+    camera.prepare(CameraSession(tmp_path / "run"))
+    (watch / "LATE_0001.JPG").write_bytes(JPEG)  # late file from an earlier shot
+    with pytest.raises(CameraRefusal, match="unexpected_photo_before_trigger"):
+        camera.shoot("s2", 1.0)
+    assert fired == []
+
+
+def test_hot_folder_waits_for_a_complete_file_and_never_changes_originals(tmp_path: Path) -> None:
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    (watch / "OLD.JPG").write_bytes(JPEG)
+    calls = {"n": 0}
+
+    def sleeper(_s: float) -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:  # the camera finishes writing the file
+            (watch / "IMG.JPG").write_bytes(JPEG)
+
+    camera = HotFolderCamera(
+        watch,
+        trigger=lambda: (watch / "IMG.JPG").write_bytes(JPEG[:6]),  # half written
+        poll_s=0.01,
+        stable_polls=1,
+        sleeper=sleeper,
+    )
+    camera.prepare(CameraSession(tmp_path / "run"))
+    photo = camera.shoot("s1", 5.0)
+    assert photo.path is not None and photo.path.read_bytes() == JPEG
+    assert (watch / "IMG.JPG").read_bytes() == JPEG and (watch / "OLD.JPG").read_bytes() == JPEG
+    assert photo.detail["source_file"] == "IMG.JPG"
+
+
+def test_zero_byte_photo_times_out_and_run_folder_reuse_is_refused(tmp_path: Path) -> None:
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    camera = HotFolderCamera(
+        watch, trigger=lambda: (watch / "E.JPG").write_bytes(b""), poll_s=0.01, stable_polls=1
+    )
+    camera.prepare(CameraSession(tmp_path / "run"))
+    with pytest.raises(CameraRefusal, match="photo_missing"):
+        camera.shoot("s1", 0.2)
+    with pytest.raises(CameraRefusal, match="timeout_invalid"):
+        camera.shoot("s2", float("nan"))
+    fake = FakeCamera()
+    fake.prepare(CameraSession(tmp_path / "fake"))
+    fake.shoot("s1", 1.0)
+    with pytest.raises(CameraRefusal, match="run_folder_not_empty"):
+        FakeCamera().prepare(CameraSession(tmp_path / "fake"))
+    with pytest.raises(CameraRefusal, match="run_folder_is_watch_folder"):
+        HotFolderCamera(watch).prepare(CameraSession(watch))
+    with pytest.raises(CameraRefusal, match="digicamcontrol_path_not_absolute"):
+        digicamcontrol_trigger(Path("x.exe"))

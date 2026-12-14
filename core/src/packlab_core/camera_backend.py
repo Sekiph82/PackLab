@@ -97,6 +97,40 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _timeout(value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise CameraRefusal("timeout_invalid")
+    if not math.isfinite(value) or not 0.0 < value <= 600.0:
+        raise CameraRefusal("timeout_invalid")
+    return float(value)
+
+
+def _prepare_run_dir(run_dir: Path) -> None:
+    """A run folder starts empty of photos: a second prepare must never overwrite a run."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if any(
+        entry.suffix.lower() in IMAGE_EXTENSIONS + RAW_EXTENSIONS for entry in run_dir.iterdir()
+    ):
+        raise CameraRefusal("run_folder_not_empty", run_dir.name)
+
+
+def _image_complete(path: Path) -> bool:
+    """Cheap completeness check: a non-empty file whose format markers are both present."""
+    size = path.stat().st_size
+    if size == 0:
+        return False
+    suffix = path.suffix.lower()
+    with path.open("rb") as handle:
+        head = handle.read(8)
+        handle.seek(max(0, size - 12))
+        tail = handle.read()
+    if suffix in (".jpg", ".jpeg"):
+        return head[:2] == b"\xff\xd8" and tail.rstrip(b"\x00")[-2:] == b"\xff\xd9"
+    if suffix == ".png":
+        return head == b"\x89PNG\r\n\x1a\n" and tail[-8:-4] == b"IEND"
+    return size >= 64  # HEIC: no cheap end marker; size and the stable polls must do
+
+
 def _safe_stem(shot_id: str) -> str:
     keep = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in shot_id)
     return keep[:80] or "shot"
@@ -132,12 +166,13 @@ class FakeCamera:
         self.fail_on_shot: int | None = None  # 1-based, for fault tests
 
     def prepare(self, session: CameraSession) -> None:
-        session.run_dir.mkdir(parents=True, exist_ok=True)
+        _prepare_run_dir(session.run_dir)
         self._session, self._count = session, 0
 
     def shoot(self, shot_id: str, timeout_s: float) -> CapturedPhoto:
         if self._session is None:
             raise CameraRefusal("camera_not_prepared")
+        _timeout(timeout_s)
         self._count += 1
         if self.fail_on_shot == self._count:
             raise CameraRefusal("camera_refused", "injected")
@@ -199,18 +234,25 @@ class HotFolderCamera:
         return {
             entry.name: entry.stat().st_size
             for entry in self.watch_dir.iterdir()
-            if entry.is_file() and entry.suffix.lower() in IMAGE_EXTENSIONS + RAW_EXTENSIONS
+            if entry.is_file()
+            and entry.suffix.lower() in IMAGE_EXTENSIONS + RAW_EXTENSIONS
+            and not entry.name.startswith("._")  # macOS resource-fork companions
         }
 
     def prepare(self, session: CameraSession) -> None:
-        session.run_dir.mkdir(parents=True, exist_ok=True)
+        if session.run_dir.resolve() == self.watch_dir.resolve():
+            raise CameraRefusal("run_folder_is_watch_folder")
+        _prepare_run_dir(session.run_dir)
         self._seen = set(self._listing())  # files already there are never paired
         self._session, self._count = session, 0
 
     def shoot(self, shot_id: str, timeout_s: float) -> CapturedPhoto:
         if self._session is None:
             raise CameraRefusal("camera_not_prepared")
-        self._listing()  # never fire the camera into a folder that is gone
+        timeout_s = _timeout(timeout_s)
+        unseen = sorted(set(self._listing()) - self._seen)  # also: the folder must exist
+        if unseen:  # a late or stray file would be paired to this shot: stop instead
+            raise CameraRefusal("unexpected_photo_before_trigger", ",".join(unseen))
         if self._trigger is not None:
             try:
                 self._trigger()
@@ -231,7 +273,7 @@ class HotFolderCamera:
             else:
                 steady = 0
             last = listing
-            if images and steady >= self._stable:
+            if images and steady >= self._stable and _image_complete(self.watch_dir / images[0]):
                 break
             if self._clock() >= deadline:
                 raise CameraRefusal("photo_missing")
@@ -240,13 +282,18 @@ class HotFolderCamera:
         image = images[0]
         stem = Path(image).stem
         raws = [n for n in listing if Path(n).stem == stem and n != image]
+        if len(raws) > 1:
+            raise CameraRefusal("extra_photo", ",".join(sorted(raws)))
         stray = set(listing) - {image, *raws}
         if stray:
             raise CameraRefusal("extra_photo", ",".join(sorted(stray)))
         self._seen.update(listing)
         target_stem = f"{self._count:03d}_{_safe_stem(shot_id)}"
         target = self._session.run_dir / (target_stem + Path(image).suffix.lower())
+        source_sha = _sha256(self.watch_dir / image)
         shutil.copy2(self.watch_dir / image, target)
+        if _sha256(target) != source_sha:
+            raise CameraRefusal("copy_mismatch", image)
         raw_target = None
         if raws:
             raw = raws[0]
@@ -260,7 +307,8 @@ class HotFolderCamera:
             target.stat().st_size,
             time.time(),
             raw_path=raw_target,
-            detail={"source_file": image},
+            # captured_at above is when PackLab paired the file, not the camera's own time.
+            detail={"source_file": image, "captured_at_is": "pairing_time"},
         )
 
     def finish(self) -> None:
@@ -275,6 +323,8 @@ def digicamcontrol_trigger(
 ) -> Callable[[], None]:
     """Trigger for ``HotFolderCamera``: digiCamControl's remote ``/c capture`` (unverified)."""
     exe = Path(remote_cmd_exe)
+    if not exe.is_absolute():
+        raise CameraRefusal("digicamcontrol_path_not_absolute")
 
     def fire() -> None:
         try:
@@ -342,7 +392,7 @@ class PhoneRemoteCamera:
             command = self._hub.issue(self._device, "capture")
         except Exception as error:  # noqa: BLE001 - RemoteControlError and kin
             raise CameraRefusal(str(getattr(error, "code", "phone_issue_failed"))) from error
-        deadline = self._clock() + timeout_s
+        deadline = self._clock() + _timeout(timeout_s)
         while True:
             status = self._hub.status(self._device)
             result = None if status is None else status.last_result

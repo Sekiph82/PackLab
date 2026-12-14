@@ -196,6 +196,15 @@ for digiCamControl's `CameraControlRemoteCmd.exe /c capture` (command from its d
 not yet run on a camera), and PhoneRemote over PL-0429 (no file: the photo arrives with the
 phone package). EXIF/intrinsics reading and the per-run settings record move to PL-0529 (the
 package writer reads them from the files it writes).
+Review fixes: HotFolder refuses to fire while any unseen image is in the folder, waits for a
+complete file (JPEG/PNG end markers; HEIC by size and stable polls), re-hashes the copy against
+the source, refuses two RAWs, ignores macOS `._` files, and every backend refuses a run folder
+that already holds photos (resume is PL-0532's job) or equals the watch folder. Not done, by
+design or deferred: "TetheredCamera" is digiCamControl as a trigger plus HotFolder, not its own
+backend; pairing is by order with missing/extra refusals, not by EXIF time; `captured_at` is the
+pairing time (`detail.captured_at_is`); the per-shot quality verdict moves to PL-0530 (build
+checks); the phone result has no photo id, so matching phone photos to shots needs a photo id
+or sequence in the PL-0535 result protocol.
 
 Camera settings recorded per run (all backends): lens, focal length, aperture, ISO, shutter,
 white balance, focus mode (manual, locked after the first ring), image format (JPEG/HEIC for
