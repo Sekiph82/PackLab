@@ -81,6 +81,24 @@ Rules kept from the existing code:
   approach direction for backlash), top-down last. Same order rule as the phone (PL-0481).
 - Tests: count 81, order, angles, digest stability, refusal of bad recipes.
 
+- Code: `core/src/packlab_core/station_recipe.py`, contract `packlab.multi-ring-capture-recipe.v2`
+  (elevation angles); `multi_ring_capture_recipe.py` (v1, height fractions) is unchanged.
+
+### PL-0536 Station capture formats and supported cameras (owner request 2026-12-14)
+- One automatic capture format per device kind, used by the run and shown in the setup guide:
+  iPhone (main 1x lens, focus/exposure/white balance locked after the first shot, settle time
+  after each move) and camera (manual exposure, fixed aperture, ISO and white balance, manual
+  focus, shutter-signal hold for the edelkrone `fire_shutter()` fallback, settle time).
+- Supported cameras: the digiCamControl list (Canon and Nikon over USB, Sony over Wi-Fi only),
+  with source URL and retrieval date. Listed means listed by digiCamControl, not tested by PackLab.
+- Tests: formats complete for both kinds; list has no duplicates; every entry has a connection.
+
+### PL-0537 Studio Automated Studio Setup page (owner request 2026-12-14)
+- A guide page in the SCAN group, before Capture Station: iPhone or camera choice, shopping list
+  (edelkrone and other items; open vendor questions marked), connection list, setup steps,
+  searchable supported-camera table, the 81-shot recipe and capture format for the choice.
+- Guide only: no device control (that is PL-0531). Every text TR/EN.
+
 ### PL-0526 Rig kinematics and safe motion envelope
 - `rig_kinematics.py`: from jib geometry (pivot height, arm length, head offset; all measured
   on the real rig, entered once in a station profile) compute `jib_tilt`, `jib_pan`, head
@@ -222,7 +240,8 @@ No task here may be marked done on simulation alone where it claims hardware beh
 
 Dependencies: PL-0526 and PL-0527 need PL-0525; PL-0528 needs PL-0525; PL-0529 needs PL-0528;
 PL-0530 needs PL-0529; PL-0531 needs PL-0527..PL-0529; PL-0532 runs alongside PL-0527/PL-0531;
-PL-0535 needs PL-0528; PL-0533 needs the rig and PL-0527; PL-0534 needs all of them.
+PL-0535 needs PL-0528; PL-0536 needs PL-0525; PL-0537 needs PL-0536; PL-0533 needs the rig and
+PL-0527; PL-0534 needs all of them.
 
 ## 6. Open vendor questions (sent by the owner, answers pending)
 
