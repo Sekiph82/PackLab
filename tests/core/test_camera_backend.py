@@ -67,7 +67,7 @@ def test_hot_folder_pairs_one_new_image_and_keeps_raw_beside_it(tmp_path: Path) 
         def fire() -> None:
             counter["n"] += 1
             (watch / f"IMG_{counter['n']:04d}.JPG").write_bytes(
-                b"\xff\xd8jpeg %d\xff\xd9" % counter["n"]
+                b"\xff\xd8\xff\xdajpeg %d\xff\xd9" % counter["n"]
             )
             (watch / f"IMG_{counter['n']:04d}.CR3").write_bytes(b"raw %d" % counter["n"])
 
@@ -208,7 +208,7 @@ def test_phone_remote_camera_waits_for_the_result_of_its_own_command(tmp_path: P
         PhoneRemoteCamera(FakeHub(connected=False), "phone-1").prepare(CameraSession(tmp_path))
 
 
-JPEG = b"\xff\xd8 synthetic test bytes \xff\xd9"
+JPEG = b"\xff\xd8\xff\xda synthetic test bytes \xff\xd9"
 
 
 def test_hot_folder_refuses_a_stray_file_before_firing(tmp_path: Path) -> None:
@@ -267,3 +267,28 @@ def test_zero_byte_photo_times_out_and_run_folder_reuse_is_refused(tmp_path: Pat
         HotFolderCamera(watch).prepare(CameraSession(watch))
     with pytest.raises(CameraRefusal, match="digicamcontrol_path_not_absolute"):
         digicamcontrol_trigger(Path("x.exe"))
+
+
+def test_jpeg_cut_after_its_thumbnail_is_not_complete(tmp_path: Path) -> None:
+    from packlab_core.camera_backend import _image_complete
+
+    thumbnail = b"\xff\xd8\xff\xe1 exif \xff\xd8\xff\xda thumb \xff\xd9"
+    cut = tmp_path / "cut.jpg"
+    cut.write_bytes(thumbnail)
+    full = tmp_path / "full.jpg"
+    full.write_bytes(thumbnail + b" \xff\xda main scan \xff\xd9")
+    assert not _image_complete(cut) and _image_complete(full)
+
+
+def test_phone_timeout_is_checked_before_the_phone_shoots(tmp_path: Path) -> None:
+    issued = []
+
+    class Hub:
+        def issue(self, *_args):
+            issued.append(1)
+
+    camera = PhoneRemoteCamera(Hub(), "phone-1")
+    camera._session = CameraSession(tmp_path)  # prepared
+    with pytest.raises(CameraRefusal, match="timeout_invalid"):
+        camera.shoot("s1", float("nan"))
+    assert issued == []

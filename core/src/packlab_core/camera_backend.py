@@ -125,7 +125,15 @@ def _image_complete(path: Path) -> bool:
         handle.seek(max(0, size - 12))
         tail = handle.read()
     if suffix in (".jpg", ".jpeg"):
-        return head[:2] == b"\xff\xd8" and tail.rstrip(b"\x00")[-2:] == b"\xff\xd9"
+        if head[:2] != b"\xff\xd8" or tail.rstrip(b"\x00")[-2:] != b"\xff\xd9":
+            return False
+        # A file cut right after its embedded thumbnail also ends in FFD9: the main image
+        # must have its own scan data after the thumbnail's end.
+        data = path.read_bytes()
+        first_end, last_scan = data.find(b"\xff\xd9"), data.rfind(b"\xff\xda")
+        if data.count(b"\xff\xd8") > 1:  # embedded thumbnail: a scan must follow its end
+            return last_scan > first_end
+        return last_scan != -1
     if suffix == ".png":
         return head == b"\x89PNG\r\n\x1a\n" and tail[-8:-4] == b"IEND"
     return size >= 64  # HEIC: no cheap end marker; size and the stable polls must do
@@ -388,11 +396,12 @@ class PhoneRemoteCamera:
     def shoot(self, shot_id: str, timeout_s: float) -> CapturedPhoto:
         if self._session is None:
             raise CameraRefusal("camera_not_prepared")
+        timeout_s = _timeout(timeout_s)  # checked before the phone takes a photo
         try:
             command = self._hub.issue(self._device, "capture")
         except Exception as error:  # noqa: BLE001 - RemoteControlError and kin
             raise CameraRefusal(str(getattr(error, "code", "phone_issue_failed"))) from error
-        deadline = self._clock() + _timeout(timeout_s)
+        deadline = self._clock() + timeout_s
         while True:
             status = self._hub.status(self._device)
             result = None if status is None else status.last_result
