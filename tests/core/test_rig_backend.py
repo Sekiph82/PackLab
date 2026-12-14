@@ -145,7 +145,7 @@ def test_capture_station_flag_is_off_by_default_and_strict() -> None:
 PLATTER_STEP = MotionStep("platter", {"platter_deg": 90.0})
 
 
-def test_emergency_stop_requested_during_a_platter_move_latches_both_units() -> None:
+def test_emergency_stop_requested_as_a_platter_move_begins_latches_both_units() -> None:
     rig = _ready(_rig())
     original = rig.turntable.rotate_to
 
@@ -227,3 +227,27 @@ def test_blank_operator_id_is_refused() -> None:
         rig.execute(JIB_STEP)
     with pytest.raises(RigError, match="operator_id_invalid"):
         rig.acknowledge("   ")
+
+
+def test_a_pending_request_blocks_home_and_reset_clears_it() -> None:
+    rig = _rig()
+    rig.connect()
+    rig.request_emergency_stop()
+    with pytest.raises(RigError, match="emergency_stop"):
+        rig.home()
+    assert rig.state is RigState.ESTOP_LATCHED
+    rig.reset(rig.acknowledge("operator-1"))
+    rig.home()
+    rig.execute(JIB_STEP)  # no stale request fires
+
+
+def test_park_nan_and_control_characters_are_refused() -> None:
+    rig = _rig()
+    rig.connect()
+    with pytest.raises(RigError, match="arm_not_at_park"):
+        rig.home(park={"jib_tilt_deg": float("nan")})
+    rig.request_emergency_stop()
+    with pytest.raises(RigError):
+        rig.home()
+    with pytest.raises(RigError, match="operator_id_invalid"):
+        rig.acknowledge("op\u202eerator")

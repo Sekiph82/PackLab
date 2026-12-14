@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import os
 import random
+import re
 import secrets
 import threading
 from collections.abc import Iterator, Mapping
@@ -61,6 +62,9 @@ def capture_station_enabled(env: Mapping[str, str] | None = None) -> bool:
     if value not in {"true", "false"}:
         raise ConfigError(f"{CAPTURE_STATION_FLAG_ENV} must be 'true' or 'false'")
     return value == "true"
+
+
+_OPERATOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")  # as the turntable driver
 
 
 class RigState(StrEnum):
@@ -122,7 +126,7 @@ class StationRig:
     move_timeout_s: float = 60.0
     # A unit may report idle and off target before its move starts (move.to returns once the
     # commands are sent); position_error only counts readings after this grace period.
-    start_grace_s: float = 1.0
+    start_grace_s: float = 3.5  # SDK README: start 1.4 s after the command, 3.2 s with Stable Start
     turntable_stop_timeout_s: float = 3.0  # SDK stop() alone takes about 0.6-1.3 s
     state: RigState = RigState.DISCONNECTED
     homed: bool = False
@@ -180,6 +184,7 @@ class StationRig:
         is never driven there from an unknown pose, the operator parks it.
         """
         self._require_idle(require_homed=False)
+        self._honour_estop()
         with self._guard():
             result = self.turntable.home()
             if not result.ok:
@@ -189,7 +194,12 @@ class StationRig:
                 self._fault("arm_position_unknown")
             for key, wanted in (park or {}).items():
                 got = reading.pose.get(_ARM_AXES.get(key, key))
-                if got is None or abs(got - float(wanted)) > max(1.0, self.tolerance_deg):
+                wanted = float(wanted)
+                if (
+                    got is None
+                    or not math.isfinite(wanted)
+                    or abs(got - wanted) > max(1.0, self.tolerance_deg)
+                ):
                     raise RigError("arm_not_at_park", key)
         self.homed = True
         self._record("home", ok=True)
@@ -302,10 +312,10 @@ class StationRig:
     def acknowledge(self, operator_id: str) -> str:
         if self.state not in {RigState.FAULT, RigState.ESTOP_LATCHED}:
             raise RigError("nothing_to_acknowledge")
-        if not isinstance(operator_id, str) or not operator_id.strip() or len(operator_id) > 64:
+        if not isinstance(operator_id, str) or not _OPERATOR.fullmatch(operator_id):
             raise RigError("operator_id_invalid")
         self._token = secrets.token_hex(16)
-        self._record("acknowledge", operator=operator_id.strip())
+        self._record("acknowledge", operator=operator_id)
         return self._token
 
     def reset(self, token: str) -> None:
@@ -317,6 +327,7 @@ class StationRig:
             if not result.ok:
                 raise RigError("turntable_" + (result.reason_code or "reset_failed"))
         self._token, self.fault_code = None, None
+        self._estop_request.clear()  # a request answered by this reset must not fire later
         # Must home again; after a disconnect the arm has to be connected first.
         self.state = RigState.IDLE if self._linked else RigState.DISCONNECTED
         self.homed = False
