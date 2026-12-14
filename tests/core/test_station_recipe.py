@@ -14,6 +14,8 @@ from packlab_core.station_recipe import (
     owner_recipe,
 )
 
+PINNED_OWNER_DIGEST = "af64b943b91e5515a0ecb5f2bb7c30fc4e4aa761807abefb3be017aca8b8780f"
+
 
 def test_owner_recipe_is_81_shots_five_rings_of_sixteen_plus_top_down() -> None:
     recipe = owner_recipe()
@@ -98,3 +100,52 @@ def test_bad_start_angle_and_tampered_identity_are_refused() -> None:
     recipe = owner_recipe()
     with pytest.raises(StationRecipeError, match="recipe_identity_mismatch"):
         StationRecipe(recipe.recipe_id, (10.0, 20.0), 16)
+
+
+def test_recipe_digest_is_pinned() -> None:
+    # Changing this value changes every station recipe and shot id; bump the contract instead.
+    assert owner_recipe().recipe_id == "station-recipe:" + PINNED_OWNER_DIGEST
+
+
+def test_start_angles_wrap_into_zero_to_360() -> None:
+    tiny = StationRecipe.create(start_platter_deg=-1e-20)
+    assert tiny.start_platter_deg == 0.0
+    near = StationRecipe.create(start_platter_deg=359.9999999999)
+    assert all(0.0 <= s.platter_deg < 360.0 for s in near.shots())
+    back = StationRecipe.create(start_platter_deg=-22.5)
+    assert back.shots()[0].platter_deg == 337.5 and back.shots()[1].platter_deg == 0.0
+
+
+def test_recipe_without_top_down_has_eighty_shots() -> None:
+    recipe = StationRecipe.create(top_down=False)
+    assert recipe.shot_count == len(recipe.shots()) == 80
+    assert not any(s.top_down for s in recipe.shots())
+    assert recipe.recipe_id != owner_recipe().recipe_id
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"stops_per_ring": 8},
+        {"top_down": False},
+        {"start_platter_deg": 45.0},
+    ],
+)
+def test_tampering_any_field_is_refused(changed) -> None:
+    recipe = owner_recipe()
+    fields = {
+        "elevations_deg": recipe.elevations_deg,
+        "stops_per_ring": recipe.stops_per_ring,
+        "top_down": recipe.top_down,
+        "start_platter_deg": recipe.start_platter_deg,
+    }
+    fields.update(changed)
+    with pytest.raises(StationRecipeError, match="recipe_identity_mismatch"):
+        StationRecipe(recipe.recipe_id, **fields)
+
+
+def test_list_and_non_bool_inputs_get_their_own_codes() -> None:
+    with pytest.raises(StationRecipeError, match="ring_elevations_not_a_tuple"):
+        StationRecipe.create([10.0, 20.0], 16)  # type: ignore[arg-type]
+    with pytest.raises(StationRecipeError, match="top_down_invalid"):
+        StationRecipe.create(top_down=1)  # type: ignore[arg-type]

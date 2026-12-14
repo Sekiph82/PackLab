@@ -79,9 +79,9 @@ class StationRecipe:
     start_platter_deg: float = 0.0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.elevations_deg, tuple) or not (
-            1 <= len(self.elevations_deg) <= _MAX_RINGS
-        ):
+        if not isinstance(self.elevations_deg, tuple):
+            raise StationRecipeError("ring_elevations_not_a_tuple")
+        if not 1 <= len(self.elevations_deg) <= _MAX_RINGS:
             raise StationRecipeError("ring_count_out_of_bounds")
         normalized: list[float] = []
         for value in self.elevations_deg:
@@ -111,7 +111,7 @@ class StationRecipe:
             or not math.isfinite(start)
         ):
             raise StationRecipeError("start_platter_angle_invalid")
-        object.__setattr__(self, "start_platter_deg", float(start) % 360.0)
+        object.__setattr__(self, "start_platter_deg", _wrap(start))
         if self.recipe_id != "station-recipe:" + _digest(self._identity()):
             raise StationRecipeError("recipe_identity_mismatch")
 
@@ -131,7 +131,8 @@ class StationRecipe:
         ):
             raise StationRecipeError("start_platter_angle_invalid")
         if not isinstance(elevations_deg, tuple):
-            raise StationRecipeError("ring_count_out_of_bounds")
+            raise StationRecipeError("ring_elevations_not_a_tuple")
+        start = _wrap(start_platter_deg)
         identity = {
             "contract": STATION_RECIPE_CONTRACT,
             "elevations_deg": [
@@ -140,7 +141,7 @@ class StationRecipe:
             ],
             "stops_per_ring": stops_per_ring,
             "top_down": top_down,
-            "start_platter_deg": float(start_platter_deg) % 360.0,
+            "start_platter_deg": start,
             "angle_convention": ANGLE_CONVENTION,
         }
         try:
@@ -152,7 +153,7 @@ class StationRecipe:
             elevations_deg,
             stops_per_ring,
             top_down,
-            float(start_platter_deg) % 360.0,
+            start,
         )
 
     def _identity(self) -> dict[str, object]:
@@ -182,21 +183,19 @@ class StationRecipe:
                 f"{self.recipe_id}:{ordinal}:{ring}:{stop}".encode("ascii")
             ).hexdigest()
             shots.append(
-                StationShot(
-                    "station-shot:" + digest, ordinal, ring, stop, elevation, platter, top
-                )
+                StationShot("station-shot:" + digest, ordinal, ring, stop, elevation, platter, top)
             )
 
         for ring, elevation in enumerate(self.elevations_deg):
             for stop in range(self.stops_per_ring):
-                platter = (self.start_platter_deg + stop * self.platter_step_deg) % 360.0
-                add(ring, stop, elevation, round(platter, 9), False)
+                platter = _wrap(round(self.start_platter_deg + stop * self.platter_step_deg, 9))
+                add(ring, stop, elevation, platter, False)
         if self.top_down:
             add(
                 len(self.elevations_deg),
                 0,
                 TOP_DOWN_ELEVATION_DEG,
-                self.start_platter_deg,
+                _wrap(round(self.start_platter_deg, 9)),
                 True,
             )
         return tuple(shots)
@@ -220,6 +219,12 @@ class StationRecipe:
 def owner_recipe() -> StationRecipe:
     """The owner's 81-shot recipe: 5 rings (10-50 deg) x 16 platter stops + 1 top-down."""
     return StationRecipe.create()
+
+
+def _wrap(angle: float) -> float:
+    """Angle in [0, 360): float modulo can return 360.0 for tiny negatives."""
+    value = float(angle) % 360.0
+    return 0.0 if value >= 360.0 else value
 
 
 def _digest(value: object) -> str:
