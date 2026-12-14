@@ -214,6 +214,22 @@ Build; RAW kept beside it if the camera writes both).
 - Pose priors: station camera pose from kinematics, turned into the object frame with
   `turntable_sync.virtual_camera_to_world`; written as priors, never as ground truth.
 
+- As built (`station_package.py`, `manifest.schema.json`): schema stays 1.0.0 (additive:
+  every earlier package is still valid). `device.platform` is `iOS` (needs `os_version`, no
+  `make`/`firmware`) or `camera` (needs `make`, no `os_version`); new `station` capture mode
+  (recipe contract v2, recipe id, shot count) pointing at `metadata/station.json`, which holds
+  per photo: ring/stop, planned elevation, commanded and reported platter angle and joints, the
+  `turntable_sync` parameters, the camera backend, the RAW file name kept outside the package
+  and a pose prior (`PRIOR_FROM_PLANNED_KINEMATICS`, `mm_unverified`). `rig` is a free-form
+  provenance record supplied by the caller. Incomplete, out-of-order or changed-since-capture
+  runs are refused. Parity test: the Swift mirror's iPhone device keys validate against the
+  revised schema (the iPhone keeps writing `iOS`; no Swift change needed).
+- Deferred, not done: EXIF reading (focal length, exposure, ISO, white balance come from the
+  capture format as `operator` values or are `not_recorded`; intrinsics first guess moves to
+  PL-0530 with the build); `iphone-main-camera-calibration.schema.json` stays iPhone-only
+  (`calibration-profile.schema.json` has no platform field); a camera calibration profile is
+  a later task with real camera evidence.
+
 ### PL-0530 Build pipeline for station packages
 - Accept `platform: camera` packages in Capture Inbox (validation, role, part summary).
 - Build: rings from the package's ring field (not the 16-per-ring guess, not ARKit); pose
