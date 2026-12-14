@@ -259,7 +259,7 @@ def test_scene_objects_opens_as_its_own_screen_and_back_restores_the_pages(
         window.show()
         viewer, _measure = _views(window)
         slow = _SlowReads(monkeypatch, delay=0.05)
-        window.workspace.docks[DockId.LOGS].show()
+        window.workspace.docks[DockId.JOBS].toggleViewAction().trigger()  # owner opens Jobs
         window.navigation_panel.parts_button.click()
         assert window.parts_screen_open
         assert not window.navigation_panel.isVisible() and not window.route_scroll.isVisible()
@@ -275,7 +275,7 @@ def test_scene_objects_opens_as_its_own_screen_and_back_restores_the_pages(
         window.parts_back_button.click()
         assert not window.parts_screen_open
         assert window.navigation_panel.isVisible() and window.route_scroll.isVisible()
-        assert window.workspace.docks[DockId.LOGS].isVisible()  # restored as it was
+        assert window.workspace.docks[DockId.JOBS].isVisible()  # restored as it was
         assert not window.workspace.docks[DockId.SCENE].isVisible()
         _pump(app, lambda: viewer.last_paths)
         assert len(slow.reads) == 1  # the page took the part from the cache
@@ -353,26 +353,3 @@ def test_back_keeps_a_jobs_dock_the_owner_had_open(app, tmp_path) -> None:  # no
         assert dock.isVisible()
     finally:
         window.close()
-
-
-def test_closing_on_the_parts_screen_keeps_the_pages_docks(app, tmp_path) -> None:  # noqa: F811
-    from packlab_studio.preferences import PreferencesStore
-    from packlab_studio.workspace import DockId
-
-    store = PreferencesStore(tmp_path / "prefs.json")
-    window = _window(tmp_path)
-    window.preferences = store
-    window.show()
-    window.workspace.docks[DockId.LOGS].show()
-    window.open_parts_screen()
-    window.close()  # on the parts screen, where every dock is hidden
-    app.processEvents()
-    (tmp_path / "again").mkdir()
-    again = _window(tmp_path / "again")
-    try:
-        again.preferences = store
-        again._restore_preferences()
-        again.show()
-        assert again.workspace.docks[DockId.LOGS].isVisible()
-    finally:
-        again.close()

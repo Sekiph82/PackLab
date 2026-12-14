@@ -32,12 +32,11 @@ def test_show_hide_move_and_deterministic_reset(monkeypatch) -> None:
     scene.hide()
     window.workspace.reset_to_default(WorkspaceName.SETTINGS)
     assert not scene.isVisible()
-    # PL-0464: empty Scene/Properties/Logs docks are hidden by default; Jobs stays.
-    assert not window.workspace.docks[DockId.PROPERTIES].isVisible()
+    # PL-0465: the empty Properties / Inspector and Logs placeholders no longer exist.
+    assert set(window.workspace.docks) == {DockId.SCENE, DockId.JOBS}
     scene.show()
     window.workspace.reset_to_default(WorkspaceName.LIBRARY)
     assert not scene.isVisible()
-    assert not window.workspace.docks[DockId.LOGS].isVisible()
     assert not window.workspace.docks[DockId.JOBS].isVisible()  # shows itself while a job runs
     assert window.workspace.docks[DockId.SCENE].objectName() == DockId.SCENE.value
     window.close()

@@ -15,9 +15,7 @@ QWIDGETSIZE_MAX = 16777215
 
 class DockId(StrEnum):
     SCENE = "packlab.dock.scene"
-    PROPERTIES = "packlab.dock.properties"
     JOBS = "packlab.dock.jobs"
-    LOGS = "packlab.dock.logs"
 
 
 class WorkspaceName(StrEnum):
@@ -28,8 +26,9 @@ class WorkspaceName(StrEnum):
     SETTINGS = "settings"
 
 
-# Nothing is docked by default: Jobs shows itself while a job runs, Properties/Logs are reachable
-# from View, and Scene / Objects is its own screen.
+# Nothing is docked by default: Jobs shows itself while a job runs and Scene / Objects is its own
+# screen. The empty Properties / Inspector and Logs placeholders were removed (PL-0465): a dock
+# with nothing in it is not offered.
 DEFAULT_VISIBLE_DOCKS: frozenset[DockId] = frozenset()
 
 
@@ -67,9 +66,7 @@ class WorkspaceManager:
     def _create_docks(self) -> None:
         specs = {
             DockId.SCENE: ("Scene / Objects", Qt.DockWidgetArea.LeftDockWidgetArea),
-            DockId.PROPERTIES: ("Properties / Inspector", Qt.DockWidgetArea.RightDockWidgetArea),
             DockId.JOBS: ("Jobs / Activity", Qt.DockWidgetArea.BottomDockWidgetArea),
-            DockId.LOGS: ("Logs", Qt.DockWidgetArea.BottomDockWidgetArea),
         }
         for dock_id, (title, area) in specs.items():
             dock = QDockWidget(tr(title), self.window)
@@ -95,8 +92,7 @@ class WorkspaceManager:
 
     def set_project_available(self, available: bool) -> None:
         # Visibility is the user's View-menu choice; only enablement follows the project.
-        for dock_id in (DockId.SCENE, DockId.PROPERTIES):
-            self._docks[dock_id].setEnabled(available)
+        self._docks[DockId.SCENE].setEnabled(available)
 
     def update_jobs_dock(self, _job_id: str | None = None) -> None:
         """Compact (about two rows) while idle; grows and shows itself when a job runs."""
@@ -128,8 +124,4 @@ class WorkspaceManager:
 
     def _restore_default_areas(self) -> None:
         self.window.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._docks[DockId.SCENE])
-        self.window.addDockWidget(
-            Qt.DockWidgetArea.RightDockWidgetArea, self._docks[DockId.PROPERTIES]
-        )
         self.window.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._docks[DockId.JOBS])
-        self.window.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._docks[DockId.LOGS])
