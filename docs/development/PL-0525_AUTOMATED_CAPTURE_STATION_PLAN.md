@@ -107,8 +107,12 @@ Rules kept from the existing code:
   tilt -90 deg, if reachable.
 - Reachability check per shot (joint limits, minimum clearance to the product cylinder, floor,
   turntable rim). Unreachable shots are refused at plan time, never at run time.
-- Distance policy: constant camera-to-target distance across rings (the jib arc allows it),
-  chosen so a 40 cm product fills the frame for the selected lens.
+- Distance policy (corrected in PL-0526): a fixed-length jib keeps the camera on a sphere around
+  its pivot, so the camera-to-target distance cannot stay constant across rings. Each ring gets
+  its own distance, and every shot is checked to fit the product in the frame for the lens in
+  use. On a synthetic rig, reaching both the 10 deg ring and the top-down shot needed a high pivot
+  (about 1.4 m) with the arm tilted steeply down; the real JibPLUS geometry decides (PL-0533).
+- Code: `core/src/packlab_core/rig_kinematics.py` (planning only, `mm_unverified`).
 - Transit safety: the SDK does not keep axes or units in step, so the plan, not the device,
   orders every move. The platter never turns while the arm is moving; between rings the arm
   first lifts to a safe height above the product cylinder, then changes tilt/pan, then lowers
