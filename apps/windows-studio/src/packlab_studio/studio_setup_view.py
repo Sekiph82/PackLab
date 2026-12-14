@@ -101,7 +101,7 @@ SHOPPING: tuple[tuple[str, str, str, str], ...] = (
         "camera",
         "A camera from the supported list, with a fixed lens",
         "Takes the photos; Canon and Nikon over USB, Sony over Wi-Fi only.",
-        "Choose from the Supported cameras tab when the time comes.",
+        "Choose from the Cameras tab when the time comes.",
     ),
     (
         "camera",

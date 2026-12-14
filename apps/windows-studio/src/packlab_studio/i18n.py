@@ -1190,7 +1190,7 @@ TURKISH: dict[str, str] = {
     "Buy locally.": "Yerelden alınır.",
     "A camera from the supported list, with a fixed lens": "Desteklenen listeden bir fotoğraf makinesi ve sabit objektif",
     "Takes the photos; Canon and Nikon over USB, Sony over Wi-Fi only.": "Fotoğrafları çeker; Canon ve Nikon USB ile, Sony yalnızca Wi-Fi ile.",
-    "Choose from the Supported cameras tab when the time comes.": "Zamanı gelince Desteklenen makineler sekmesinden seçin.",
+    "Choose from the Cameras tab when the time comes.": "Zamanı gelince Makineler sekmesinden seçin.",
     "USB cable for the camera and the free digiCamControl program": "Makine için USB kablo ve ücretsiz digiCamControl programı",
     "Lets the PC fire the camera and receive each photo in a folder.": "Bilgisayarın makineyi çektirmesini ve her fotoğrafı bir klasöre almasını sağlar.",
     "Listed by digiCamControl, not tested by PackLab.": "digiCamControl listesinde var, PackLab tarafından test edilmedi.",
