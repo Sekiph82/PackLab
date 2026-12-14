@@ -175,6 +175,14 @@ Rules kept from the existing code:
 Only Fake and HotFolder can be accepted without hardware; the tethered and phone backends
 need the owner's camera/phone on the real rig before they are accepted.
 
+As built (`core/src/packlab_core/camera_backend.py`): Fake (synthetic PNG with a SYNTHETIC
+text chunk), HotFolder (watched folder checked before each trigger; one new image per shot, a
+same-name RAW kept beside it, copied never moved), triggers for the edelkrone shutter signal and
+for digiCamControl's `CameraControlRemoteCmd.exe /c capture` (command from its documentation,
+not yet run on a camera), and PhoneRemote over PL-0429 (no file: the photo arrives with the
+phone package). EXIF/intrinsics reading and the per-run settings record move to PL-0529 (the
+package writer reads them from the files it writes).
+
 Camera settings recorded per run (all backends): lens, focal length, aperture, ISO, shutter,
 white balance, focus mode (manual, locked after the first ring), image format (JPEG/HEIC for
 Build; RAW kept beside it if the camera writes both).
