@@ -32,12 +32,13 @@ from packlab_core.station_formats import (
 )
 from packlab_core.station_recipe import owner_recipe
 
-from .i18n import tr
+from .i18n import language, tr
 from .wrap_label import WrapLabel
 
 GUIDE_NOTE = (
     "Guide only: this page does not control any device. The station is not bought yet and the "
-    "vendor's answers are pending, so items marked 'to confirm' may change."
+    "vendor's answers are pending (including delivery and price in Turkey), so items marked "
+    "'to confirm' may change."
 )
 
 # (item, what it does, status); kind "all", "iphone" or "camera".
@@ -45,7 +46,7 @@ SHOPPING: tuple[tuple[str, str, str, str], ...] = (
     (
         "all",
         "edelkrone JibPLUS v2",
-        "Moves the camera up and down for the five rings and the top-down shot.",
+        "Moves the camera up and down for the five rings and, if the vendor confirms the reach, the top-down shot.",
         "To confirm: SDK control of the jib under the head (vendor question 1).",
     ),
     (
@@ -63,7 +64,7 @@ SHOPPING: tuple[tuple[str, str, str, str], ...] = (
     (
         "all",
         "edelkrone Link Cable (jib to head)",
-        "Optional cable between jib and head (about $15).",
+        "Optional cable between jib and head (about $15 on the vendor's site, 2026-12-14).",
         "To confirm: whether it makes them one unit for the SDK (vendor question 5).",
     ),
     (
@@ -111,17 +112,27 @@ SHOPPING: tuple[tuple[str, str, str, str], ...] = (
     (
         "camera",
         "edelkrone shutter cable for your camera brand",
-        "Backup way for the head to fire the camera (about $23 on sale, $29 regular).",
+        "Backup trigger from the head (about $23 on sale, $29 regular; vendor's site 2026-12-14).",
         "Choose the brand on the vendor's product page.",
     ),
 )
 
 # (from, to, how); kind as above.
 CONNECTIONS: tuple[tuple[str, str, str, str], ...] = (
-    ("all", "PC", "Jib + head", "Bluetooth LE (edelkrone SDK); the two work as one unit."),
+    (
+        "all",
+        "PC",
+        "Jib + head",
+        "Bluetooth LE (edelkrone SDK). To confirm: one unit or two (vendor questions 1 and 5).",
+    ),
     ("all", "PC", "HeadONE turntable", "Bluetooth LE, a second connection."),
     ("iphone", "iPhone", "PC", "Same Wi-Fi network; pair in Capture Inbox (PackLab Capture app)."),
-    ("camera", "Camera", "PC", "USB cable; digiCamControl saves each photo to a watch folder."),
+    (
+        "camera",
+        "Camera",
+        "PC",
+        "USB cable (Sony: Wi-Fi); digiCamControl saves each photo to a watch folder.",
+    ),
     ("camera", "Camera", "Head", "edelkrone shutter cable (backup trigger)."),
     ("all", "Lights", "Mains power", "Not connected to the PC."),
 )
@@ -130,11 +141,14 @@ STEPS: tuple[tuple[str, str], ...] = (
     ("all", "Put the turntable on a steady table with the plain background behind it."),
     ("all", "Set the jib on its stand beside the table and mount the head on the jib."),
     ("iphone", "Fix the iPhone on the head with the phone holder, main (1x) lens free."),
-    ("camera", "Mount the camera on the head and plug in the USB and shutter cables."),
+    ("camera", "Mount the camera; plug in the USB cable (Sony: Wi-Fi) and the shutter cable."),
     ("all", "Switch the units on and close the edelkrone phone app (it blocks the PC)."),
     ("iphone", "Open PackLab Capture on the iPhone and pair it with Studio in Capture Inbox."),
     ("camera", "Start digiCamControl and set its download folder (the watch folder)."),
-    ("camera", "Set the camera by hand to the capture format below (manual mode, fixed focus)."),
+    (
+        "camera",
+        "Set the camera by hand to the format on the 'Recipe & format' tab (manual, fixed focus).",
+    ),
     ("all", "Measure the rig (pivot height, arm length, distance to the platter) once."),
     ("all", "Put the A4 scale mat on the turntable for scale."),
     ("all", "Take a test shot and check focus, exposure and background."),
@@ -148,6 +162,12 @@ def _visible(kind: str, chosen: str) -> bool:
     return kind in {"all", chosen}
 
 
+def _num(value: float) -> str:
+    """A number as the page language writes it (Turkish: decimal comma)."""
+    text = f"{value:g}"
+    return text.replace(".", ",") if language() == "tr" else text
+
+
 def format_lines(device_kind: str) -> list[str]:
     """The capture format as translated lines for the page."""
     fmt = capture_format(device_kind)
@@ -157,18 +177,18 @@ def format_lines(device_kind: str) -> list[str]:
         tr("Exposure: {value}").format(value=tr(fmt.exposure)),
         tr("White balance: {value}").format(value=tr(fmt.white_balance)),
         tr("File format: {value}").format(value=tr(fmt.file_format)),
-        tr("Wait after each move: {value} s").format(value=f"{fmt.settle_s:g}"),
+        tr("Wait after each move: {value} s").format(value=_num(fmt.settle_s)),
     ]
     if fmt.iso is not None:
         lines.append(tr("ISO: {value}").format(value=fmt.iso))
     if fmt.shutter_s is not None:
         lines.append(tr("Shutter: 1/{value} s").format(value=round(1 / fmt.shutter_s)))
     if fmt.aperture_f is not None:
-        lines.append(tr("Aperture: f/{value}").format(value=f"{fmt.aperture_f:g}"))
+        lines.append(tr("Aperture: f/{value}").format(value=_num(fmt.aperture_f)))
     if fmt.white_balance_k is not None:
         lines.append(tr("White balance: {value} K").format(value=fmt.white_balance_k))
     if fmt.shutter_hold_s is not None:
-        lines.append(tr("Shutter cable signal: {value} s").format(value=f"{fmt.shutter_hold_s:g}"))
+        lines.append(tr("Shutter cable signal: {value} s").format(value=_num(fmt.shutter_hold_s)))
     lines.append(tr("Starting values for a first test shot, not measured settings."))
     return lines
 
@@ -198,11 +218,11 @@ class StudioSetupView(QWidget):
         self.shopping = self._section(SHOPPING, "packlab.setup.shopping")
         self.connections = self._section(CONNECTIONS, "packlab.setup.connections")
         self.steps = self._section(STEPS, "packlab.setup.steps")
-        self.tabs.addTab(self.shopping, tr("Shopping list"))
+        self.tabs.addTab(self.shopping, tr("Shopping"))
         self.tabs.addTab(self.connections, tr("Connections"))
-        self.tabs.addTab(self.steps, tr("Setup steps"))
-        self.tabs.addTab(self._recipe_tab(), tr("Recipe and capture format"))
-        self.tabs.addTab(self._cameras_tab(), tr("Supported cameras"))
+        self.tabs.addTab(self.steps, tr("Setup"))
+        self.tabs.addTab(self._recipe_tab(), tr("Recipe & format"))
+        self.tabs.addTab(self._cameras_tab(), tr("Cameras"))
         self.kind.currentIndexChanged.connect(self._apply_kind)
         self._apply_kind()
 
@@ -235,7 +255,7 @@ class StudioSetupView(QWidget):
         page = QWidget()
         form = QVBoxLayout(page)
         recipe = owner_recipe()
-        rings = ", ".join(f"{e:g}" for e in recipe.elevations_deg)
+        rings = ", ".join(_num(e) for e in recipe.elevations_deg)
         summary = tr(
             "{rings} rings at {angles} degrees x {stops} turntable stops of {step} degrees, "
             "plus 1 top-down shot = {total} photos."
@@ -243,7 +263,7 @@ class StudioSetupView(QWidget):
             rings=len(recipe.elevations_deg),
             angles=rings,
             stops=recipe.stops_per_ring,
-            step=f"{recipe.platter_step_deg:g}",
+            step=_num(recipe.platter_step_deg),
             total=recipe.shot_count,
         )
         recipe_box = QGroupBox(tr("Shooting recipe"))
