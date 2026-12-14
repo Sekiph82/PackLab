@@ -26,7 +26,7 @@ limit), the 10/20 kg/L packs, physical accuracy claims before calibration on rea
 | Piece | Where | State |
 |---|---|---|
 | Turntable driver: safety state machine, software e-stop latch, settle rule, anti-backlash, simulated transport | `core/src/packlab_core/turntable_driver.py` (PL-0425) | simulated only, flag `PACKLAB_TURNTABLE_DRIVER_ENABLED` |
-| Angle events bound to photos, PackScan turntable parameters, virtual-camera transform | `core/src/packlab_core/turntable_sync.py` (PL-0426) | done, no caller |
+| Angle events bound to photos, PackScan turntable parameters, virtual-camera transform | `core/src/packlab_core/turntable_sync.py` (PL-0426) | done; used by `turntable_driver.run_turntable_capture_plan`, no Studio caller |
 | Declarative multi-ring recipe | `core/src/packlab_core/multi_ring_capture_recipe.py` (PL-0427) | height fractions, not elevation angles |
 | Studio -> iPhone "tap Manual Capture" over pinned TLS, phone applies its gates | `apps/windows-studio/src/packlab_studio/remote_control.py`, `receiver.py` (PL-0429) | done |
 | Capture Inbox import, Build 3D Model (COLMAP), ring detection, pose priors table | `capture_inbox.py`, `build_model.py` | iPhone packages only |
@@ -42,9 +42,13 @@ README; wheel kept outside Git under `.local-data/vendor/edelkrone-sdk/`, not in
   addressed as `pan_deg`. The SDK has no "turntable" device type.
 - Release 0.1 does NOT support a V4-generation jib under a head (JibONE V4, JibPLUS V4); a jib
   of that generation is supported only on its own. Whether the shop's "JibPLUS v2" falls under
-  that rule is unknown (EDK-04, vendor question 1).
+  that rule is unknown (EDK-02, vendor question 1).
 - No auto-reconnect; a stored-pose move continues after a disconnect, a joystick move stops.
   The edelkrone app holding a unit blocks the SDK from connecting.
+- Units connected separately are not kept in step, and axes start one after another. A layout
+  dissolves when a module is silent about 5 s (its stored poses are deleted; later moves are
+  refused naming the change). A different layout needs all units switched off and on.
+- `stop()` in a layout takes about 0.6-1.3 s, so the software stop is not instantaneous.
 
 ## 3. Architecture
 
@@ -87,7 +91,12 @@ Rules kept from the existing code:
   turntable rim). Unreachable shots are refused at plan time, never at run time.
 - Distance policy: constant camera-to-target distance across rings (the jib arc allows it),
   chosen so a 40 cm product fills the frame for the selected lens.
-- Tests: synthetic geometry, round-trip forward/inverse kinematics, refusals.
+- Transit safety: the SDK does not keep axes or units in step, so the plan, not the device,
+  orders every move. The platter never turns while the arm is moving; between rings the arm
+  first lifts to a safe height above the product cylinder, then changes tilt/pan, then lowers
+  to the next ring. Every intermediate point is checked against the envelope, with a margin
+  for the stop latency (about 0.6-1.3 s of travel at the configured speed).
+- Tests: synthetic geometry, round-trip forward/inverse kinematics, refusals, transit paths.
 
 ### PL-0527 Rig backend: simulated and edelkrone
 - `RigBackend` protocol: `connect`, `home`, `move_to(RigTarget)`, `wait_settled(timeout)`,
@@ -104,7 +113,14 @@ Rules kept from the existing code:
 - Fallback if the jib cannot be driven by the SDK (vendor answer "no"): the plan supports a
   manual-elevation mode: the operator sets each ring's height and head angle by hand (5 prompts
   + top-down), the turntable and camera stay automatic.
+- Layout handling: form the arm+head layout explicitly (`with_modules`), check `info.layout`
+  and `info.axes` on every connect; after a disconnect or a `layout_changes`/`layout_refused`
+  refusal the run stops, the operator re-forms the layout (units off and on when the SDK asks)
+  and the rig is re-homed before the run resumes. Stored poses are never relied on.
+- Dependencies: licence register entries (edelkrone MIT, bleak MIT), hash-pinned optional lock,
+  and a test that Studio starts and imports with the flag off and the packages absent.
 - Tests: simulated rig only in CI; the edelkrone adapter is tested against a fake SDK module.
+  Real-device behaviour (BLE, settle, accuracy) stays open until PL-0533/PL-0534.
 
 ### PL-0528 Camera backends (iPhone and cameras)
 `CameraBackend` protocol: `prepare(session)`, `shoot(shot_id, timeout) -> CapturedPhoto | Refusal`,
@@ -115,7 +131,7 @@ Rules kept from the existing code:
    report naming the accepted photo sequence; a phone refusal (sharpness/out-of-order gate)
    is a refusal, not a retry loop. Needs a phone-side "station mode": turntable capture mode
    with ring/angle supplied by Studio, ARKit coverage gate off (the phone is fixed, the object
-   turns), manual focus/exposure lock. Phone-side change = iOS task, iOS CI + device install.
+   turns), manual focus/exposure lock. Phone-side change = iOS task PL-0535, iOS CI + device install.
 2. `TetheredCamera`: camera over USB. Windows has no single standard API; plan in two steps:
    - a) digiCamControl (open source, Windows, covers many Canon/Nikon/Sony bodies) driven
      through its command-line/remote interface; licence and exact camera list to verify
@@ -128,6 +144,9 @@ Rules kept from the existing code:
    triggered by order and EXIF time; a missing or extra file stops the run.
 4. `FakeCamera`: renders synthetic images (reuse `synthetic_part_scans` geometry) for CI.
 
+Only Fake and HotFolder can be accepted without hardware; the tethered and phone backends
+need the owner's camera/phone on the real rig before they are accepted.
+
 Camera settings recorded per run (all backends): lens, focal length, aperture, ISO, shutter,
 white balance, focus mode (manual, locked after the first ring), image format (JPEG/HEIC for
 Build; RAW kept beside it if the camera writes both).
@@ -137,6 +156,8 @@ Build; RAW kept beside it if the camera writes both).
   `platform` in {"iOS", "camera"} and camera fields (make, model, lens, serial optional),
   plus `rig` provenance (vendor, units, firmware, station profile id). Keep iOS packages valid
   unchanged; version the schema and the Swift mirror (`PackLabCaptureTests.swift`) together.
+  `calibration-profile.schema.json` also has `platform` const "iOS"; extend it the same way.
+  Add a parity test that the Python schema and the Swift mirror accept the same platforms.
 - One package per run: images/, metadata/photos.json (sequence, ring, platter angle, commanded
   and measured rig joints), per-photo `turntable_mode` parameters from `turntable_sync`,
   camera intrinsics (EXIF-derived first guess, marked unverified), station log, checksums.
@@ -161,17 +182,20 @@ Build; RAW kept beside it if the camera writes both).
   - Run: Home, Dry run (moves without shooting), Start, Pause, Resume, Stop, large red
     Emergency stop (also Esc/space), progress grid with per-shot state, live last photo,
     retry of one failed shot, Finish -> package -> Capture Inbox.
-- Long-running work in a JobManager job; UI never blocks; every string in i18n (TR/EN).
+- Long-running work in a JobManager job; UI never blocks; every string in i18n (TR/EN), with a
+  test that every new UI string has a Turkish entry.
 - Owner real-app check (screenshots) is part of acceptance.
 
 ### PL-0532 Safety and fault handling
-- Software e-stop on every screen state; hardware: owner-accessible power cut on the rig
+- Software e-stop on every screen state. It is not instantaneous (SDK `stop()` about 0.6-1.3 s
+  in a layout), so the PRIMARY safety is the owner-accessible physical power cut on the rig
   supply (documented, tested); no unattended run before the physical stop test.
 - Faults injected in the simulator and the fake SDK: BLE drop mid-move, unit busy (app holds
   it), timeout before settle, position error after settle, camera refusal, missing file,
-  low battery, stop during move. Expected behaviour: stop all units, mark the shot failed,
+  low battery, stop during move, layout lost/refused. Expected behaviour: stop all units, mark the shot failed,
   keep the run resumable from the last good shot.
 - Run audit log (JSONL): command, target, reported position, settle time, photo hash.
+- Software half only; behaviour on the real rig is accepted in PL-0533/PL-0534.
 
 ### PL-0533 Station calibration (needs the real rig)
 - Measure jib/head geometry into the station profile; teach the platter centre (camera over
@@ -195,6 +219,10 @@ Build; RAW kept beside it if the camera writes both).
 3. After purchase: PL-0533, iOS station mode on the owner's device, PL-0534.
 
 No task here may be marked done on simulation alone where it claims hardware behaviour.
+
+Dependencies: PL-0526 and PL-0527 need PL-0525; PL-0528 needs PL-0525; PL-0529 needs PL-0528;
+PL-0530 needs PL-0529; PL-0531 needs PL-0527..PL-0529; PL-0532 runs alongside PL-0527/PL-0531;
+PL-0535 needs PL-0528; PL-0533 needs the rig and PL-0527; PL-0534 needs all of them.
 
 ## 6. Open vendor questions (sent by the owner, answers pending)
 

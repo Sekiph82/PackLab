@@ -1,6 +1,6 @@
 # Edelkrone hardware integration references
 
-Owner scope (2026-12-07): PackLab controls motorized turntable, phone height and angle, and triggers the existing iPhone capture protocol. Target 91 captures; exact additional ten poses remain owner-defined (previous recipe 5 × 16 + 1 overhead = 81). Do not replace existing iOS, CPU or reconstruction modules.
+Owner scope (2026-12-07): PackLab controls motorized turntable, phone height and angle, and triggers the existing iPhone capture protocol. Target 81 captures (owner, 2026-12-14): 5 rings × 16 + 1 overhead; the earlier 91-capture target is superseded. Plan: PL-0525_AUTOMATED_CAPTURE_STATION_PLAN.md. Do not replace existing iOS, CPU or reconstruction modules.
 
 ## Vendor SDK / driver references
 - Python BLE SDK and user guide: https://pypi.org/project/edelkrone/
@@ -19,7 +19,7 @@ SDK documents HeadPLUS V3 and JibPLUS layout axes pan, tilt, jib_pan, jib_tilt; 
 ## SDK limitations / acceptance gates
 - SDK 0.1 documents discovery, connect, status/position polling, joystick, stored poses, stop and idle wait. Direct arbitrary coordinate moves are not documented as supported in 0.1.2. Validate exact 22.5-degree platter positioning using calibrated feedback or supported stored poses; do not claim precision before testing.
 - Point mode is not supported with a turntable connected in the documented release. Investigate independent BLE connections for turntable and head+jib; separate units are not synchronized by SDK. PackLab can sequence stationary moves and capture only after verified settle.
-- Validate physical reach at 10,20,30,40,50,90 degrees, collision clearance, camera distance and target framing. Exact 91-pose recipe pending owner confirmation.
+- Validate physical reach at 10,20,30,40,50,90 degrees, collision clearance, camera distance and target framing. Recipe: 81 poses (5 × 16 + 1 overhead).
 - SDK does not auto-reconnect; stored-pose moves may continue after disconnect. Independent physical power cut/emergency stop required; test before unattended operation.
 - Reuse iPhone capture result and quality gates, never advance on refusal or timeout. Physical hardware and iPhone tests remain required. Verify SDK commercial-use terms and exact supported hardware before procurement.
 
@@ -35,10 +35,10 @@ Documentation only; no implementation or hardware validation claimed.
 | EDK-03 | Arbitrary absolute target positioning not documented in SDK 0.1.2 | Supported API or calibrated closed-loop/stored-pose approach; measured repeatability at all required platter positions |
 | EDK-04 | Coordinated independent control of platter, phone height and phone tilt; point mode limitation with turntable | Demonstrate all axes controlled from PackLab without manual Edelkrone app intervention; verify connection topology and settling |
 | EDK-05 | Mechanical reach at 10, 20, 30, 40, 50 and 90 degrees, including true overhead position | Physical rig measurements, framing, clearance, payload and collision checks across intended package sizes |
-| EDK-06 | 91-image recipe exact pose distribution | Inspect existing recipe and obtain owner confirmation of remaining poses; no invented angles or counts |
+| EDK-06 | 81-image recipe exact pose distribution | Owner confirmed 2026-12-14: 10/20/30/40/50 deg × 16 platter stops of 22.5 deg + 1 overhead; verify physical reach on the rig |
 | EDK-07 | BLE disconnect, timeout, reconnect, emergency stop and residual motion | Fault injection on real hardware; independent physical stop and safe re-home/recovery verified |
 | EDK-08 | End-to-end automatic iPhone trigger and capture acknowledgement on physical iPhone | Reuse PL-0429; verify real LAN, quality gates, per-pose acknowledgement, retries without duplicates and final delivery |
 | EDK-09 | Existing turntable transport is simulation-only; actual encoder semantics and calibration unknown | Implement vendor adapter; validate clockwise reference, homing, backlash, angle error and settled status against physical measurements |
-| EDK-10 | Full unattended 91-capture run not demonstrated | Real hardware run with pose/angle/height/capture audit logs, 91 accepted unique images, no manual motor control and successful handoff to existing PackLab pipeline |
+| EDK-10 | Full unattended 81-capture run not demonstrated | Real hardware run with pose/angle/height/capture audit logs, 81 accepted unique images, no manual motor control and successful handoff to existing PackLab pipeline |
 
 Resolve procurement-critical issues EDK-01 through EDK-05 and safety feasibility EDK-07 with vendor evidence before committing to hardware purchase where possible. Physical acceptance requires actual equipment. Do not mark any issue closed on simulation alone. No changes to existing iPhone integration, CPU optimization or reconstruction engine are requested. This register is documentation, not a claim of completed implementation.
