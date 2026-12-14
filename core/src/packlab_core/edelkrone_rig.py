@@ -17,7 +17,9 @@ Importing this module never imports the SDK.
   reference; the sign that makes pan positive clockwise seen from above is set by
   ``pan_sign`` and must be checked on the real rig (PL-0533).
 
-Target SDK: 0.1.6 (not installed; the download needs the owner's approval). Facts relied on
+Target SDK: 0.1.6 (downloaded with the owner's approval and read as source; not installed). In
+0.1.6 ``connect()`` returns after a first reading, and the BLE address is matched
+case-insensitively. Facts relied on
 (SDK user guide and the vendor's written answers): one ``edelkrone.connect(mac=...)`` per unit,
 the BLE address chosen explicitly because several units of one model can be in range;
 ``move.to`` axis names (head ``pan_deg``/``tilt_deg``, jib ``jib_pan_deg``/``jib_tilt_deg``,

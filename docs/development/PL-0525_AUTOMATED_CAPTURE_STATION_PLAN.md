@@ -34,10 +34,26 @@ limit), the 10/20 kg/L packs, physical accuracy claims before calibration on rea
 | PackScan manifest: `turntable_mode`, camera intrinsics, object mask schemas | `schemas/packscan/` | `device.platform` is `const "iOS"` |
 | Vendor SDK facts and open issues EDK-01..EDK-10 | `docs/development/EDELKRONE_HARDWARE_INTEGRATION_REFERENCES.md` | references only |
 
-Vendor SDK facts relied on here (edelkrone 0.1.5 README, MIT licence, wheel kept outside Git
-under `.local-data/vendor/edelkrone-sdk/`, not installed; updated with the vendor's written
-answers of 2026-12-14). Target SDK release: 0.1.6 (adds HeadONE `move.to(pan_deg=)` with
-`move.wait_until_idle()` for the turntable; not downloaded, needs the owner's approval):
+Vendor SDK facts relied on here (edelkrone README of 0.1.5 and 0.1.6, MIT licence, wheels kept
+outside Git under `.local-data/vendor/`, not installed; updated with the vendor's written
+answers of 2026-12-14). Target SDK release: 0.1.6, downloaded from PyPI 2026-12-14 with the
+owner's approval (`edelkrone-0.1.6-py3-none-any.whl`, 2,837,367 bytes, SHA-256 `c496d70d…5cf2fa`,
+MIT licence text unchanged from 0.1.5). Read as source only, not installed or run:
+- 0.1.6 vs 0.1.5: every head keeps 12 pose slots (was 16), `estimated_duration()` for a planned
+  move, a refined rule for starting a move while a planned move runs, gimbal auto-lock, a BLE
+  advertisement fix for one other model, de-duplicated parser-error logging. The HeadONE
+  `move.to(pan_deg=)` path the vendor named reads the same as in 0.1.5; the README still lists
+  "a turntable connected to the head" as not in this release (the station uses a HeadONE on its
+  own, so this does not block it).
+- `connect()` returns only after the unit's identity and a first reading, so the adapter's
+  stop-and-idle check on connect has a reading to look at; `is_moving` is `None` only before it.
+- The BLE address is matched case-insensitively (`address.upper()` on both sides), so the
+  adapter's upper-cased addresses match.
+- Fourth-generation jibs (JibONE V4, JibPLUS V4, JibPLUS PRO V4) are supported on their own
+  (layout `JIB_PLUS_ONLY`, axes `jib_pan`/`jib_tilt`) and not under a head in release 0.1. Which
+  SDK model name the shop's "JibPLUS v2" reports is seen only on the real unit (PL-0533).
+- `stop()` cannot reach a unit after the link is lost until the program connects again; hence
+  stop before every disconnect and stop on reconnect.
 - Windows BLE via `bleak`; `edelkrone.connect()`, `device.move.to(pan_deg=, tilt_deg=,
   jib_pan_deg=, jib_tilt_deg=)` absolute moves, `wait_until_idle()`, `device.move.stop()`,
   `device.status` readings.
@@ -189,7 +205,8 @@ Rules kept from the existing code:
   jib) instead of a jib-under-head set; targets are split per unit; every unit is stopped
   before it is disconnected and stopped on connect if still moving (fake SDK tests only).
 - Deferred, not done: the manual-elevation fallback (no longer expected: the vendor says the
-  jib is SDK-controllable on its own); the hash-pinned optional lock (after the owner approves the SDK 0.1.6 download); Studio does
+  jib is SDK-controllable on its own); the hash-pinned optional lock (SDK 0.1.6 is downloaded; bleak and its winrt packages still need
+  a licence review); Studio does
   not import the adapter yet (PL-0531 adds the page and its flag-off import test). HOME is the
   HeadONE's own pan 0, not a reference sensor; continuous targets add up over a run, so the
   next HOME unwinds several turns and approaches from the other side: check on the rig and add
@@ -321,7 +338,8 @@ Build; RAW kept beside it if the camera writes both).
    HotFolder; PhoneRemote Studio side), PL-0529, PL-0530, PL-0531, PL-0532 (software).
    Everything runs end-to-end on SimulatedRig + FakeCamera with synthetic images.
 2. Vendor answers received 2026-12-14: PL-0527 adapted to three separate connections (done in
-   code, fake SDK only). Still to do: download and pin SDK 0.1.6 (owner's approval), decide the
+   code, fake SDK only). SDK 0.1.6 downloaded and read (not installed). Still to do: the
+   hash-pinned optional lock with bleak's Windows dependencies (licence review), decide the
    camera backend for the owner's camera.
 3. After purchase: PL-0533, iOS station mode on the owner's device, PL-0534.
 
