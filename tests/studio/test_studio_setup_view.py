@@ -63,10 +63,13 @@ def test_camera_table_lists_and_searches_the_supported_cameras(app: QApplication
     }
 
 
-def test_open_vendor_questions_stay_marked(app: QApplication) -> None:
-    open_items = [row for row in SHOPPING if row[3].startswith("To confirm")]
-    assert len(open_items) >= 4
-    assert "not bought yet" in GUIDE_NOTE
+def test_vendor_answers_are_attributed_not_claimed_as_tested(app: QApplication) -> None:
+    vendor_rows = [row for row in SHOPPING if row[3].startswith("Vendor")]
+    assert len(vendor_rows) >= 5  # jib, platter, power, tripod, PC: the vendor's word
+    assert "not bought yet" in GUIDE_NOTE and "nothing has been tried" in GUIDE_NOTE
+    head_and_jib = [row for row in CONNECTIONS if row[1] == "PC" and row[2] in {"Head", "Jib"}]
+    assert len(head_and_jib) == 2  # separate connections, no jib-under-head set
+    assert any("stop button" in row[1] for row in STEPS)
 
 
 def test_every_page_text_has_a_turkish_entry() -> None:

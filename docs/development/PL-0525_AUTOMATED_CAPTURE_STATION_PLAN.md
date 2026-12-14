@@ -1,7 +1,8 @@
 # PL-0525 Automated capture station plan (edelkrone rig, iPhone and cameras)
 
 Status: PLAN ONLY (2026-12-14). Nothing here is implemented or hardware-validated. The rig has
-not been bought; vendor answers on SDK support are pending (see "Open vendor questions").
+not been bought. The vendor answered the technical questions in writing (2026-12-14; see
+"Vendor questions"); nothing has been tried on a real unit.
 Owner use: internal, inside the owner's own factory.
 
 ## 1. Goal
@@ -33,19 +34,31 @@ limit), the 10/20 kg/L packs, physical accuracy claims before calibration on rea
 | PackScan manifest: `turntable_mode`, camera intrinsics, object mask schemas | `schemas/packscan/` | `device.platform` is `const "iOS"` |
 | Vendor SDK facts and open issues EDK-01..EDK-10 | `docs/development/EDELKRONE_HARDWARE_INTEGRATION_REFERENCES.md` | references only |
 
-Vendor SDK facts relied on here (edelkrone 0.1.5, MIT licence, read from the package's own
-README; wheel kept outside Git under `.local-data/vendor/edelkrone-sdk/`, not installed):
+Vendor SDK facts relied on here (edelkrone 0.1.5 README, MIT licence, wheel kept outside Git
+under `.local-data/vendor/edelkrone-sdk/`, not installed; updated with the vendor's written
+answers of 2026-12-14). Target SDK release: 0.1.6 (adds HeadONE `move.to(pan_deg=)` with
+`move.wait_until_idle()` for the turntable; not downloaded, needs the owner's approval):
 - Windows BLE via `bleak`; `edelkrone.connect()`, `device.move.to(pan_deg=, tilt_deg=,
   jib_pan_deg=, jib_tilt_deg=)` absolute moves, `wait_until_idle()`, `device.move.stop()`,
   `device.status` readings.
 - HeadONE on its own is a one-axis unit (`pan`), so a HeadONE driving the Turntable Module is
   addressed as `pan_deg`. The SDK has no "turntable" device type.
-- Release 0.1 does NOT support a V4-generation jib under a head (JibONE V4, JibPLUS V4); a jib
-  of that generation is supported only on its own. Whether the shop's "JibPLUS v2" falls under
-  that rule is unknown (EDK-02, vendor question 1).
-- No auto-reconnect; a stored-pose move continues after a disconnect, a joystick move stops.
+- Release 0.1 does NOT support a fourth-generation jib paired under a head as one set; the
+  vendor confirmed JibPLUS v2 is such a jib. JibPLUS v2, HeadPLUS v3 and HeadONE v2 are each
+  controllable from Windows over BLE as standalone units, so the station connects the three
+  units separately (one `edelkrone.connect(mac=...)` each, the BLE address given because several
+  units of one model can be in range) and sequences them. A jib+head set in the SDK is a future
+  release without a date (EDK-02 answered).
+- No auto-reconnect; a move to a stored pose or to angles CONTINUES TO COMPLETION after the BLE
+  link is lost (vendor confirmed), a joystick move stops. So every unit gets `move.stop()` in a
+  `finally` before it is disconnected (safe when already disconnected), and on (re)connect the
+  unit's status is read and a unit still moving is stopped first. Units also have a physical
+  stop button.
   The edelkrone app holding a unit blocks the SDK from connecting.
-- Units connected separately are not kept in step, and axes start one after another. A layout
+- Units connected separately are not kept in step (fine for stop-then-shoot), and axes start
+  one after another. Jib angles: `jib_pan_deg`/`jib_tilt_deg` on the jib; head angles:
+  `pan_deg`/`tilt_deg` on the head; each unit also has 12 pose slots (not used: stored poses
+  are never relied on). A layout
   dissolves when a module is silent about 5 s (its stored poses are deleted; later moves are
   refused naming the change). A different layout needs all units switched off and on.
 - `stop()` in a layout takes about 0.6-1.3 s, so the software stop is not instantaneous.
@@ -146,7 +159,8 @@ Rules kept from the existing code:
   driver's simulated transport model (quantisation, backlash, settle ringing, faults).
 - `EdelkroneRig`: adapter over the edelkrone SDK. Turntable unit through the existing
   `TurntableDriver` state machine (new `EdelkroneTurntableTransport` mapping HOME/MOVE/STOP/
-  ESTOP frames to `move.to(pan_deg=)` / `stop()`), arm+head as a second `Device`.
+  ESTOP frames to `move.to(pan_deg=)` / `stop()`), head and jib as two more `Device`s behind
+  one `ArmUnit`.
   Settle = device idle AND position within tolerance for N consecutive readings (PL-0425 rule).
 - Optional dependency: `edelkrone` + `bleak` behind flag `PACKLAB_CAPTURE_STATION_ENABLED`,
   pinned in a separate optional lock so Studio without the rig is unchanged. Add to the
@@ -154,10 +168,11 @@ Rules kept from the existing code:
 - Fallback if the jib cannot be driven by the SDK (vendor answer "no"): the plan supports a
   manual-elevation mode: the operator sets each ring's height and head angle by hand (5 prompts
   + top-down), the turntable and camera stay automatic.
-- Layout handling: form the arm+head layout explicitly (`with_modules`), check `info.layout`
-  and `info.axes` on every connect; after a disconnect or a `layout_changes`/`layout_refused`
-  refusal the run stops, the operator re-forms the layout (units off and on when the SDK asks)
-  and the rig is re-homed before the run resumes. Stored poses are never relied on.
+- Unit handling (revised after the vendor answer): head, jib and turntable are three separate
+  SDK connections, each checked on connect for the axes it must have (head pan/tilt, jib
+  jib_pan/jib_tilt, HeadONE pan); a wrong unit at an address closes the links already opened.
+  After a lost link the run stops and latches FAULT, the other units are stopped, and the rig
+  is re-homed before the run resumes. Stored poses are never relied on.
 - Dependencies: licence register entries (edelkrone MIT, bleak MIT), hash-pinned optional lock,
   and a test that Studio starts and imports with the flag off and the packages absent.
 - Tests: simulated rig only in CI; the edelkrone adapter is tested against a fake SDK module.
@@ -170,8 +185,11 @@ Rules kept from the existing code:
   checked before every step and arm poll; FAULT and ESTOP latches survive a disconnect; any
   unexpected exception stops both units and latches FAULT. Settle tolerance 0.4 deg (the SDK's
   own jib arrival check), with a start grace before an idle-but-off-target reading counts.
-- Deferred, not done: the manual-elevation fallback (only if the vendor says the jib cannot be
-  driven under the head); the hash-pinned optional lock (after the vendor answer); Studio does
+- Revised 2026-12-14 after the vendor answer: `EdelkroneArm` now holds two connections (head,
+  jib) instead of a jib-under-head set; targets are split per unit; every unit is stopped
+  before it is disconnected and stopped on connect if still moving (fake SDK tests only).
+- Deferred, not done: the manual-elevation fallback (no longer expected: the vendor says the
+  jib is SDK-controllable on its own); the hash-pinned optional lock (after the vendor answer); Studio does
   not import the adapter yet (PL-0531 adds the page and its flag-off import test). HOME is the
   HeadONE's own pan 0, not a reference sensor; continuous targets add up over a run, so the
   next HOME unwinds several turns and approaches from the other side: check on the rig and add
@@ -302,8 +320,9 @@ Build; RAW kept beside it if the camera writes both).
 1. Now, no hardware: PL-0525, PL-0526, PL-0527 (simulated + fake SDK), PL-0528 (Fake,
    HotFolder; PhoneRemote Studio side), PL-0529, PL-0530, PL-0531, PL-0532 (software).
    Everything runs end-to-end on SimulatedRig + FakeCamera with synthetic images.
-2. After vendor answers: adapt PL-0527 (jib under head or manual-elevation fallback), pin the
-   SDK, decide the camera backend for the owner's camera.
+2. Vendor answers received 2026-12-14: PL-0527 adapted to three separate connections (done in
+   code, fake SDK only). Still to do: download and pin SDK 0.1.6 (owner's approval), decide the
+   camera backend for the owner's camera.
 3. After purchase: PL-0533, iOS station mode on the owner's device, PL-0534.
 
 No task here may be marked done on simulation alone where it claims hardware behaviour.
@@ -313,21 +332,33 @@ PL-0530 needs PL-0529; PL-0531 needs PL-0527..PL-0529; PL-0532 runs alongside PL
 PL-0535 needs PL-0528; PL-0536 needs PL-0525; PL-0537 needs PL-0536; PL-0533 needs the rig and
 PL-0527; PL-0534 needs all of them.
 
-## 6. Open vendor questions (sent by the owner, answers pending)
+## 6. Vendor questions (answered in writing 2026-12-14; not yet tried on a unit)
 
-1. MASTER (JibPLUS v2 + HeadPLUS v3 + Turntable Medium) fully controllable by the Python SDK
-   from Windows? Is JibPLUS v2 the "V4 generation" that 0.1 does not support under a head?
-2. Top-down 90 deg over a 40 cm product reachable? Constant distance for 10-50 deg?
-3. Turntable via HeadONE `move.to(pan_deg=)`: accuracy/repeatability; 3.5 kg load (Medium or
-   Large platter)?
-4. Two BLE connections (turntable HeadONE + jib/head) from one Windows PC?
-5. Wired PC adapter: release date, SDK support; Link Cable jib+head seen as one unit?
-6. Power adapters, tripod, safe stop on disconnect.
-7. Delivery and price in Turkey.
+1. SDK control from Windows: yes, JibPLUS v2, HeadPLUS v3 and HeadONE v2 each over BLE.
+   JibPLUS v2 is fourth generation, so not as one set under a head in 0.1: connect separately.
+2. Top-down: the jib can put the camera over a ~40 cm product and HeadPLUS tilts 90 deg down.
+   A fixed distance across 10-50 deg is possible with direct jib and head angles (or 12 pose
+   slots per unit). Exact reach on the owner's table stays to be measured (PL-0533).
+3. Turntable: SDK 0.1.6 drives HeadONE `move.to(pan_deg=)` then `move.wait_until_idle()`;
+   smallest step 0.00061 deg (resolution, not a repeatability figure: repeatability is still to
+   be measured in PL-0533). With HeadONE v2 the Turntable Module carries up to 9 kg; Medium is
+   enough for 3.5 kg; keep heavy products centred.
+4. Several BLE units from one PC: yes, one connection per unit, BLE address given when several
+   units of the same name are in range; separately connected units are not motion-synchronised.
+5. Wired: the Link Module is not released (expected Q1 2027, to work with the SDK). The Link
+   Cable jib+head pairing works only in the edelkrone app today.
+6. Power: AC/DC Adapter PLUS (9 V 6 A); a Power Module (V-Mount / Gold Mount) feeds up to 4
+   devices and one input can be the AC adapter; an LP-E6 dummy battery lets HeadONE v2 run from
+   it. Tripod: Tripod X PRO or Tripod X Rapid. Safe stop: see the SDK facts above (moves continue
+   after a lost link; stop in `finally`, stop on reconnect; physical stop button). This confirms
+   the physical power cut as the primary E-stop.
+7. Delivery and price: answered to the owner; not recorded in this public repository.
 
 ## 7. Risks
 
-- SDK may not drive the jib with the head (release 0.1 rule) -> manual-elevation fallback.
+- SDK drives the jib only as a separate unit (release 0.1 rule, vendor confirmed) -> three
+  connections, sequenced; units are not motion-synchronised, so the station never shoots while
+  any unit moves.
 - Fixed camera + rotating object breaks feature matching without masking -> background and
   masks are part of PL-0530, not optional.
 - iPhone gates were tuned for hand-held capture (PL-0481 F1: sharpness gate rejected good

@@ -5,19 +5,27 @@ owner-installed dependency: it is not in ``uv.lock`` or the Studio build, and it
 only inside ``connect_edelkrone_station`` when ``PACKLAB_CAPTURE_STATION_ENABLED=true``.
 Importing this module never imports the SDK.
 
-* ``EdelkroneArm``: the jib + pan/tilt head layout as one ``ArmUnit``. The layout is formed
-  explicitly (``with_modules``) and checked on connect and on every reading; a dissolved or
-  different layout is a fault, never silently accepted.
-* ``EdelkroneTurntableTransport``: a HeadONE turning the Turntable Module, adapted to the
-  PL-0425 frame protocol (HOME/MOVE/STOP/ESTOP) so ``TurntableDriver`` keeps its state
-  machine, settle rule and clockwise anti-backlash approach. HOME drives to pan 0 of the
-  unit's own reference; the sign that makes pan positive clockwise seen from above is set by
+* ``EdelkroneArm``: the jib and the pan/tilt head as one ``ArmUnit`` over TWO separate SDK
+  connections. The vendor confirmed (2026-12) that SDK release 0.1 does not drive a
+  fourth-generation jib (JibPLUS v2) paired under a head as one set; each unit is connected
+  on its own and the station sequences them (stop, then shoot), so the units are not
+  motion-synchronised. Each unit is checked on connect for the axes it must have.
+* ``EdelkroneTurntableTransport``: a HeadONE v2 turning the Turntable Module (rated by the
+  vendor for 9 kg with a HeadONE v2; keep heavy products centred), adapted to the PL-0425
+  frame protocol (HOME/MOVE/STOP/ESTOP) so ``TurntableDriver`` keeps its state machine,
+  settle rule and clockwise anti-backlash approach. HOME drives to pan 0 of the unit's own
+  reference; the sign that makes pan positive clockwise seen from above is set by
   ``pan_sign`` and must be checked on the real rig (PL-0533).
 
-Facts relied on are from the SDK 0.1.5 user guide: ``move.to`` axis names, ``wait`` via
-``status.activity``, ``stop(settle=...)`` latency (about 0.6-1.3 s in a layout), no automatic
-reconnect, a layout dissolving after about 5 s of module silence, V4 jibs not supported under
-a head in release 0.1.
+Target SDK: 0.1.6 (not installed; the download needs the owner's approval). Facts relied on
+(SDK user guide and the vendor's written answers): one ``edelkrone.connect(mac=...)`` per unit,
+the BLE address chosen explicitly because several units of one model can be in range;
+``move.to`` axis names (head ``pan_deg``/``tilt_deg``, jib ``jib_pan_deg``/``jib_tilt_deg``,
+HeadONE ``pan_deg``); ``status.activity`` / ``move.is_moving``; ``stop(settle=...)`` never
+raises, also when disconnected; no automatic reconnect. A move to a pose or angle CONTINUES TO
+COMPLETION after the BLE link is lost, so every unit gets ``move.stop()`` before it is
+disconnected, and on connect a unit still moving (from an earlier, lost session) is stopped
+first. The units also have a physical stop button; the primary E-stop stays the power cut.
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ from __future__ import annotations
 import importlib
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from types import ModuleType
 from typing import Any
 
@@ -39,8 +47,10 @@ from packlab_core.turntable_driver import (
     TurntableTransportDisconnected,
 )
 
-EDELKRONE_ARM_LAYOUT = "pan_tilt_and_jib_plus"
-_ARM_AXES = ("pan_deg", "tilt_deg", "jib_pan_deg", "jib_tilt_deg")
+EDELKRONE_ARM_LAYOUT = "head_plus_and_jib_plus_separate"
+_HEAD_AXES = ("pan_deg", "tilt_deg")
+_JIB_AXES = ("jib_pan_deg", "jib_tilt_deg")
+_ARM_AXES = _HEAD_AXES + _JIB_AXES
 
 
 def _name(value: object) -> str:
@@ -55,8 +65,27 @@ def _sdk_code(error: BaseException) -> str:
     return f"sdk_{reason}" if isinstance(reason, str) and reason else "sdk_error"
 
 
+def _stop_quietly(device: Any) -> None:
+    """``move.stop`` is documented never to raise; guard anyway so cleanup always runs."""
+    try:
+        device.move.stop(settle=0)
+    except Exception:  # noqa: BLE001 - cleanup must not mask the original error
+        pass
+
+
+def _stop_if_still_moving(device: Any) -> None:
+    """A unit left moving by a lost session keeps going: stop it before anything else."""
+    try:
+        device.refresh()
+    except Exception:  # noqa: BLE001 - a fresh link without a reading is still stopped
+        _stop_quietly(device)
+        return
+    if device.move.is_moving is not False:
+        _stop_quietly(device)
+
+
 class EdelkroneArm:
-    """Jib + head layout driven through the head's ``Device``."""
+    """Pan/tilt head and jib, each on its own SDK connection, seen as one ``ArmUnit``."""
 
     expected_layout = EDELKRONE_ARM_LAYOUT
 
@@ -65,66 +94,87 @@ class EdelkroneArm:
         sdk: ModuleType | Any,
         *,
         head_mac: str,
-        module_macs: Sequence[str],
+        jib_mac: str,
         clock: Callable[[], float] = time.monotonic,
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
-        self._sdk, self._head_mac, self._modules = sdk, head_mac, list(module_macs)
+        if not head_mac or not jib_mac or head_mac == jib_mac:
+            raise RigError("unit_address_invalid")
+        self._sdk, self._head_mac, self._jib_mac = sdk, head_mac, jib_mac
         self._clock, self._sleep = clock, sleeper
-        self._device: Any = None
+        self._head: Any = None
+        self._jib: Any = None
 
     def connect(self, timeout_s: float) -> None:
         try:
-            self._device = self._sdk.connect(
-                mac=self._head_mac, with_modules=self._modules or None, timeout=timeout_s
-            )
+            self._head = self._open(self._head_mac, {"pan", "tilt"}, timeout_s)
+            self._jib = self._open(self._jib_mac, {"jib_pan", "jib_tilt"}, timeout_s)
+        except BaseException:
+            self.disconnect()
+            raise
+
+    def _open(self, mac: str, needed: set[str], timeout_s: float) -> Any:
+        try:
+            device = self._sdk.connect(mac=mac, timeout=timeout_s)
         except self._sdk.Error as error:
             raise RigError(_sdk_code(error), getattr(error, "message", "")) from error
-        info = self._device.info
-        layout = _name(getattr(info, "layout", None))
-        axes = {_name(axis) for axis in getattr(info, "axes", ())}
-        if layout != self.expected_layout:
-            raise RigError("layout_refused", layout or "none")
-        if not {"pan", "tilt", "jib_pan", "jib_tilt"} <= axes:
-            raise RigError("layout_refused", "missing axes")
+        _stop_if_still_moving(device)
+        axes = {_name(axis) for axis in getattr(device.info, "axes", ())}
+        if not needed <= axes:
+            _stop_quietly(device)
+            device.disconnect()
+            raise RigError("layout_refused", f"{mac}: missing axes")
+        return device
 
     def disconnect(self) -> None:
-        if self._device is not None:
+        for attribute in ("_jib", "_head"):
+            device = getattr(self, attribute)
+            if device is None:
+                continue
             try:
-                self._device.disconnect()
+                _stop_quietly(device)  # a move in flight would otherwise finish on its own
             finally:
-                self._device = None
+                try:
+                    device.disconnect()
+                finally:
+                    setattr(self, attribute, None)
 
     def send_to(self, targets: Mapping[str, float]) -> None:
         unknown = set(targets) - set(_ARM_AXES)
         if unknown:
             raise RigError("arm_target_invalid", ",".join(sorted(unknown)))
-        device = self._require()
-        try:
-            device.move.to(**{axis: float(value) for axis, value in targets.items()})
-        except self._sdk.Error as error:
-            raise RigError(_sdk_code(error), getattr(error, "message", "")) from error
+        head, jib = self._require()
+        for device, axes in ((jib, _JIB_AXES), (head, _HEAD_AXES)):
+            part = {axis: float(targets[axis]) for axis in axes if axis in targets}
+            if not part:
+                continue
+            try:
+                device.move.to(**part)
+            except self._sdk.Error as error:
+                raise RigError(_sdk_code(error), getattr(error, "message", "")) from error
 
     def read(self) -> ArmReading:
-        device = self._require()
-        try:
-            device.refresh()
-        except self._sdk.Error as error:
-            raise RigError(_sdk_code(error), getattr(error, "message", "")) from error
-        status = device.status
-        if not getattr(status, "position_is_trusted", False):
-            raise RigError("position_not_trusted")
-        pose = status.pose
+        head, jib = self._require()
+        pose: dict[str, float | None] = {}
+        moving = False
+        for device, axes in ((head, _HEAD_AXES), (jib, _JIB_AXES)):
+            try:
+                device.refresh()
+            except self._sdk.Error as error:
+                raise RigError(_sdk_code(error), getattr(error, "message", "")) from error
+            status = device.status
+            if not getattr(status, "position_is_trusted", False):
+                raise RigError("position_not_trusted")
+            pose.update({axis: getattr(status.pose, axis, None) for axis in axes})
+            moving = moving or device.move.is_moving is not False  # None: no reading yet
         return ArmReading(
-            moving=device.move.is_moving is not False,  # None: no reading yet
-            pose={axis: getattr(pose, axis, None) for axis in _ARM_AXES},
-            layout=_name(status.layout) or None,
-            modules_responding=status.modules_responding,
+            moving=moving, pose=pose, layout=EDELKRONE_ARM_LAYOUT, modules_responding=True
         )
 
     def stop(self) -> None:
-        if self._device is not None:
-            self._device.move.stop(settle=0)  # the SDK's stop() never raises
+        for device in (self._head, self._jib):
+            if device is not None:
+                _stop_quietly(device)
 
     def now(self) -> float:
         return self._clock()
@@ -132,10 +182,10 @@ class EdelkroneArm:
     def sleep(self, seconds: float) -> None:
         self._sleep(seconds)
 
-    def _require(self) -> Any:
-        if self._device is None:
+    def _require(self) -> tuple[Any, Any]:
+        if self._head is None or self._jib is None:
             raise RigError("not_connected")
-        return self._device
+        return self._head, self._jib
 
 
 class EdelkroneTurntableTransport:
@@ -164,6 +214,7 @@ class EdelkroneTurntableTransport:
             self._device = self._sdk.connect(mac=self._mac, timeout=max(timeout_s, 1.0))
         except self._sdk.Error as error:
             raise TurntableTransportDisconnected(_sdk_code(error)) from error
+        _stop_if_still_moving(self._device)
         axes = {_name(axis) for axis in getattr(self._device.info, "axes", ())}
         if "pan" not in axes:
             self.close()
@@ -172,9 +223,12 @@ class EdelkroneTurntableTransport:
     def close(self) -> None:
         if self._device is not None:
             try:
-                self._device.disconnect()
+                _stop_quietly(self._device)  # a platter move would otherwise finish on its own
             finally:
-                self._device = None
+                try:
+                    self._device.disconnect()
+                finally:
+                    self._device = None
 
     def send(self, frame: CommandFrame) -> None:
         device = self._require()
@@ -240,11 +294,13 @@ def connect_edelkrone_station(
     env: Mapping[str, str] | None = None,
     timeout_s: float = 30.0,
 ) -> StationRig:
-    """Connect arm layout and turntable; the rig still has to be homed before any move."""
+    """Connect head, jib and turntable separately; the rig still has to be homed before any move."""
     module = sdk if sdk is not None else load_edelkrone_sdk(env)
     if sdk is not None and not capture_station_enabled(env):
         raise RigError("capture_station_disabled")
-    arm = EdelkroneArm(module, head_mac=head_mac, module_macs=[jib_mac])
+    if len({head_mac, jib_mac, headone_mac}) != 3:
+        raise RigError("unit_address_invalid")  # one BLE address per unit
+    arm = EdelkroneArm(module, head_mac=head_mac, jib_mac=jib_mac)
     transport = EdelkroneTurntableTransport(module, headone_mac=headone_mac, pan_sign=pan_sign)
     rig = StationRig(arm, TurntableDriver(transport))
     rig.connect(timeout_s)

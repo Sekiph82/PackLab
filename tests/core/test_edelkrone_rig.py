@@ -1,9 +1,9 @@
 """PL-0527: edelkrone adapter against a FAKE SDK module (no real device, no BLE).
 
-The fake mimics only what the SDK 0.1.5 user guide documents and the adapter uses: connect()
-by address with with_modules, info.layout / info.axes as enum members, status (pose,
-layout, modules_responding, position_is_trusted), move.to / move.stop / move.is_moving,
-refresh(), disconnect() and Error subclasses with a ``reason``.
+The fake mimics only what the SDK user guide and the vendor's written answers document and the
+adapter uses: one connect() per unit by BLE address (no jib-under-head set in release 0.1),
+info.axes as enum members, status (pose, position_is_trusted), move.to / move.stop /
+move.is_moving, refresh(), disconnect() and Error subclasses with a ``reason``.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ class EdlSetup(enum.Enum):
     PAN_TILT_AND_JIB_PLUS = 1
     PAN_TILT_AND_SLIDE = 2
     PAN_ONLY = 3
+    JIB_PLUS = 4
 
 
 class RigAxis(enum.Enum):
@@ -77,6 +78,8 @@ class FakeDevice:
         )
         if RigAxis.JIB_TILT in axes:
             self.status.pose.jib_pan_deg = self.status.pose.jib_tilt_deg = 0.0
+        if RigAxis.PAN not in axes:
+            self.status.pose.pan_deg = self.status.pose.tilt_deg = None
         self.move = FakeMove(self)
         self.connected = True
 
@@ -91,20 +94,23 @@ class FakeDevice:
 class FakeSdk:
     Error = FakeError
 
-    def __init__(self, head_layout: EdlSetup = EdlSetup.PAN_TILT_AND_JIB_PLUS) -> None:
-        self.head_layout = head_layout
+    def __init__(self, jib_axes: tuple[RigAxis, ...] = (RigAxis.JIB_PAN, RigAxis.JIB_TILT)) -> None:
+        self.jib_axes = jib_axes
         self.devices: dict[str, FakeDevice] = {}
-        self.connect_calls: list[dict[str, object]] = []
+        self.connect_calls: list[str] = []
+        self.moving_on_connect: set[str] = set()
 
-    def connect(self, *, mac: str, with_modules=None, timeout: float = 20.0) -> FakeDevice:
-        self.connect_calls.append({"mac": mac, "with_modules": with_modules})
+    def connect(self, *, mac: str, timeout: float = 20.0) -> FakeDevice:
+        self.connect_calls.append(mac)
         if mac == HEAD:
-            axes = (RigAxis.PAN, RigAxis.TILT, RigAxis.JIB_PAN, RigAxis.JIB_TILT)
-            device = FakeDevice(self.head_layout, axes)
+            device = FakeDevice(EdlSetup.PAN_TILT_AND_SLIDE, (RigAxis.PAN, RigAxis.TILT))
+        elif mac == JIB:
+            device = FakeDevice(EdlSetup.JIB_PLUS, self.jib_axes)
         elif mac == HEADONE:
             device = FakeDevice(EdlSetup.PAN_ONLY, (RigAxis.PAN,))
         else:
             raise FakeError("not_found")
+        device.move.is_moving = mac in self.moving_on_connect  # left moving by a lost link
         self.devices[mac] = device
         return device
 
@@ -135,12 +141,12 @@ def test_sdk_is_loaded_only_with_the_flag_on(monkeypatch) -> None:
         connect_edelkrone_station(head_mac=HEAD, jib_mac=JIB, headone_mac=HEADONE, sdk=FakeSdk())
 
 
-def test_station_connects_layout_with_modules_and_runs_the_plan() -> None:
+def test_station_connects_each_unit_separately_and_runs_the_plan() -> None:
     sdk = FakeSdk()
     rig = connect_edelkrone_station(
         head_mac=HEAD, jib_mac=JIB, headone_mac=HEADONE, sdk=sdk, env=ON
     )
-    assert sdk.connect_calls[0] == {"mac": HEAD, "with_modules": [JIB]}
+    assert sorted(sdk.connect_calls) == sorted([HEAD, JIB, HEADONE])  # three links, no set
     rig.arm._sleep = _no_sleep  # type: ignore[attr-defined]  # noqa: SLF001
     rig.turntable._t._sleep = _no_sleep  # type: ignore[attr-defined]  # noqa: SLF001
     rig.home()
@@ -148,19 +154,24 @@ def test_station_connects_layout_with_modules_and_runs_the_plan() -> None:
     for step in plan.steps[:40]:  # park -> ring 1 and two dozen platter stops
         rig.execute(step)
     head_moves = sdk.devices[HEAD].move.calls
+    jib_moves = sdk.devices[JIB].move.calls
     assert {"tilt_deg": -10.0, "pan_deg": 0.0} in head_moves
-    assert any("jib_tilt_deg" in call for call in head_moves)
+    assert not any("jib_tilt_deg" in call for call in head_moves)  # jib axes go to the jib
+    assert any("jib_tilt_deg" in call for call in jib_moves)
+    assert not any("pan_deg" in call for call in jib_moves)
     assert rig.state is RigState.IDLE
 
 
-def test_wrong_or_dissolved_layout_is_a_fault_not_accepted() -> None:
+def test_wrong_unit_or_lost_jib_is_a_fault_not_accepted() -> None:
+    wrong = FakeSdk(jib_axes=(RigAxis.PAN,))  # the jib address points at another unit
     with pytest.raises(RigError, match="layout_refused"):
         connect_edelkrone_station(
-            head_mac=HEAD,
-            jib_mac=JIB,
-            headone_mac=HEADONE,
-            sdk=FakeSdk(EdlSetup.PAN_TILT_AND_SLIDE),
-            env=ON,
+            head_mac=HEAD, jib_mac=JIB, headone_mac=HEADONE, sdk=wrong, env=ON
+        )
+    assert wrong.devices[HEAD].connected is False  # the head link is not left open
+    with pytest.raises(RigError, match="unit_address_invalid"):
+        connect_edelkrone_station(
+            head_mac=HEAD, jib_mac=HEAD, headone_mac=HEADONE, sdk=FakeSdk(), env=ON
         )
     sdk = FakeSdk()
     rig = connect_edelkrone_station(
@@ -169,19 +180,20 @@ def test_wrong_or_dissolved_layout_is_a_fault_not_accepted() -> None:
     rig.arm._sleep = _no_sleep  # type: ignore[attr-defined]  # noqa: SLF001
     rig.turntable._t._sleep = _no_sleep  # type: ignore[attr-defined]  # noqa: SLF001
     rig.home()
-    sdk.devices[HEAD].status.layout = None  # the jib went silent: layout dissolved
+    sdk.devices[JIB].connected = False  # the jib link dropped
     plan = plan_station_run(owner_recipe(), SYNTHETIC, BOTTLE_3L)
-    with pytest.raises(RigError, match="layout_lost"):
+    with pytest.raises(RigError, match="sdk_not_connected"):
         rig.execute(plan.steps[0])
     assert rig.state is RigState.FAULT
+    assert sdk.devices[HEAD].move.calls[-1] == {"stop": 0}  # the other unit is stopped
 
 
 def test_sdk_errors_and_untrusted_positions_map_to_codes() -> None:
     sdk = FakeSdk()
-    arm = EdelkroneArm(sdk, head_mac="00:00:00:00:00:09", module_macs=[JIB])
+    arm = EdelkroneArm(sdk, head_mac="00:00:00:00:00:09", jib_mac=JIB)
     with pytest.raises(RigError, match="sdk_not_found"):
         arm.connect(1.0)
-    arm = EdelkroneArm(sdk, head_mac=HEAD, module_macs=[JIB])
+    arm = EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB)
     with pytest.raises(RigError, match="not_connected"):
         arm.read()
     arm.connect(1.0)
@@ -211,13 +223,13 @@ def test_turntable_transport_maps_frames_and_pan_sign() -> None:
 
 def test_unknown_motion_state_counts_as_moving_and_headone_needs_pan() -> None:
     sdk = FakeSdk()
-    arm = EdelkroneArm(sdk, head_mac=HEAD, module_macs=[JIB])
+    arm = EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB)
     arm.connect(1.0)
     sdk.devices[HEAD].move.is_moving = None  # no reading yet
     assert arm.read().moving is True
 
     class NoPanSdk(FakeSdk):
-        def connect(self, *, mac, with_modules=None, timeout=20.0):
+        def connect(self, *, mac, timeout=20.0):
             device = FakeDevice(EdlSetup.PAN_TILT_AND_SLIDE, (RigAxis.TILT,))
             self.devices[mac] = device
             return device
@@ -225,3 +237,32 @@ def test_unknown_motion_state_counts_as_moving_and_headone_needs_pan() -> None:
     transport = EdelkroneTurntableTransport(NoPanSdk(), headone_mac=HEADONE)
     with pytest.raises(Exception, match="turntable_unit_has_no_pan_axis"):
         transport.open(1.0)
+
+
+def test_units_left_moving_are_stopped_on_connect_and_stopped_before_disconnect() -> None:
+    sdk = FakeSdk()
+    sdk.moving_on_connect = {HEAD, JIB, HEADONE}  # an earlier session lost its link mid-move
+    arm = EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB)
+    arm.connect(1.0)
+    transport = EdelkroneTurntableTransport(sdk, headone_mac=HEADONE, sleeper=_no_sleep)
+    transport.open(1.0)
+    for mac in (HEAD, JIB, HEADONE):
+        assert sdk.devices[mac].move.calls[0] == {"stop": 0}
+    arm.disconnect()
+    transport.close()
+    for mac in (HEAD, JIB, HEADONE):
+        device = sdk.devices[mac]
+        assert device.move.calls[-1] == {"stop": 0} and device.connected is False
+
+
+def test_stop_failure_does_not_keep_a_link_open() -> None:
+    sdk = FakeSdk()
+    arm = EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB)
+    arm.connect(1.0)
+
+    def broken_stop(settle: float = 2.0) -> None:
+        raise RuntimeError("stop failed")
+
+    sdk.devices[JIB].move.stop = broken_stop  # type: ignore[method-assign]
+    arm.disconnect()
+    assert sdk.devices[JIB].connected is False and sdk.devices[HEAD].connected is False

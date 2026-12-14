@@ -3,7 +3,7 @@
 A guide only: this page controls no device (the Capture Station page, PL-0531, will). It shows
 the station for the chosen camera kind (iPhone or a camera), the 81-shot recipe and that
 kind's capture format (``packlab_core.station_formats``), and digiCamControl's supported-camera
-list with a search box. Open vendor questions stay marked as open.
+list with a search box. Vendor answers are marked as the vendor's word, not tested.
 """
 
 from __future__ import annotations
@@ -36,9 +36,9 @@ from .i18n import language, tr
 from .wrap_label import WrapLabel
 
 GUIDE_NOTE = (
-    "Guide only: this page does not control any device. The station is not bought yet and the "
-    "vendor's answers are pending (including delivery and price in Turkey), so items marked "
-    "'to confirm' may change."
+    "Guide only: this page does not control any device. The station is not bought yet; the "
+    "vendor answered the technical questions in writing (2026-12-14), but nothing has been "
+    "tried on a real unit."
 )
 
 # (item, what it does, status); kind "all", "iphone" or "camera".
@@ -46,8 +46,8 @@ SHOPPING: tuple[tuple[str, str, str, str], ...] = (
     (
         "all",
         "edelkrone JibPLUS v2",
-        "Moves the camera up and down for the five rings and, if the vendor confirms the reach, the top-down shot.",
-        "To confirm: SDK control of the jib under the head (vendor question 1).",
+        "Moves the camera up and down for the five rings and over the product for the top-down shot.",
+        "Vendor: SDK-controllable on its own (not as one set with the head).",
     ),
     (
         "all",
@@ -59,25 +59,25 @@ SHOPPING: tuple[tuple[str, str, str, str], ...] = (
         "all",
         "edelkrone HeadONE + Turntable Module",
         "Turns the product in 16 steps of 22.5 degrees.",
-        "To confirm: Medium or Large platter for 3.5 kg (vendor question 3).",
+        "Vendor: the Medium platter is enough for 3.5 kg (rated 9 kg); keep heavy products centred.",
     ),
     (
         "all",
-        "edelkrone Link Cable (jib to head)",
-        "Optional cable between jib and head (about $15 on the vendor's site, 2026-12-14).",
-        "To confirm: whether it makes them one unit for the SDK (vendor question 5).",
+        "edelkrone AC/DC Adapter PLUS (9 V 6 A) or a Power Module",
+        "Powers the units; a Power Module feeds up to 4 devices from one adapter.",
+        "Vendor's suggestion; HeadONE v2 runs from a Power Module through an LP-E6 dummy battery.",
     ),
     (
         "all",
-        "Stand or tripod for the jib, and power adapters",
-        "Holds the jib beside the table; powers the units.",
-        "To confirm with the vendor (vendor question 6).",
+        "Tripod X PRO or Tripod X Rapid for the jib",
+        "Holds the jib beside the table.",
+        "Vendor's suggestion.",
     ),
     (
         "all",
         "Windows PC with Bluetooth LE",
         "Runs PackLab Studio and the edelkrone SDK.",
-        "To confirm: two Bluetooth connections at once (vendor question 4).",
+        "Vendor: one Bluetooth connection per unit (three) from one PC.",
     ),
     (
         "all",
@@ -119,13 +119,9 @@ SHOPPING: tuple[tuple[str, str, str, str], ...] = (
 
 # (from, to, how); kind as above.
 CONNECTIONS: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "all",
-        "PC",
-        "Jib + head",
-        "Bluetooth LE (edelkrone SDK). To confirm: one unit or two (vendor questions 1 and 5).",
-    ),
-    ("all", "PC", "HeadONE turntable", "Bluetooth LE, a second connection."),
+    ("all", "PC", "Head", "Bluetooth LE (edelkrone SDK), its own connection."),
+    ("all", "PC", "Jib", "Bluetooth LE, its own connection (not paired with the head)."),
+    ("all", "PC", "HeadONE turntable", "Bluetooth LE, its own connection."),
     ("iphone", "iPhone", "PC", "Same Wi-Fi network; pair in Capture Inbox (PackLab Capture app)."),
     (
         "camera",
@@ -143,6 +139,11 @@ STEPS: tuple[tuple[str, str], ...] = (
     ("iphone", "Fix the iPhone on the head with the phone holder, main (1x) lens free."),
     ("camera", "Mount the camera; plug in the USB cable (Sony: Wi-Fi) and the shutter cable."),
     ("all", "Switch the units on and close the edelkrone phone app (it blocks the PC)."),
+    ("all", "Note each unit's Bluetooth address: several units of one model can be in range."),
+    (
+        "all",
+        "Learn where each unit's stop button is: a move keeps going if the Bluetooth link drops.",
+    ),
     ("iphone", "Open PackLab Capture on the iPhone and pair it with Studio in Capture Inbox."),
     ("camera", "Start digiCamControl and set its download folder (the watch folder)."),
     (
