@@ -128,6 +128,7 @@ TURKISH: dict[str, str] = {
     "&Undo selection": "Seçimi &geri al",
     "&Redo selection": "Seçimi &yinele",
     "Create &diagnostic bundle": "&Tanılama paketi oluştur",
+    "&About PackLab": "PackLab &hakkında",
     "&Language": "&Dil",
     "Scene / Objects": "Sahne / Nesneler",
     "Design": "Tasarım",
@@ -136,11 +137,9 @@ TURKISH: dict[str, str] = {
     "{count} job running": "{count} iş çalışıyor",
     "{count} jobs running": "{count} iş çalışıyor",
     "Show or hide the Jobs panel.": "İşler panelini göster veya gizle.",
-    "Properties / Inspector": "Özellikler / Denetçi",
     "Jobs / Activity": "İşler / Etkinlik",
     "Jobs (idle)": "İşler (boşta)",
     "Jobs ({count} running)": "İşler ({count} çalışıyor)",
-    "Logs": "Günlükler",
     "Language": "Dil",
     "Language changes apply after restarting PackLab Studio.": (
         "Dil değişikliği PackLab Studio yeniden başlatıldığında uygulanır."

@@ -410,6 +410,10 @@ class StudioMainWindow(QMainWindow):
         self.diagnostic_bundle_action = help_menu.addAction(
             "Create &diagnostic bundle", self._diagnostic_bundle_from_menu
         )
+        # About (version, build, licences) lives on the Settings page; Help opens it there.
+        self.about_action = help_menu.addAction(
+            "&About PackLab", lambda: self.navigation.navigate(Route.SETTINGS)
+        )
         language_menu = help_menu.addMenu("&Language")
         language_menu.setObjectName("packlab.menu.language")
         group = QActionGroup(self)

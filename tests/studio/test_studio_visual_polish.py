@@ -100,8 +100,8 @@ def test_empty_docks_hidden_and_jobs_dock_compact_until_a_job_runs(monkeypatch, 
         window.show()
         app.processEvents()
         docks = window.workspace.docks
-        for dock_id in (DockId.SCENE, DockId.PROPERTIES, DockId.LOGS):
-            assert docks[dock_id].isHidden()
+        assert set(docks) == {DockId.SCENE, DockId.JOBS}  # no empty placeholder panels
+        assert docks[DockId.SCENE].isHidden()
         view_menu = next(
             m
             for m in window.menuBar().findChildren(type(window.recent_menu))
@@ -110,6 +110,11 @@ def test_empty_docks_hidden_and_jobs_dock_compact_until_a_job_runs(monkeypatch, 
         # Scene / Objects is its own screen, opened from View or the navigation
         assert docks[DockId.SCENE].toggleViewAction() not in view_menu.actions()
         assert window.parts_action in view_menu.actions()
+        # Help > About PackLab opens the Settings page, where About (version, build) lives
+        from packlab_studio.navigation import Route
+
+        window.about_action.trigger()
+        assert window.navigation.current_route is Route.SETTINGS
         jobs = docks[DockId.JOBS]
         idle_max = jobs.widget().maximumHeight()
         assert not jobs.isVisible() and idle_max < 80  # no empty band while idle
