@@ -33,6 +33,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from packlab_core.camera_backend import CapturedPhoto
 from packlab_core.packscan.container import (
@@ -311,16 +312,21 @@ def write_station_package(
             }
         )
     sync = synchronize_turntable_angles(
-        [(item["photo_id"], item["sequence"]) for item in station if not item["top_down"]],
+        [
+            (cast(str, item["photo_id"]), cast(int, item["sequence"]))
+            for item in station
+            if not item["top_down"]
+        ],
         events,
     )
     if sync["status"] != "COMPLETE":  # a platter angle off target: no package
         raise StationPackageError("turntable_sync_incomplete", str(sync["unbound_photos"]))
-    bound = {b["photo_id"]: b for b in sync["bound_photos"]}  # type: ignore[index, union-attr]
+    bindings = cast(list[dict[str, object]], sync["bound_photos"])
+    bound = {binding["photo_id"]: binding for binding in bindings}
     for item in station:
-        binding = bound.get(item["photo_id"])  # type: ignore[arg-type]
+        binding = bound.get(item["photo_id"])
         item["turntable_mode_parameters"] = (
-            binding.get("capture_mode_parameters") if binding else None  # type: ignore[union-attr]
+            binding.get("capture_mode_parameters") if binding else None
         )
     record_body = {
         "contract": STATION_RECORD_CONTRACT,
