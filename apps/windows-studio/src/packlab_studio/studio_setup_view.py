@@ -147,7 +147,7 @@ STEPS: tuple[tuple[str, str], ...] = (
     ("camera", "Start digiCamControl and set its download folder (the watch folder)."),
     (
         "camera",
-        "Set the camera by hand to the format on the 'Recipe & format' tab (manual, fixed focus).",
+        "Set the camera by hand to the format on the 'Recipe and format' tab (manual, fixed focus).",
     ),
     ("all", "Measure the rig (pivot height, arm length, distance to the platter) once."),
     ("all", "Put the A4 scale mat on the turntable for scale."),
@@ -221,7 +221,7 @@ class StudioSetupView(QWidget):
         self.tabs.addTab(self.shopping, tr("Shopping"))
         self.tabs.addTab(self.connections, tr("Connections"))
         self.tabs.addTab(self.steps, tr("Setup"))
-        self.tabs.addTab(self._recipe_tab(), tr("Recipe & format"))
+        self.tabs.addTab(self._recipe_tab(), tr("Recipe and format"))
         self.tabs.addTab(self._cameras_tab(), tr("Cameras"))
         self.kind.currentIndexChanged.connect(self._apply_kind)
         self._apply_kind()

@@ -79,7 +79,7 @@ def test_every_page_text_has_a_turkish_entry() -> None:
         assert format_lines(kind)
     view_texts = {
         "Take the photos with", "iPhone", "Camera", "Shopping", "Connections",
-        "Setup", "Recipe & format", "Cameras", "Shooting recipe",
+        "Setup", "Recipe and format", "Cameras", "Shooting recipe",
         "Capture format", "Search model, e.g. EOS R6", "Make", "Model", "Connection",
         "Control", "Live view", "Bulb", "Record video", "Yes", "No", "USB", "Wi-Fi only", "Check the source",
         "main_1x", "locked_after_first_shot", "jpeg", "fixed_prime_or_fixed_zoom_position",
@@ -93,6 +93,8 @@ def test_turkish_page_builds(app: QApplication) -> None:
     try:
         view = StudioSetupView()
         assert view.tabs.tabText(0) == "Alışveriş"
+        # '&' in a tab title is a mnemonic marker and would vanish on screen
+        assert all("&" not in view.tabs.tabText(i) for i in range(view.tabs.count()))
         assert "1,5 sn" in " ".join(format_lines("camera"))  # decimal comma
         view.kind.setCurrentIndex(1)
         assert any("Diyafram: f/8" in w.text() for w in view.format_box.findChildren(QLabel))
