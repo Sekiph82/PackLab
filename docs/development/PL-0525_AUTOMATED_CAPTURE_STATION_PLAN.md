@@ -113,6 +113,12 @@ Rules kept from the existing code:
   use. On a synthetic rig, reaching both the 10 deg ring and the top-down shot needed a high pivot
   (about 1.4 m) with the arm tilted steeply down; the real JibPLUS geometry decides (PL-0533).
 - Code: `core/src/packlab_core/rig_kinematics.py` (planning only, `mm_unverified`).
+- As built: the jib pan stays 0, so a ring change is one jib arc in the vertical plane, checked
+  every 0.5 deg (arm, head riser and camera against the product, the platter and the table
+  surface `table_z_mm`) and past its end by the late-stop overshoot; this replaces the separate
+  lift/move/lower legs. Follow-ups: overshoot past a joint limit is clamped, which is safe only
+  if the limits are hard mechanical stops (check on the rig, PL-0533); the park pose itself and
+  the ~3.5 kg payload are not modelled (PL-0527/PL-0533).
 - Transit safety: the SDK does not keep axes or units in step, so the plan, not the device,
   orders every move. The platter never turns while the arm is moving; between rings the arm
   first lifts to a safe height above the product cylinder, then changes tilt/pan, then lowers

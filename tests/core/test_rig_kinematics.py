@@ -91,6 +91,8 @@ def test_plan_dict_is_unverified_planning_only() -> None:
     assert body["geometry_source"] == "SYNTHETIC"
     assert body["hardware_control_performed"] is False
     assert body["physical_validation"] == "DEFERRED_PL_0533"
+    assert body["authority_class"] == "PLANNED_RIG_MOTION"
+    assert body["scan_master_replaced"] is False
     assert len(body["poses"]) == 81
 
 
@@ -161,3 +163,37 @@ def test_bad_product_and_default_source_is_unmeasured() -> None:
     camera, direction = forward(SYNTHETIC, JointTarget(0.0, 0.0, -90.0, 0.0))
     assert camera == pytest.approx((0.0, 0.0, 1500.0))
     assert direction == pytest.approx((0.0, 0.0, -1.0), abs=1e-12)
+
+
+def test_arm_tip_and_head_riser_are_kept_above_the_table() -> None:
+    # Review V01 F1: camera high on a riser, arm tip below the platter top beside the platter.
+    low_arm = dataclasses.replace(
+        SYNTHETIC,
+        base_distance_mm=600.0,
+        pivot_height_mm=300.0,
+        arm_length_mm=400.0,
+        head_offset_z_mm=400.0,
+        frame_fill=1.0,
+        jib_tilt_min_deg=-90.0,
+    )
+    one_ring = StationRecipe.create((10.0,), 16, top_down=False)
+    with pytest.raises(RigKinematicsError) as caught:
+        plan_station_run(one_ring, low_arm, BOTTLE_3L)
+    assert caught.value.code == "clearance_too_small" and caught.value.shot == "e10-s01"
+    deep_table = dataclasses.replace(low_arm, table_z_mm=-1000.0)
+    plan = plan_station_run(one_ring, deep_table, BOTTLE_3L)
+    assert plan.poses[0].joints.jib_tilt_deg < -80.0  # the same pose is fine over a deep table
+
+
+def test_camera_below_minimum_height_is_refused() -> None:
+    high_floor = dataclasses.replace(SYNTHETIC, min_camera_height_mm=400.0)
+    with pytest.raises(RigKinematicsError) as caught:
+        plan_station_run(owner_recipe(), high_floor, BOTTLE_3L)
+    assert caught.value.code == "camera_too_low" and caught.value.shot == "e10-s01"
+
+
+def test_table_above_platter_top_and_non_text_source_are_refused() -> None:
+    with pytest.raises(RigKinematicsError, match="table_z_mm_invalid"):
+        dataclasses.replace(SYNTHETIC, table_z_mm=10.0)
+    with pytest.raises(RigKinematicsError, match="geometry_source_invalid"):
+        dataclasses.replace(SYNTHETIC, source=["SYNTHETIC"])  # type: ignore[arg-type]

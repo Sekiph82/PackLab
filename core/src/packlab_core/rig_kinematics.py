@@ -33,6 +33,7 @@ from packlab_core.station_recipe import StationRecipe, StationShot
 RIG_KINEMATICS_CONTRACT = "packlab.station-rig-kinematics.v1"
 _ARM_SAMPLES = 24
 _TRANSIT_STEP_DEG = 0.5
+_RISER_SAMPLES = 8
 _CHECK_ORDER = (
     "jib_tilt_outside_limits",
     "head_tilt_outside_limits",
@@ -75,6 +76,7 @@ class StationGeometry:
     camera_fov_deg: float  # the narrower (vertical) field of view of the lens in use
     park_jib_tilt_deg: float
     min_camera_height_mm: float = 20.0
+    table_z_mm: float = -60.0  # surface the platter and the jib stand on (platter top is 0)
     clearance_mm: float = 80.0
     frame_fill: float = 0.85  # product may use at most this share of the half field of view
     transit_speed_mm_s: float = 100.0
@@ -92,6 +94,7 @@ class StationGeometry:
             "head_tilt_max_deg",
             "park_jib_tilt_deg",
             "min_camera_height_mm",
+            "table_z_mm",
         ):
             _finite(getattr(self, name), f"{name}_invalid")
         for name in (
@@ -114,7 +117,13 @@ class StationGeometry:
         fill = _finite(self.frame_fill, "frame_fill_invalid", positive=True)
         if fill > 1.0:
             raise RigKinematicsError("frame_fill_invalid")
-        if self.source not in {"UNMEASURED", "SYNTHETIC", "OWNER_MEASURED"}:
+        if self.table_z_mm > 0.0:
+            raise RigKinematicsError("table_z_mm_invalid")
+        if not isinstance(self.source, str) or self.source not in {
+            "UNMEASURED",
+            "SYNTHETIC",
+            "OWNER_MEASURED",
+        }:
             raise RigKinematicsError("geometry_source_invalid")
 
     @property
@@ -219,7 +228,9 @@ def _arm_points(geometry: StationGeometry, jib_tilt_deg: float) -> list[tuple[fl
         f = i / _ARM_SAMPLES
         points.append((px + f * length * math.cos(t), 0.0, pz + f * length * math.sin(t)))
     tip = points[-1]
-    points.append((tip[0], 0.0, tip[2] + geometry.head_offset_z_mm))  # camera centre
+    for i in range(1, _RISER_SAMPLES + 1):  # head riser from the arm tip to the camera centre
+        f = i / _RISER_SAMPLES
+        points.append((tip[0], 0.0, tip[2] + f * geometry.head_offset_z_mm))
     return points
 
 
@@ -233,13 +244,17 @@ def _cylinder_distance(
 
 
 def _clearance(geometry: StationGeometry, product: ProductEnvelope, jib_tilt_deg: float) -> float:
-    """Smallest distance from the arm and camera to the product or the platter (mm)."""
+    """Smallest distance from arm, head riser and camera to product, platter or table (mm).
+
+    Negative when a point is below the table surface.
+    """
     worst = math.inf
     for point in _arm_points(geometry, jib_tilt_deg):
         worst = min(
             worst,
             _cylinder_distance(point, product.radius_mm, 0.0, product.height_mm),
             _cylinder_distance(point, geometry.platter_radius_mm, -1e9, 0.0),
+            point[2] - geometry.table_z_mm,
         )
     return worst
 
@@ -339,6 +354,8 @@ class KinematicPlan:
             "poses": [pose.as_dict() for pose in self.poses],
             "steps": [step.as_dict() for step in self.steps],
             "units": "mm_unverified",
+            "authority_class": "PLANNED_RIG_MOTION",
+            "scan_master_replaced": False,
             "hardware_control_performed": False,
             "physical_validation": "DEFERRED_PL_0533",
         }
