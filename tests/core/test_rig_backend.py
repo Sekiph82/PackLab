@@ -140,3 +140,90 @@ def test_capture_station_flag_is_off_by_default_and_strict() -> None:
     assert capture_station_enabled({"PACKLAB_CAPTURE_STATION_ENABLED": " FALSE "}) is False
     with pytest.raises(ConfigError):
         capture_station_enabled({"PACKLAB_CAPTURE_STATION_ENABLED": "1"})
+
+
+PLATTER_STEP = MotionStep("platter", {"platter_deg": 90.0})
+
+
+def test_emergency_stop_requested_during_a_platter_move_latches_both_units() -> None:
+    rig = _ready(_rig())
+    original = rig.turntable.rotate_to
+
+    def rotate_with_request(angle, *args, **kwargs):
+        rig.request_emergency_stop()  # as if pressed on screen while the platter turns
+        return original(angle, *args, **kwargs)
+
+    rig.turntable.rotate_to = rotate_with_request  # type: ignore[method-assign]
+    with pytest.raises(RigError, match="emergency_stop"):
+        rig.execute(PLATTER_STEP)
+    assert rig.state is RigState.ESTOP_LATCHED and not rig.homed
+    assert rig.turntable.state.value == "ESTOP_LATCHED"
+
+
+def test_a_request_before_a_step_stops_it_from_starting() -> None:
+    rig = _ready(_rig())
+    rig.request_emergency_stop()
+    with pytest.raises(RigError, match="emergency_stop"):
+        rig.execute(PLATTER_STEP)
+    assert rig.arm.commands == []  # type: ignore[attr-defined]
+
+
+def test_disconnect_does_not_clear_a_fault_latch() -> None:
+    rig = _ready(_rig(SimulatedArmFaults(stall_on_move=1)))
+    with pytest.raises(RigError, match="position_error"):
+        rig.execute(JIB_STEP)
+    rig.disconnect()
+    assert rig.state is RigState.FAULT
+    with pytest.raises(RigError, match="motion_refused"):
+        rig.connect()
+    rig.reset(rig.acknowledge("operator-1"))
+    assert rig.state is RigState.DISCONNECTED  # the arm is unlinked: connect first
+    rig.connect()
+    rig.home()
+    rig.execute(JIB_STEP)
+
+
+def test_unexpected_exceptions_stop_the_units_and_latch_a_fault() -> None:
+    rig = _ready(_rig())
+
+    def broken(_targets):
+        raise OSError("radio gone")
+
+    rig.arm.send_to = broken  # type: ignore[method-assign]
+    with pytest.raises(RigError, match="unexpected_OSError"):
+        rig.execute(JIB_STEP)
+    assert rig.state is RigState.FAULT
+    assert [e["event"] for e in rig.log][-2:] == ["stop", "fault"]
+    rig.acknowledge("operator-1")
+
+
+def test_connect_passes_its_timeout_to_the_turntable() -> None:
+    rig = _rig()
+    seen = []
+    original = rig.turntable.connect
+
+    def spy(timeout_s=2.0):
+        seen.append(timeout_s)
+        return original(timeout_s)
+
+    rig.turntable.connect = spy  # type: ignore[method-assign]
+    rig.connect(timeout_s=25.0)
+    assert seen == [25.0]
+
+
+def test_home_checks_the_arm_is_at_the_planned_park_pose() -> None:
+    rig = _rig()
+    rig.connect()
+    with pytest.raises(RigError, match="arm_not_at_park"):
+        rig.home(park={"jib_tilt_deg": 30.0})
+    assert not rig.homed
+    rig.home(park={"jib_tilt_deg": 0.0, "head_tilt_deg": 0.0})
+    assert rig.homed
+
+
+def test_blank_operator_id_is_refused() -> None:
+    rig = _ready(_rig(SimulatedArmFaults(stall_on_move=1)))
+    with pytest.raises(RigError):
+        rig.execute(JIB_STEP)
+    with pytest.raises(RigError, match="operator_id_invalid"):
+        rig.acknowledge("   ")

@@ -207,3 +207,21 @@ def test_turntable_transport_maps_frames_and_pan_sign() -> None:
     assert sdk.devices[HEADONE].move.calls[-1] == {"stop": 0}
     with pytest.raises(RigError, match="pan_sign_invalid"):
         EdelkroneTurntableTransport(sdk, headone_mac=HEADONE, pan_sign=2.0)
+
+
+def test_unknown_motion_state_counts_as_moving_and_headone_needs_pan() -> None:
+    sdk = FakeSdk()
+    arm = EdelkroneArm(sdk, head_mac=HEAD, module_macs=[JIB])
+    arm.connect(1.0)
+    sdk.devices[HEAD].move.is_moving = None  # no reading yet
+    assert arm.read().moving is True
+
+    class NoPanSdk(FakeSdk):
+        def connect(self, *, mac, with_modules=None, timeout=20.0):
+            device = FakeDevice(EdlSetup.PAN_TILT_AND_SLIDE, (RigAxis.TILT,))
+            self.devices[mac] = device
+            return device
+
+    transport = EdelkroneTurntableTransport(NoPanSdk(), headone_mac=HEADONE)
+    with pytest.raises(Exception, match="turntable_unit_has_no_pan_axis"):
+        transport.open(1.0)

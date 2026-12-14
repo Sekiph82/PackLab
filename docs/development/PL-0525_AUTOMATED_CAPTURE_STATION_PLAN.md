@@ -121,8 +121,8 @@ Rules kept from the existing code:
   the ~3.5 kg payload are not modelled (PL-0527/PL-0533).
 - Transit safety: the SDK does not keep axes or units in step, so the plan, not the device,
   orders every move. The platter never turns while the arm is moving; between rings the arm
-  first lifts to a safe height above the product cylinder, then changes tilt/pan, then lowers
-  to the next ring. Every intermediate point is checked against the envelope, with a margin
+  moves along a path checked against the product and table (as built: one checked jib arc,
+  see below). Every intermediate point is checked against the envelope, with a margin
   for the stop latency (about 0.6-1.3 s of travel at the configured speed).
 - Tests: synthetic geometry, round-trip forward/inverse kinematics, refusals, transit paths.
 
@@ -149,6 +149,20 @@ Rules kept from the existing code:
   and a test that Studio starts and imports with the flag off and the packages absent.
 - Tests: simulated rig only in CI; the edelkrone adapter is tested against a fake SDK module.
   Real-device behaviour (BLE, settle, accuracy) stays open until PL-0533/PL-0534.
+
+- As built (`rig_backend.py`, `edelkrone_rig.py`): the protocol is `StationRig` (connect, home
+  with a park-pose check, `execute(MotionStep)`, stop, emergency stop, acknowledge, reset) over
+  an `ArmUnit` (`SimulatedArm`, `EdelkroneArm`) and the PL-0425 `TurntableDriver`
+  (`EdelkroneTurntableTransport`). An e-stop request is forwarded to the turntable driver and
+  checked before every step and arm poll; FAULT and ESTOP latches survive a disconnect; any
+  unexpected exception stops both units and latches FAULT. Settle tolerance 0.4 deg (the SDK's
+  own jib arrival check), with a start grace before an idle-but-off-target reading counts.
+- Deferred, not done: the manual-elevation fallback (only if the vendor says the jib cannot be
+  driven under the head); the hash-pinned optional lock (after the vendor answer); Studio does
+  not import the adapter yet (PL-0531 adds the page and its flag-off import test). HOME is the
+  HeadONE's own pan 0, not a reference sensor; continuous targets add up over a run, so the
+  next HOME unwinds several turns and approaches from the other side: check on the rig and add
+  an unwind-then-clockwise approach or a reference mark in PL-0533.
 
 ### PL-0528 Camera backends (iPhone and cameras)
 `CameraBackend` protocol: `prepare(session)`, `shoot(shot_id, timeout) -> CapturedPhoto | Refusal`,

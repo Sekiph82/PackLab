@@ -25,10 +25,11 @@ import os
 import random
 import secrets
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Final, Protocol
+from typing import Final, NoReturn, Protocol
 
 from packlab_core.config import ConfigError
 from packlab_core.rig_kinematics import MotionStep
@@ -114,15 +115,21 @@ class StepResult:
 class StationRig:
     arm: ArmUnit
     turntable: TurntableDriver
-    tolerance_deg: float = 0.2
+    # The SDK's own arrival check for jib moves is about 0.4 deg; settle within that.
+    tolerance_deg: float = 0.4
     settle_samples: int = 5
     poll_s: float = 0.05
     move_timeout_s: float = 60.0
+    # A unit may report idle and off target before its move starts (move.to returns once the
+    # commands are sent); position_error only counts readings after this grace period.
+    start_grace_s: float = 1.0
+    turntable_stop_timeout_s: float = 3.0  # SDK stop() alone takes about 0.6-1.3 s
     state: RigState = RigState.DISCONNECTED
     homed: bool = False
     fault_code: str | None = None
     log: list[dict[str, object]] = field(default_factory=list)
     _token: str | None = None
+    _linked: bool = False
     _estop_request: threading.Event = field(default_factory=threading.Event)
 
     def __post_init__(self) -> None:
@@ -130,61 +137,79 @@ class StationRig:
             raise RigError("settle_parameters_invalid")
         if not 0.0 < self.poll_s <= 1.0 or not 0.0 < self.move_timeout_s <= 600.0:
             raise RigError("timing_parameters_invalid")
+        if (
+            not 0.0 <= self.start_grace_s <= 30.0
+            or not 0.5 <= self.turntable_stop_timeout_s <= 30.0
+        ):
+            raise RigError("timing_parameters_invalid")
 
     # -- lifecycle -------------------------------------------------------------------
     def connect(self, timeout_s: float = 30.0) -> None:
+        """Connect both units. Refused while a FAULT or ESTOP latch is set (reset first)."""
         if self.state is not RigState.DISCONNECTED:
-            raise RigError("already_connected")
+            raise RigError("already_connected" if self._linked else "motion_refused", self.state)
         try:
             self.arm.connect(timeout_s)
             self._check_layout(self.arm.read())
         except RigError as error:
             self.arm.disconnect()
             raise RigError(error.code, error.detail) from error
-        if self.turntable.state.value != "DISCONNECTED":  # the driver keeps its link
-            self.state, self.homed = RigState.IDLE, False
-            self._record("connect", ok=True)
-            return
-        result = self.turntable.connect()
-        if not result.ok:
-            self.arm.disconnect()
-            raise RigError("turntable_" + (result.reason_code or "connect_failed"))
+        if self.turntable.state.value == "DISCONNECTED":
+            result = self.turntable.connect(timeout_s)
+            if not result.ok:
+                self.arm.disconnect()
+                raise RigError("turntable_" + (result.reason_code or "connect_failed"))
+        self._linked = True
         self.state, self.homed = RigState.IDLE, False
         self._record("connect", ok=True)
 
     def disconnect(self) -> None:
+        """Stop and unlink. A FAULT or ESTOP latch survives the disconnect."""
         self.stop()
         self.arm.disconnect()  # the turntable driver keeps its own link state
-        if self.state is not RigState.ESTOP_LATCHED:
+        self._linked = False
+        if self.state not in {RigState.ESTOP_LATCHED, RigState.FAULT}:
             self.state = RigState.DISCONNECTED
         self.homed = False
         self._record("disconnect", ok=True)
 
-    def home(self) -> None:
-        """Home the platter and confirm the arm reports a trusted position."""
+    def home(self, park: Mapping[str, float] | None = None) -> None:
+        """Home the platter; check the arm reports a trusted position at the park pose.
+
+        ``park`` (plan joint names) is where the PL-0526 plan's first transit starts; the arm
+        is never driven there from an unknown pose, the operator parks it.
+        """
         self._require_idle(require_homed=False)
-        result = self.turntable.home()
-        if not result.ok:
-            self._fault("turntable_" + (result.reason_code or "home_failed"))
-        reading = self._read_arm()
-        if any(reading.pose.get(axis) is None for axis in ("jib_tilt_deg", "tilt_deg")):
-            self._fault("arm_position_unknown")
+        with self._guard():
+            result = self.turntable.home()
+            if not result.ok:
+                self._fault("turntable_" + (result.reason_code or "home_failed"))
+            reading = self._read_arm()
+            if any(reading.pose.get(axis) is None for axis in ("jib_tilt_deg", "tilt_deg")):
+                self._fault("arm_position_unknown")
+            for key, wanted in (park or {}).items():
+                got = reading.pose.get(_ARM_AXES.get(key, key))
+                if got is None or abs(got - float(wanted)) > max(1.0, self.tolerance_deg):
+                    raise RigError("arm_not_at_park", key)
         self.homed = True
         self._record("home", ok=True)
 
     # -- motion ----------------------------------------------------------------------
     def execute(self, step: MotionStep) -> StepResult:
         self._require_idle(require_homed=True)
-        if step.unit == "platter":
-            return self._move_platter(step)
-        if step.unit in {"jib", "head"}:
+        self._honour_estop()
+        if step.unit not in {"platter", "jib", "head"}:
+            raise RigError("unit_unknown", step.unit)
+        with self._guard():
+            if step.unit == "platter":
+                return self._move_platter(step)
             return self._move_arm(step)
-        raise RigError("unit_unknown", step.unit)
 
     def _move_platter(self, step: MotionStep) -> StepResult:
         target = float(step.target["platter_deg"])
         self.state = RigState.MOVING
         result = self.turntable.rotate_to(target)
+        self._honour_estop()  # the driver aborts on the forwarded request
         if not result.ok or result.settled is None:
             self._fault("turntable_" + (result.reason_code or "move_failed"))
         self.state = RigState.IDLE
@@ -214,9 +239,7 @@ class StationRig:
             self._fault(error.code)
         good = still_off = 0
         while True:
-            if self._estop_request.is_set():
-                self.emergency_stop()
-                raise RigError("emergency_stop")
+            self._honour_estop()
             if self.arm.now() - start > self.move_timeout_s:
                 self._fault("settle_timeout")
             self.arm.sleep(self.poll_s)
@@ -226,9 +249,10 @@ class StationRig:
                 got = reading.pose.get(axis)
                 errors.append(math.inf if got is None else abs(got - wanted))
             within = max(errors) <= self.tolerance_deg
+            past_grace = self.arm.now() - start >= self.start_grace_s
             if not reading.moving and within:
                 good, still_off = good + 1, 0
-            elif not reading.moving:
+            elif not reading.moving and past_grace:
                 good, still_off = 0, still_off + 1
             else:
                 good = still_off = 0
@@ -244,34 +268,44 @@ class StationRig:
     # -- stopping and faults ---------------------------------------------------------
     def stop(self) -> None:
         """Ordinary stop of both units; does not raise (usable in ``finally``)."""
-        for action in (self.arm.stop, self.turntable.stop):
-            try:
-                action()
-            except Exception:  # noqa: BLE001 - a stop must reach every unit
-                pass
+        try:
+            self.arm.stop()
+        except Exception:  # noqa: BLE001 - a stop must reach every unit
+            pass
+        try:
+            if self.turntable.state.value in {"MOVING", "HOMING", "SETTLING"}:
+                self.turntable.stop(timeout_s=self.turntable_stop_timeout_s)
+        except Exception:  # noqa: BLE001
+            pass
         self._record("stop", ok=True)
 
     def request_emergency_stop(self) -> None:
-        """The only call allowed from another thread; honoured between arm polls."""
+        """The only call allowed from another thread.
+
+        The turntable driver checks the request between its transport polls; the arm loop checks
+        it before every poll and before any step starts.
+        """
         self._estop_request.set()
+        self.turntable.request_emergency_stop()
 
     def emergency_stop(self) -> None:
+        self.state, self.homed = RigState.ESTOP_LATCHED, False  # latch first, then stop
+        self._record("emergency_stop", ok=True)
         self.stop()
         try:
-            self.turntable.emergency_stop()
+            if self.turntable.state.value != "ESTOP_LATCHED":
+                self.turntable.emergency_stop(timeout_s=self.turntable_stop_timeout_s)
         except Exception:  # noqa: BLE001
             pass
-        self.state, self.homed = RigState.ESTOP_LATCHED, False
         self._estop_request.clear()
-        self._record("emergency_stop", ok=True)
 
     def acknowledge(self, operator_id: str) -> str:
         if self.state not in {RigState.FAULT, RigState.ESTOP_LATCHED}:
             raise RigError("nothing_to_acknowledge")
-        if not operator_id or len(operator_id) > 64:
+        if not isinstance(operator_id, str) or not operator_id.strip() or len(operator_id) > 64:
             raise RigError("operator_id_invalid")
         self._token = secrets.token_hex(16)
-        self._record("acknowledge", operator=operator_id)
+        self._record("acknowledge", operator=operator_id.strip())
         return self._token
 
     def reset(self, token: str) -> None:
@@ -283,14 +317,31 @@ class StationRig:
             if not result.ok:
                 raise RigError("turntable_" + (result.reason_code or "reset_failed"))
         self._token, self.fault_code = None, None
-        self.state, self.homed = RigState.IDLE, False  # must home again
+        # Must home again; after a disconnect the arm has to be connected first.
+        self.state = RigState.IDLE if self._linked else RigState.DISCONNECTED
+        self.homed = False
         self._record("reset", ok=True)
 
-    def _fault(self, code: str) -> None:
+    def _honour_estop(self) -> None:
+        if self._estop_request.is_set():
+            self.emergency_stop()
+            raise RigError("emergency_stop")
+
+    @contextmanager
+    def _guard(self) -> Iterator[None]:
+        """Any unexpected exception during a command stops the units and latches FAULT."""
+        try:
+            yield
+        except RigError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            self._fault("unexpected_" + type(error).__name__, error)
+
+    def _fault(self, code: str, cause: BaseException | None = None) -> NoReturn:
         self.stop()
         self.state, self.homed, self.fault_code = RigState.FAULT, False, code
         self._record("fault", code=code)
-        raise RigError(code)
+        raise RigError(code) from cause
 
     def _read_arm(self) -> ArmReading:
         try:

@@ -116,7 +116,7 @@ class EdelkroneArm:
             raise RigError("position_not_trusted")
         pose = status.pose
         return ArmReading(
-            moving=bool(device.move.is_moving),
+            moving=device.move.is_moving is not False,  # None: no reading yet
             pose={axis: getattr(pose, axis, None) for axis in _ARM_AXES},
             layout=_name(status.layout) or None,
             modules_responding=status.modules_responding,
@@ -164,6 +164,10 @@ class EdelkroneTurntableTransport:
             self._device = self._sdk.connect(mac=self._mac, timeout=max(timeout_s, 1.0))
         except self._sdk.Error as error:
             raise TurntableTransportDisconnected(_sdk_code(error)) from error
+        axes = {_name(axis) for axis in getattr(self._device.info, "axes", ())}
+        if "pan" not in axes:
+            self.close()
+            raise TurntableTransportDisconnected("turntable_unit_has_no_pan_axis")
 
     def close(self) -> None:
         if self._device is not None:
@@ -183,7 +187,9 @@ class EdelkroneTurntableTransport:
             else:  # STOP and ESTOP: the SDK has one stop; it never raises
                 device.move.stop(settle=0)
             accepted = True
-        except self._sdk.Error:
+        except self._sdk.Error as error:
+            if getattr(error, "reason", None) in {"not_connected", "dropped"}:
+                raise TurntableTransportDisconnected(_sdk_code(error)) from error
             accepted = False
         self._inbox.append(Ack(frame.command_id, accepted))
 
@@ -202,7 +208,7 @@ class EdelkroneTurntableTransport:
             return None
         self._seq += 1
         return StatusReport(
-            self._seq, (self._sign * float(pan)) % 360.0, bool(device.move.is_moving)
+            self._seq, (self._sign * float(pan)) % 360.0, device.move.is_moving is not False
         )
 
     def now(self) -> float:
