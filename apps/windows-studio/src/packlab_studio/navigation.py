@@ -511,7 +511,7 @@ class NavigationPanel(QWidget):
                 title, description, icon = ROUTE_TEXT[route]
                 item = QListWidgetItem(style.standardIcon(icon), tr(title))
                 item.setToolTip(tr(description))
-                item.setData(0x0100, route.value)
+                item.setData(Qt.ItemDataRole.UserRole, route.value)
                 self.list.addItem(item)
         self.list.currentItemChanged.connect(self._on_item_changed)
         # screen readers and UI Automation select an item without making it current
@@ -556,13 +556,13 @@ class NavigationPanel(QWidget):
 
     def item_for(self, route: Route) -> QListWidgetItem:
         for index in range(self.list.count()):
-            if self.list.item(index).data(0x0100) == route.value:
+            if self.list.item(index).data(Qt.ItemDataRole.UserRole) == route.value:
                 return self.list.item(index)
         raise KeyError(route)
 
     def select_route(self, route: Route) -> None:
         for index in range(self.list.count()):
-            if self.list.item(index).data(0x0100) == route.value:
+            if self.list.item(index).data(Qt.ItemDataRole.UserRole) == route.value:
                 self.list.setCurrentRow(index)
                 return
 
@@ -570,12 +570,14 @@ class NavigationPanel(QWidget):
         self, current: QListWidgetItem | None, _previous: QListWidgetItem | None
     ) -> None:
         if current is not None:
-            self.route_requested.emit(str(current.data(0x0100)))
+            self.route_requested.emit(str(current.data(Qt.ItemDataRole.UserRole)))
 
     def _on_selection_changed(self) -> None:
         selected = self.list.selectedItems()
         if len(selected) == 1 and selected[0] is not self.list.currentItem():
-            if selected[0].data(0x0100) is not None:  # a page, never a group heading
+            if (
+                selected[0].data(Qt.ItemDataRole.UserRole) is not None
+            ):  # a page, never a group heading
                 self.list.setCurrentItem(selected[0])
 
 
@@ -589,7 +591,7 @@ class _HeadingDelegate(QStyledItemDelegate):
 
     def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
         super().initStyleOption(option, index)
-        if index.data(0x0100) is None:  # a group heading, not a page
+        if index.data(Qt.ItemDataRole.UserRole) is None:  # a group heading, not a page
             option.state |= QStyle.StateFlag.State_Enabled
             colour = option.palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText)
             colour.setAlphaF(0.7)

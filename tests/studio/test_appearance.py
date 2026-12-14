@@ -127,3 +127,39 @@ def test_navigation_headings_stay_readable_in_both_modes(app, window, text, base
         )
     )
     assert contrast_ratio(solid, QColor(base)) >= 4.5
+
+
+def test_artwork_is_shown_on_a_white_backing(app) -> None:
+    from PySide6.QtGui import QPixmap
+
+    from packlab_studio.appearance import on_paper
+
+    clear = QPixmap(8, 8)
+    clear.fill(Qt.GlobalColor.transparent)
+    assert on_paper(clear).toImage().pixelColor(4, 4) == QColor("white")
+
+
+def test_headings_are_drawn_enabled_and_pages_untouched(app) -> None:
+    from PySide6.QtWidgets import QListWidget, QListWidgetItem, QStyle, QStyleOptionViewItem
+
+    from packlab_studio.navigation import _HeadingDelegate
+
+    nav = QListWidget()
+    heading = QListWidgetItem("DESIGN")
+    heading.setFlags(Qt.ItemFlag.NoItemFlags)
+    page = QListWidgetItem("Labels")
+    page.setData(Qt.ItemDataRole.UserRole, "labels")
+    nav.addItem(heading)
+    nav.addItem(page)
+    delegate = _HeadingDelegate(nav)
+    shown = []
+    for row in (0, 1):
+        option = QStyleOptionViewItem()
+        option.initFrom(nav)
+        before = QColor(option.palette.color(QPalette.ColorRole.Text))
+        delegate.initStyleOption(option, nav.model().index(row, 0))
+        shown.append((option, before))
+    heading_option, _ = shown[0]
+    assert heading_option.state & QStyle.StateFlag.State_Enabled
+    page_option, page_before = shown[1]
+    assert page_option.palette.color(QPalette.ColorRole.Text) == page_before

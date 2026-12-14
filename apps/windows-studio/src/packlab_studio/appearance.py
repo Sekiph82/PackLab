@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Final
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication, QPalette
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPalette, QPixmap
 
 APPEARANCE_KEY: Final = "ui/appearance"
 DEFAULT_APPEARANCE: Final = "system"
@@ -71,6 +71,17 @@ def status_color(kind: str, palette: QPalette | None = None) -> QColor:
     return QColor(dark if is_dark(palette) else light)
 
 
+def on_paper(pixmap: QPixmap) -> QPixmap:
+    """Artwork on a white backing, so dark ink on a transparent background stays visible."""
+    backed = QPixmap(pixmap.size())
+    backed.setDevicePixelRatio(pixmap.devicePixelRatio())
+    backed.fill(QColor("white"))
+    painter = QPainter(backed)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    return backed
+
+
 def contrast_ratio(foreground: QColor, background: QColor) -> float:
     """WCAG 2 contrast ratio between two opaque colours."""
 
@@ -96,6 +107,7 @@ __all__ = [
     "contrast_ratio",
     "is_dark",
     "normalize_appearance",
+    "on_paper",
     "requested_scheme",
     "status_color",
 ]
