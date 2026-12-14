@@ -187,3 +187,73 @@ def test_swift_mirror_and_schema_agree_on_the_iphone_device(repo_root: Path) -> 
     sample = {"platform": "iOS", "model": "iPhone 16", "os_version": "18.6", "lens": "main"}
     sample |= {"device_identifier": "dev-1"}
     assert set(sample) == swift_keys and validator.is_valid(sample)
+
+
+def _small(tmp_path: Path):
+    recipe = StationRecipe.create((30.0,), 3, top_down=False)
+    return recipe, _run(tmp_path, recipe, poses=False)
+
+
+@pytest.mark.parametrize(
+    ("settings", "code"),
+    [
+        ({"white_balance_k": 500}, "photo_metadata_invalid"),
+        ({"iso": 2_000_000}, "photo_metadata_invalid"),
+        ({"exposure_s": float("inf")}, "capture_setting_invalid"),
+        ({"iso": 100.5}, "capture_setting_invalid"),
+        ({"note": float("nan")}, "non_finite_value"),
+    ],
+)
+def test_settings_that_break_photo_metadata_are_refused(tmp_path: Path, settings, code) -> None:
+    recipe, records = _small(tmp_path)
+    with pytest.raises(StationPackageError, match=code):
+        write_station_package(
+            tmp_path / "x.packscan",
+            capture_id="run-d",
+            recipe=recipe,
+            device=CAMERA,
+            records=records,
+            settings=settings,
+        )
+    assert not (tmp_path / "x.packscan").exists()
+
+
+def test_platter_angles_are_wrapped_and_off_target_runs_refused(tmp_path: Path) -> None:
+    import dataclasses
+
+    recipe, records = _small(tmp_path)
+    base = {"capture_id": "run-e", "recipe": recipe, "device": CAMERA}
+    wrapped = [dataclasses.replace(records[0], platter_reported_deg=-0.05), *records[1:]]
+    package = write_station_package(tmp_path / "ok.packscan", records=wrapped, **base)
+    first = _read(package, "metadata/station.json")["photos"][0]
+    assert first["platter_reported_deg"] == pytest.approx(359.95)
+    off = [dataclasses.replace(records[0], platter_reported_deg=5.0), *records[1:]]
+    with pytest.raises(StationPackageError, match="turntable_sync_incomplete"):
+        write_station_package(tmp_path / "x.packscan", records=off, **base)
+    nan = [dataclasses.replace(records[0], platter_reported_deg=float("nan")), *records[1:]]
+    with pytest.raises(StationPackageError, match="platter_angle_invalid"):
+        write_station_package(tmp_path / "x.packscan", records=nan, **base)
+
+
+def test_other_refusal_codes(tmp_path: Path) -> None:
+    import dataclasses
+
+    recipe, records = _small(tmp_path)
+    base = {"recipe": recipe, "device": CAMERA}
+    with pytest.raises(StationPackageError, match="capture_id_invalid"):
+        write_station_package(tmp_path / "x", capture_id="../x", records=records, **base)
+    swapped = [dataclasses.replace(records[0], photo=records[1].photo), *records[1:]]
+    with pytest.raises(StationPackageError, match="photo_does_not_match_shot"):
+        write_station_package(tmp_path / "x", capture_id="r", records=swapped, **base)
+    for kind, code in (("Android", "platform_invalid"), ("iOS", "ios_version_required")):
+        with pytest.raises(StationPackageError, match=code):
+            write_station_package(
+                tmp_path / "x",
+                capture_id="r",
+                recipe=recipe,
+                device=StationDevice(kind, "m"),
+                records=records,
+            )
+    records[0].photo.path.unlink()  # type: ignore[union-attr]
+    with pytest.raises(StationPackageError, match="photo_file_missing"):
+        write_station_package(tmp_path / "x", capture_id="r", records=records, **base)

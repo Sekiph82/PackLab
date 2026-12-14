@@ -16,7 +16,10 @@ unverified geometry (``mm_unverified``), never ground truth or Scan Master autho
 
 Photo metadata: pixel size is read from the image header (PNG, JPEG); focal length, exposure,
 ISO and white balance are ``not_recorded`` unless the capture format supplies them
-(``operator``). EXIF reading is not implemented yet.
+(``operator``). EXIF reading is not implemented yet. photos.json is checked against its schema
+before writing; non-finite numbers are refused. Turntable ``frame_index``/``frame_count`` run
+across all ring photos of the run (not per ring); a per-ring turntable mode is derived from
+``ring_index``/``stop_index``, not copied from these fields.
 """
 
 from __future__ import annotations
@@ -32,7 +35,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from packlab_core.camera_backend import CapturedPhoto
-from packlab_core.packscan.container import write_packscan
+from packlab_core.packscan.container import (
+    PackScanError,
+    _validate_against_schema,
+    write_packscan,
+)
 from packlab_core.rig_kinematics import PlannedPose
 from packlab_core.station_recipe import STATION_RECIPE_CONTRACT, StationRecipe, StationShot
 from packlab_core.turntable_sync import (
@@ -43,7 +50,11 @@ from packlab_core.turntable_sync import (
 
 STATION_RECORD_CONTRACT = "packlab.station-run-record.v1"
 STATION_RECORD_PATH = "metadata/station.json"
-_MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".heic": "image/heic"}
+_MEDIA = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}  # HEIC: no size reader yet
 _CAPTURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _RECIPE_KEYS = frozenset(
     {"contract", "recipe_id", "elevations_deg", "stops_per_ring", "top_down", "angle_convention",
@@ -130,10 +141,14 @@ def image_size(data: bytes) -> tuple[int, int] | None:
 
 def _measurement(settings: Mapping[str, object], key: str, unit: str) -> dict[str, object]:
     value = settings.get(key)
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-        number: float | int = int(value) if unit in {"iso", "K"} else float(value)
-        return {"status": "available", "value": number, "unit": unit, "source": "operator"}
-    return {"status": "not_recorded"}
+    if value is None:
+        return {"status": "not_recorded"}
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise StationPackageError("capture_setting_invalid", key)
+    if value <= 0 or (unit in {"iso", "K"} and value != int(value)):
+        raise StationPackageError("capture_setting_invalid", key)
+    number: float | int = int(value) if unit in {"iso", "K"} else float(value)
+    return {"status": "available", "value": number, "unit": unit, "source": "operator"}
 
 
 def _look_at_pose(camera: Sequence[float], target: Sequence[float]) -> tuple[float, ...]:
@@ -159,7 +174,11 @@ def _utc(timestamp: float) -> str:
 
 
 def _json(value: object) -> bytes:
-    return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        text = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except ValueError as error:  # NaN or infinity: strict JSON readers (Swift) refuse them
+        raise StationPackageError("non_finite_value") from error
+    return (text + "\n").encode("utf-8")
 
 
 def write_station_package(
@@ -235,12 +254,17 @@ def write_station_package(
                 "white_balance_kelvin": _measurement(settings, "white_balance_k", "K"),
             }
         )
+        reported = record.platter_reported_deg
+        if reported is not None:
+            if isinstance(reported, bool) or not math.isfinite(reported):
+                raise StationPackageError("platter_angle_invalid", record.shot.label)
+            reported = float(reported) % 360.0
         if not record.shot.top_down:
             events.append(
                 TurntableAngleEvent(
                     sequence,
                     record.shot.platter_deg,
-                    record.platter_reported_deg,
+                    reported,
                     "station-turntable",
                 )
             )
@@ -249,11 +273,7 @@ def write_station_package(
             if record.pose.shot.shot_id != record.shot.shot_id:
                 raise StationPackageError("pose_does_not_match_shot", record.shot.label)
             station_pose = _look_at_pose(record.pose.camera_mm, (0.0, 0.0, target_height_mm))
-            angle = (
-                record.platter_reported_deg
-                if record.platter_reported_deg is not None
-                else record.shot.platter_deg
-            )
+            angle = reported if reported is not None else record.shot.platter_deg
             prior = {
                 "camera_to_object": list(virtual_camera_to_world(station_pose, angle % 360.0)),
                 "matrix": "row_major_4x4",
@@ -273,7 +293,7 @@ def write_station_package(
                 "top_down": record.shot.top_down,
                 "planned_elevation_deg": record.shot.elevation_deg,
                 "platter_commanded_deg": record.shot.platter_deg,
-                "platter_reported_deg": record.platter_reported_deg,
+                "platter_reported_deg": reported,
                 "joints_commanded": record.pose.joints.as_dict() if record.pose else None,
                 "joints_reported": dict(record.joints_reported) or None,
                 "camera_pose_prior": prior,
@@ -285,6 +305,8 @@ def write_station_package(
         [(item["photo_id"], item["sequence"]) for item in station if not item["top_down"]],
         events,
     )
+    if sync["status"] != "COMPLETE":  # a platter angle off target: no package
+        raise StationPackageError("turntable_sync_incomplete", str(sync["unbound_photos"]))
     bound = {b["photo_id"]: b for b in sync["bound_photos"]}  # type: ignore[index, union-attr]
     for item in station:
         binding = bound.get(item["photo_id"])  # type: ignore[arg-type]
@@ -303,7 +325,14 @@ def write_station_package(
         "authority_class": "STATION_RUN_RECORD",
         "scan_master_replaced": False,
     }
-    payloads["metadata/photos.json"] = _json({"schema_version": "1.0.0", "photos": photos})
+    photo_metadata = {"schema_version": "1.0.0", "photos": photos}
+    try:  # write_packscan checks only the manifest; the build reads photos.json later
+        _validate_against_schema(
+            photo_metadata, "photo-metadata.schema.json", "metadata/photos.json", "invalid"
+        )
+    except PackScanError as error:
+        raise StationPackageError("photo_metadata_invalid", str(error)) from error
+    payloads["metadata/photos.json"] = _json(photo_metadata)
     payloads[STATION_RECORD_PATH] = _json(record_body)
     for path, kind in (("metadata/photos.json", "photo_metadata"), (STATION_RECORD_PATH, "other")):
         entries.append(
