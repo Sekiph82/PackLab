@@ -6,7 +6,7 @@ Code: `core/src/packlab_core/gs1_placement.py`. Tests: `tests/core/test_gs1_plac
 ## Flow
 
 1. **GTIN and symbology source.** ERP contract `povu-ecosystem` 1.5.0 (ERP 56b9aba2,
-   content_sha256 `d2995bc8…61a2a11`, vendored in `contracts/erp/povu-ecosystem-1.5.0/`) defines
+   content_sha256 `d2995bc8…61a2a11`; now pinned at 1.6.0, `contracts/erp/povu-ecosystem-1.6.0/`, unchanged for GS1) defines
    the feed entity `product_barcode` (1.4.0), one per product: `product_id`, `gtin`, `barcode_type`
    (EAN13 | UPC_A | ITF14 | GS1_128 | GS1_DATAMATRIX | CODE128 | QR_CODE), `packaging_level`
    (UNIT | INNER_PACK | CARTON | PALLET), `carton_gtin`, `pallet_gtin`, `is_active`, plus
