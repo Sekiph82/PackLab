@@ -33,7 +33,7 @@ from __future__ import annotations
 import importlib
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from types import ModuleType
 from typing import Any
 
@@ -73,15 +73,65 @@ def _stop_quietly(device: Any) -> None:
         pass
 
 
-def _stop_if_still_moving(device: Any) -> None:
-    """A unit left moving by a lost session keeps going: stop it before anything else."""
+STOP_ON_CONNECT_TIMEOUT_S = 3.0  # SDK stop() takes about 0.6-1.3 s; allow margin
+
+
+def unit_address(value: str) -> str:
+    """A BLE address as one spelling (upper case, trimmed); empty is refused."""
+    text = str(value or "").strip().upper()
+    if not text:
+        raise RigError("unit_address_invalid")
+    return text
+
+
+def _stop_if_still_moving(
+    device: Any,
+    *,
+    clock: Callable[[], float],
+    sleeper: Callable[[float], None],
+    timeout_s: float = STOP_ON_CONNECT_TIMEOUT_S,
+) -> bool:
+    """A unit left moving by a lost session keeps going: stop it and wait until it is idle.
+
+    Returns False when the unit cannot be shown idle within ``timeout_s`` (no reading, or still
+    moving); the caller refuses the connection rather than home a unit that is still coasting.
+    """
     try:
         device.refresh()
     except Exception:  # noqa: BLE001 - a fresh link without a reading is still stopped
         _stop_quietly(device)
-        return
-    if device.move.is_moving is not False:
+        return False
+    if device.move.is_moving is False:
+        return True
+    _stop_quietly(device)
+    deadline = clock() + timeout_s
+    while clock() < deadline:
+        sleeper(0.1)
+        try:
+            device.refresh()
+        except Exception:  # noqa: BLE001
+            return False
+        if device.move.is_moving is False:
+            return True
+    return False
+
+
+def _release(devices: Sequence[Any]) -> None:
+    """Stop EVERY unit first, then close every link; re-raise the first close error.
+
+    A move continues to completion after a lost link, so no failure while closing one unit may
+    keep another from being stopped or from being closed.
+    """
+    for device in devices:
         _stop_quietly(device)
+    first: BaseException | None = None
+    for device in devices:
+        try:
+            device.disconnect()
+        except BaseException as error:  # noqa: BLE001 - every link is closed before raising
+            first = first or error
+    if first is not None:
+        raise first
 
 
 class EdelkroneArm:
@@ -98,7 +148,8 @@ class EdelkroneArm:
         clock: Callable[[], float] = time.monotonic,
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
-        if not head_mac or not jib_mac or head_mac == jib_mac:
+        head_mac, jib_mac = unit_address(head_mac), unit_address(jib_mac)
+        if head_mac == jib_mac:
             raise RigError("unit_address_invalid")
         self._sdk, self._head_mac, self._jib_mac = sdk, head_mac, jib_mac
         self._clock, self._sleep = clock, sleeper
@@ -118,26 +169,21 @@ class EdelkroneArm:
             device = self._sdk.connect(mac=mac, timeout=timeout_s)
         except self._sdk.Error as error:
             raise RigError(_sdk_code(error), getattr(error, "message", "")) from error
-        _stop_if_still_moving(device)
-        axes = {_name(axis) for axis in getattr(device.info, "axes", ())}
-        if not needed <= axes:
-            _stop_quietly(device)
-            device.disconnect()
-            raise RigError("layout_refused", f"{mac}: missing axes")
+        try:
+            if not _stop_if_still_moving(device, clock=self._clock, sleeper=self._sleep):
+                raise RigError("unit_not_idle_on_connect", mac)
+            axes = {_name(axis) for axis in getattr(device.info, "axes", ())}
+            if not needed <= axes:
+                raise RigError("layout_refused", f"{mac}: missing axes")
+        except BaseException:
+            _release([device])  # never leave a link open, or a unit unstopped
+            raise
         return device
 
     def disconnect(self) -> None:
-        for attribute in ("_jib", "_head"):
-            device = getattr(self, attribute)
-            if device is None:
-                continue
-            try:
-                _stop_quietly(device)  # a move in flight would otherwise finish on its own
-            finally:
-                try:
-                    device.disconnect()
-                finally:
-                    setattr(self, attribute, None)
+        devices = [d for d in (self._jib, self._head) if d is not None]
+        self._jib = self._head = None
+        _release(devices)  # all stopped first; every link closed even if one close fails
 
     def send_to(self, targets: Mapping[str, float]) -> None:
         unknown = set(targets) - set(_ARM_AXES)
@@ -203,7 +249,8 @@ class EdelkroneTurntableTransport:
     ) -> None:
         if pan_sign not in (1.0, -1.0):
             raise RigError("pan_sign_invalid")
-        self._sdk, self._mac, self._sign, self._poll = sdk, headone_mac, pan_sign, poll_s
+        self._sdk, self._sign, self._poll = sdk, pan_sign, poll_s
+        self._mac = unit_address(headone_mac)
         self._clock, self._sleep = clock, sleeper
         self._device: Any = None
         self._inbox: deque[Message] = deque()
@@ -214,21 +261,20 @@ class EdelkroneTurntableTransport:
             self._device = self._sdk.connect(mac=self._mac, timeout=max(timeout_s, 1.0))
         except self._sdk.Error as error:
             raise TurntableTransportDisconnected(_sdk_code(error)) from error
-        _stop_if_still_moving(self._device)
-        axes = {_name(axis) for axis in getattr(self._device.info, "axes", ())}
-        if "pan" not in axes:
+        try:
+            if not _stop_if_still_moving(self._device, clock=self._clock, sleeper=self._sleep):
+                raise TurntableTransportDisconnected("unit_not_idle_on_connect")
+            axes = {_name(axis) for axis in getattr(self._device.info, "axes", ())}
+            if "pan" not in axes:
+                raise TurntableTransportDisconnected("turntable_unit_has_no_pan_axis")
+        except BaseException:
             self.close()
-            raise TurntableTransportDisconnected("turntable_unit_has_no_pan_axis")
+            raise
 
     def close(self) -> None:
-        if self._device is not None:
-            try:
-                _stop_quietly(self._device)  # a platter move would otherwise finish on its own
-            finally:
-                try:
-                    self._device.disconnect()
-                finally:
-                    self._device = None
+        device, self._device = self._device, None
+        if device is not None:
+            _release([device])  # a platter move would otherwise finish on its own
 
     def send(self, frame: CommandFrame) -> None:
         device = self._require()
@@ -298,7 +344,7 @@ def connect_edelkrone_station(
     module = sdk if sdk is not None else load_edelkrone_sdk(env)
     if sdk is not None and not capture_station_enabled(env):
         raise RigError("capture_station_disabled")
-    if len({head_mac, jib_mac, headone_mac}) != 3:
+    if len({unit_address(head_mac), unit_address(jib_mac), unit_address(headone_mac)}) != 3:
         raise RigError("unit_address_invalid")  # one BLE address per unit
     arm = EdelkroneArm(module, head_mac=head_mac, jib_mac=jib_mac)
     transport = EdelkroneTurntableTransport(module, headone_mac=headone_mac, pan_sign=pan_sign)
@@ -313,4 +359,5 @@ __all__ = [
     "EdelkroneTurntableTransport",
     "connect_edelkrone_station",
     "load_edelkrone_sdk",
+    "unit_address",
 ]

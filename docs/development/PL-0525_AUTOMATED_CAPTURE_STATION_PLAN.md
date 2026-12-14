@@ -169,7 +169,7 @@ Rules kept from the existing code:
   manual-elevation mode: the operator sets each ring's height and head angle by hand (5 prompts
   + top-down), the turntable and camera stay automatic.
 - Unit handling (revised after the vendor answer): head, jib and turntable are three separate
-  SDK connections, each checked on connect for the axes it must have (head pan/tilt, jib
+  SDK connections, each stopped and shown idle on connect (else refused), then checked for the axes it must have (head pan/tilt, jib
   jib_pan/jib_tilt, HeadONE pan); a wrong unit at an address closes the links already opened.
   After a lost link the run stops and latches FAULT, the other units are stopped, and the rig
   is re-homed before the run resumes. Stored poses are never relied on.
@@ -189,7 +189,7 @@ Rules kept from the existing code:
   jib) instead of a jib-under-head set; targets are split per unit; every unit is stopped
   before it is disconnected and stopped on connect if still moving (fake SDK tests only).
 - Deferred, not done: the manual-elevation fallback (no longer expected: the vendor says the
-  jib is SDK-controllable on its own); the hash-pinned optional lock (after the vendor answer); Studio does
+  jib is SDK-controllable on its own); the hash-pinned optional lock (after the owner approves the SDK 0.1.6 download); Studio does
   not import the adapter yet (PL-0531 adds the page and its flag-off import test). HOME is the
   HeadONE's own pan 0, not a reference sensor; continuous targets add up over a run, so the
   next HOME unwinds several turns and approaches from the other side: check on the rig and add

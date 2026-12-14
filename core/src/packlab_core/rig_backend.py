@@ -2,18 +2,21 @@
 
 ``StationRig`` runs the ``MotionStep`` sequence of a PL-0526 ``KinematicPlan`` on two units:
 
-* the arm unit (jib + pan/tilt head as one layout) behind the small ``ArmUnit`` protocol;
+* the arm unit (jib + pan/tilt head; for edelkrone two separate SDK connections, since SDK
+  0.1 has no jib-under-head set for a JibPLUS v2) behind the small ``ArmUnit`` protocol;
 * the turntable through the existing PL-0425 ``TurntableDriver`` state machine.
 
 One unit moves at a time. A move is settled only when the unit reports idle AND every commanded
 axis is within tolerance for N consecutive readings (the PL-0425 rule). Anything unexpected
-(lost link, lost or changed layout, timeout, position error, turntable fault) stops both units
+(lost link, lost or changed layout where the unit reports one, timeout, position error,
+turntable fault) stops both units
 and latches a FAULT; an emergency stop latches ESTOP. Either latch refuses all motion until an
 operator acknowledges, ``reset`` clears it and the rig is homed again. Stored device poses are
 never used.
 
 Safety: the e-stop here is a SOFTWARE latch. The edelkrone SDK's ``stop()`` itself takes about
-0.6-1.3 s in a layout, and a move to a stored pose continues if the link is lost. The primary
+0.6-1.3 s, and a move to a pose or angle continues to completion if the link is lost (vendor
+confirmed), so adapters stop every unit before closing its link. The primary
 safety is a physical power cut on the rig supply that does not depend on this computer
 (PL-0532). Feature flag ``PACKLAB_CAPTURE_STATION_ENABLED`` (default off) gates real devices.
 """
@@ -40,7 +43,7 @@ RIG_BACKEND_CONTRACT: Final = "packlab.station-rig-backend.v1"
 CAPTURE_STATION_FLAG_ENV: Final = "PACKLAB_CAPTURE_STATION_ENABLED"
 LIMITATIONS: Final = (
     "SOFTWARE_ESTOP_ONLY: the physical power cut on the rig supply is the primary safety",
-    "SDK_STOP_LATENCY: edelkrone stop() takes about 0.6-1.3 s in a layout",
+    "SDK_STOP_LATENCY: edelkrone stop() takes about 0.6-1.3 s",
     "NO_REAL_DEVICE_VALIDATED: behaviour on the owner's rig is accepted in PL-0533/PL-0534",
 )
 
@@ -93,7 +96,7 @@ class ArmReading:
 
 
 class ArmUnit(Protocol):
-    """The jib + head layout, seen as one unit. Raises ``RigError`` on link faults."""
+    """The jib + head, seen as one unit (one or several links). Raises ``RigError`` on link faults."""
 
     expected_layout: str
 

@@ -56,6 +56,7 @@ class FakeMove:
     def __init__(self, device: FakeDevice) -> None:
         self._device = device
         self.is_moving = False
+        self.stuck = False  # True: stop() does not halt the unit
         self.calls: list[dict[str, float]] = []
 
     def to(self, **axes: float) -> None:
@@ -65,6 +66,8 @@ class FakeMove:
 
     def stop(self, settle: float = 2.0) -> None:
         self.calls.append({"stop": settle})
+        if not self.stuck:
+            self.is_moving = False
 
 
 class FakeDevice:
@@ -266,3 +269,88 @@ def test_stop_failure_does_not_keep_a_link_open() -> None:
     sdk.devices[JIB].move.stop = broken_stop  # type: ignore[method-assign]
     arm.disconnect()
     assert sdk.devices[JIB].connected is False and sdk.devices[HEAD].connected is False
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += seconds
+
+
+def test_a_failing_jib_close_still_stops_and_closes_the_head() -> None:
+    sdk = FakeSdk()
+    arm = EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB)
+    arm.connect(1.0)
+    head, jib = sdk.devices[HEAD], sdk.devices[JIB]
+
+    def broken_close() -> None:
+        raise FakeError("dropped")
+
+    jib.disconnect = broken_close  # type: ignore[method-assign]
+    with pytest.raises(FakeError, match="dropped"):
+        arm.disconnect()
+    assert head.move.calls[-1] == {"stop": 0} and jib.move.calls[-1] == {"stop": 0}
+    assert head.connected is False
+    with pytest.raises(RigError, match="not_connected"):
+        arm.read()  # both references cleared
+    arm.disconnect()  # a second disconnect does nothing
+
+
+def test_a_unit_that_keeps_moving_after_stop_is_refused_and_released() -> None:
+    sdk = FakeSdk()
+    sdk.moving_on_connect = {JIB}
+    clock = _Clock()
+
+    class StuckSdk(FakeSdk):
+        def connect(self, *, mac, timeout=20.0):
+            device = super().connect(mac=mac, timeout=timeout)
+            device.move.stuck = mac == JIB
+            return device
+
+    stuck = StuckSdk()
+    stuck.moving_on_connect = {JIB}
+    arm = EdelkroneArm(stuck, head_mac=HEAD, jib_mac=JIB, clock=clock.now, sleeper=clock.sleep)
+    with pytest.raises(RigError, match="unit_not_idle_on_connect"):
+        arm.connect(1.0)
+    assert stuck.devices[JIB].connected is False and stuck.devices[HEAD].connected is False
+    assert 2.9 <= clock.t <= 3.5  # waited for the stop, bounded
+
+
+def test_unexpected_error_after_connect_releases_the_link() -> None:
+    class BadInfoSdk(FakeSdk):
+        def connect(self, *, mac, timeout=20.0):
+            device = super().connect(mac=mac, timeout=timeout)
+            if mac == JIB:
+
+                class BrokenInfo:
+                    @property
+                    def axes(self):
+                        raise RuntimeError("firmware answered garbage")
+
+                device.info = BrokenInfo()
+            return device
+
+    sdk = BadInfoSdk()
+    arm = EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB)
+    with pytest.raises(RuntimeError, match="garbage"):
+        arm.connect(1.0)
+    assert sdk.devices[JIB].connected is False and sdk.devices[HEAD].connected is False
+    assert sdk.devices[JIB].move.calls[-1] == {"stop": 0}
+
+
+def test_addresses_are_compared_in_one_spelling_and_must_not_be_empty() -> None:
+    with pytest.raises(RigError, match="unit_address_invalid"):
+        EdelkroneArm(FakeSdk(), head_mac=HEAD, jib_mac=HEAD.lower())
+    with pytest.raises(RigError, match="unit_address_invalid"):
+        connect_edelkrone_station(
+            head_mac=HEAD, jib_mac=JIB, headone_mac=" ", sdk=FakeSdk(), env=ON
+        )
+    with pytest.raises(RigError, match="unit_address_invalid"):
+        connect_edelkrone_station(
+            head_mac=HEAD, jib_mac=JIB, headone_mac=HEAD.lower(), sdk=FakeSdk(), env=ON
+        )
