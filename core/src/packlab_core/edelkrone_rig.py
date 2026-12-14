@@ -98,7 +98,8 @@ def _stop_if_still_moving(
     """
     try:
         device.refresh()
-    except Exception:  # noqa: BLE001 - a fresh link without a reading is still stopped
+    except Exception:  # noqa: BLE001 - no reading: stop it anyway and refuse (PL-0533 checks
+        # that the real SDK gives a reading on the first refresh)
         _stop_quietly(device)
         return False
     if device.move.is_moving is False:
@@ -114,6 +115,14 @@ def _stop_if_still_moving(
         if device.move.is_moving is False:
             return True
     return False
+
+
+def _release_keeping_cause(devices: Sequence[Any]) -> None:
+    """Cleanup after a failed connect: release, but let the original error explain the failure."""
+    try:
+        _release(devices)
+    except BaseException:  # noqa: BLE001, S110 - the links are closed; the first error matters
+        pass
 
 
 def _release(devices: Sequence[Any]) -> None:
@@ -161,7 +170,9 @@ class EdelkroneArm:
             self._head = self._open(self._head_mac, {"pan", "tilt"}, timeout_s)
             self._jib = self._open(self._jib_mac, {"jib_pan", "jib_tilt"}, timeout_s)
         except BaseException:
-            self.disconnect()
+            devices = [d for d in (self._jib, self._head) if d is not None]
+            self._jib = self._head = None
+            _release_keeping_cause(devices)
             raise
 
     def _open(self, mac: str, needed: set[str], timeout_s: float) -> Any:
@@ -176,7 +187,7 @@ class EdelkroneArm:
             if not needed <= axes:
                 raise RigError("layout_refused", f"{mac}: missing axes")
         except BaseException:
-            _release([device])  # never leave a link open, or a unit unstopped
+            _release_keeping_cause([device])  # never leave a link open, or a unit unstopped
             raise
         return device
 
@@ -268,7 +279,8 @@ class EdelkroneTurntableTransport:
             if "pan" not in axes:
                 raise TurntableTransportDisconnected("turntable_unit_has_no_pan_axis")
         except BaseException:
-            self.close()
+            device, self._device = self._device, None
+            _release_keeping_cause([device])
             raise
 
     def close(self) -> None:

@@ -302,8 +302,6 @@ def test_a_failing_jib_close_still_stops_and_closes_the_head() -> None:
 
 
 def test_a_unit_that_keeps_moving_after_stop_is_refused_and_released() -> None:
-    sdk = FakeSdk()
-    sdk.moving_on_connect = {JIB}
     clock = _Clock()
 
     class StuckSdk(FakeSdk):
@@ -354,3 +352,53 @@ def test_addresses_are_compared_in_one_spelling_and_must_not_be_empty() -> None:
         connect_edelkrone_station(
             head_mac=HEAD, jib_mac=JIB, headone_mac=HEAD.lower(), sdk=FakeSdk(), env=ON
         )
+
+
+def test_every_unit_is_stopped_before_any_link_is_closed() -> None:
+    sdk = FakeSdk()
+    arm = EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB)
+    arm.connect(1.0)
+    events: list[str] = []
+    for mac in (HEAD, JIB):
+        device = sdk.devices[mac]
+        device.move.stop = lambda settle=2.0, m=mac: events.append(f"stop {m}")  # type: ignore[method-assign]
+        device.disconnect = lambda m=mac: events.append(f"close {m}")  # type: ignore[method-assign]
+    arm.disconnect()
+    assert [e.split()[0] for e in events] == ["stop", "stop", "close", "close"]
+
+
+def test_a_failed_connect_reports_its_cause_even_if_closing_fails() -> None:
+    class WrongJibSdk(FakeSdk):
+        def connect(self, *, mac, timeout=20.0):
+            device = super().connect(mac=mac, timeout=timeout)
+            if mac == JIB:
+
+                def broken_close() -> None:
+                    raise FakeError("dropped")
+
+                device.disconnect = broken_close  # type: ignore[method-assign]
+            return device
+
+    sdk = WrongJibSdk(jib_axes=(RigAxis.PAN,))
+    with pytest.raises(RigError, match="layout_refused"):
+        EdelkroneArm(sdk, head_mac=HEAD, jib_mac=JIB).connect(1.0)
+    assert sdk.devices[HEAD].connected is False
+
+
+def test_turntable_not_idle_on_connect_is_refused_and_released() -> None:
+    clock = _Clock()
+
+    class StuckSdk(FakeSdk):
+        def connect(self, *, mac, timeout=20.0):
+            device = super().connect(mac=mac, timeout=timeout)
+            device.move.stuck = True
+            return device
+
+    sdk = StuckSdk()
+    sdk.moving_on_connect = {HEADONE}
+    transport = EdelkroneTurntableTransport(
+        sdk, headone_mac=HEADONE, clock=clock.now, sleeper=clock.sleep
+    )
+    with pytest.raises(Exception, match="unit_not_idle_on_connect"):
+        transport.open(1.0)
+    assert sdk.devices[HEADONE].connected is False

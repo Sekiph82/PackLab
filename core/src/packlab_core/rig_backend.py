@@ -173,11 +173,13 @@ class StationRig:
     def disconnect(self) -> None:
         """Stop and unlink. A FAULT or ESTOP latch survives the disconnect."""
         self.stop()
-        self.arm.disconnect()  # the turntable driver keeps its own link state
-        self._linked = False
-        if self.state not in {RigState.ESTOP_LATCHED, RigState.FAULT}:
-            self.state = RigState.DISCONNECTED
-        self.homed = False
+        try:
+            self.arm.disconnect()  # the turntable driver keeps its own link state
+        finally:  # the adapter closed its links even when it raised: never stay "linked"
+            self._linked = False
+            if self.state not in {RigState.ESTOP_LATCHED, RigState.FAULT}:
+                self.state = RigState.DISCONNECTED
+            self.homed = False
         self._record("disconnect", ok=True)
 
     def home(self, park: Mapping[str, float] | None = None) -> None:
