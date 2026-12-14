@@ -92,6 +92,13 @@ Rules kept from the existing code:
 - Supported cameras: the digiCamControl list (Canon and Nikon over USB, Sony over Wi-Fi only),
   with source URL and retrieval date. Listed means listed by digiCamControl, not tested by PackLab.
 - Tests: formats complete for both kinds; list has no duplicates; every entry has a connection.
+- As built (`station_formats.py`): `IPHONE_FORMAT` (main 1x, focus/exposure/white balance
+  locked after the first shot, JPEG, 1.0 s settle) and `CAMERA_FORMAT` (manual exposure ISO 100,
+  1/125 s, f/8, 5500 K, manual focus set once, JPEG+RAW, 1.5 s settle, 0.3 s shutter hold). These
+  are starting defaults for a first test shot, not measured; `as_settings()` feeds the run
+  record (keys match `station_package`, recorded as operator values). 132 cameras from
+  digiCamControl (source URL, retrieved 2026-12-14; one duplicate in the source dropped) with
+  its Control/Live view/Bulb/Record video columns; Sony = Wi-Fi, Canon/Nikon = USB.
 
 ### PL-0537 Studio Automated Studio Setup page (owner request 2026-12-14)
 - A guide page in the SCAN group, before Capture Station: iPhone or camera choice, shopping list
