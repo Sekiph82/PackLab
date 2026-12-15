@@ -327,8 +327,10 @@ def test_position_priors_are_written_as_colmap_stores_them(tmp_path: Path) -> No
             "INSERT INTO pose_priors VALUES (7, 1, 1, 0, ?, NULL, NULL, 0)",
             (struct.pack("<3d", 36.8, -1.3, 1700.0),),
         )
+        nan = struct.pack("<3d", math.nan, math.nan, math.nan)  # EXIF orientation, no GPS
+        db.execute("INSERT INTO pose_priors VALUES (8, 2, 1, 0, ?, NULL, NULL, -1)", (nan,))
     db.close()
-    assert write_position_priors(database, centres, 20.0) == 1  # one GPS prior replaced
+    assert write_position_priors(database, centres, 20.0) == 2  # GPS + UNDEFINED replaced
     with sqlite3.connect(database) as db:
         rows = db.execute(
             "SELECT i.name, p.corr_sensor_id, p.corr_sensor_type, p.position, "

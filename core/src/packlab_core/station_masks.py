@@ -15,8 +15,8 @@ backdrop colour:
    background; everything else is the object (with the platter, which turns with it).
 3. Specks are opened away, parts much smaller than the largest are dropped, holes are
    filled and the mask grows by ``GROW`` of the short side so features on the silhouette
-   edge are kept. A result that runs along more than ``MAX_EDGE`` of the picture edge (a
-   textured table never keyed out) is refused.
+   edge are kept. A result that runs along more than ``MAX_EDGE`` of the picture edge, or
+   ``MAX_SIDE`` of any one side (a textured table never keyed out), is refused.
 
 The backdrop must contrast with the product: a white product on a white backdrop is cut
 away and cannot be detected here; the station guide asks for a contrasting backdrop.
@@ -45,6 +45,7 @@ GROW = 0.01  # of the short side
 MIN_OBJECT = 0.005  # of the picture
 MAX_OBJECT = 0.85
 MAX_EDGE = 0.5  # of the picture's edge pixels the object may run along
+MAX_SIDE = 0.9  # of any one side
 
 
 class StationMaskError(ValueError):
@@ -134,8 +135,9 @@ def backdrop_mask(image: np.ndarray) -> np.ndarray:
         raise StationMaskError("no object found in front of the backdrop")
     if share > MAX_OBJECT:
         raise StationMaskError("the object fills the picture; the backdrop was not found")
+    edges = [obj[0], obj[-1], obj[:, 0], obj[:, -1]]
     edge_pixels = np.concatenate([obj[0], obj[-1], obj[1:-1, 0], obj[1:-1, -1]])
-    if float(edge_pixels.mean()) > MAX_EDGE:
+    if float(edge_pixels.mean()) > MAX_EDGE or max(float(e.mean()) for e in edges) > MAX_SIDE:
         # a textured table or a backdrop the colour of the product: the static scene would
         # be kept as "object" and match itself
         raise StationMaskError("the object runs along most of the picture edge")

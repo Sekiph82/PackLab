@@ -80,6 +80,10 @@ def test_photos_without_a_backdrop_or_an_object_are_refused() -> None:
     table[:300, :] = (214, 219, 219)
     with pytest.raises(StationMaskError, match="along most of the picture edge"):
         backdrop_mask(table)
+    low, _truth = scene(seed=5, horizon=0.55)  # textured table in the bottom 45 %
+    low[495:] = rng.integers(60, 200, (405, 1200, 3)).astype(np.uint8)
+    with pytest.raises(StationMaskError, match="along most of the picture edge"):
+        backdrop_mask(low)
 
 
 def test_masks_are_written_as_8_bit_grayscale_png_and_photos_read_from_any_path(

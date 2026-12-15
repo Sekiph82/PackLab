@@ -561,7 +561,6 @@ def _same_size(mask: bytes, photo: Path) -> None:
 
 # COLMAP 4.2.1 database enums: SensorType::CAMERA, PosePrior::CoordinateSystem::CARTESIAN.
 _SENSOR_CAMERA = 0
-_PRIOR_WGS84 = 0
 _PRIOR_CARTESIAN = 1
 
 
@@ -573,9 +572,10 @@ def write_position_priors(
     ``centres`` follow the capture order, which the working names carry as a 4-digit
     position prefix (checked); image ids are read from the database, so this runs after
     ``canonicalize_image_ids``. Blobs are little-endian doubles as COLMAP stores Eigen
-    matrices (position 3, covariance 3x3 column-major, gravity 3, NaN = unknown). GPS
-    priors COLMAP read from photo EXIF are replaced (the station frame is not GPS); the
-    count removed is returned. Refuses other existing priors or a count that does not match.
+    matrices (position 3, covariance 3x3 column-major, gravity 3, NaN = unknown). The
+    priors COLMAP wrote from photo EXIF (GPS, or UNDEFINED rows with a NaN position for
+    any JPEG with an orientation tag) are replaced; the count removed is returned. Refuses
+    existing Cartesian priors or a count that does not match.
     """
     with closing(sqlite3.connect(database)) as db, db:
         rows = db.execute("SELECT image_id, camera_id, name FROM images ORDER BY name").fetchall()
@@ -585,7 +585,7 @@ def write_position_priors(
         ):
             raise BuildModelError("the station pose priors do not match the photos")
         gps = db.execute(
-            "DELETE FROM pose_priors WHERE coordinate_system = ?", (_PRIOR_WGS84,)
+            "DELETE FROM pose_priors WHERE coordinate_system != ?", (_PRIOR_CARTESIAN,)
         ).rowcount
         if db.execute("SELECT COUNT(*) FROM pose_priors").fetchone()[0]:
             raise BuildModelError("COLMAP database already has pose priors")
@@ -982,7 +982,7 @@ class ColmapOpenMvsBackend:
                     gps = write_position_priors(database, centres, STATION_PRIOR_STD_MM)
                     facts["station_priors_written"] = True
                     mask_note += f"Station pose priors: {len(keys)} camera centres (mm)"
-                    mask_note += f"; {gps} photo GPS priors replaced\n" if gps else "\n"
+                    mask_note += f"; {gps} photo EXIF priors replaced\n" if gps else "\n"
             if mask_note:
                 result = replace(result, stdout=result.stdout + mask_note)
             return done("feature-extraction", result, {"database": database, "images": images})
