@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from packlab_core.camera_backend import CameraRefusal, FakeCamera
-from packlab_core.rig_kinematics import ProductEnvelope, plan_station_run
+from packlab_core.rig_kinematics import ProductEnvelope, RigKinematicsError, plan_station_run
 from packlab_core.station_build import check_station_build, read_station_run
 from packlab_core.station_package import StationDevice
 from packlab_core.station_recipe import StationRecipe, owner_recipe
@@ -143,7 +143,7 @@ def test_emergency_stop_from_another_thread_reaches_a_moving_unit(tmp_path: Path
     runner.request_emergency_stop()
     worker.join(60)
     assert not worker.is_alive()
-    assert runner.state in {RunState.ESTOP, RunState.STOPPED}
+    assert runner.state is RunState.ESTOP  # nothing called stop: an e-stop must latch
     assert runner.done < 81
 
 
@@ -167,3 +167,30 @@ def test_run_refuses_without_homing(tmp_path: Path) -> None:
     with pytest.raises(StationRunError) as caught:
         runner.run()
     assert caught.value.code == "not_homed"
+
+
+def test_recover_checks_the_swing_from_where_the_arm_stands(tmp_path: Path, monkeypatch) -> None:
+    from packlab_core import station_run
+
+    runner = _runner(tmp_path)
+    runner.request_emergency_stop()
+    assert runner.run() is RunState.ESTOP
+    first_jib = next(s.target["jib_tilt_deg"] for s in runner.plan.steps if s.unit == "jib")
+    runner.rig.arm._pose["jib_tilt_deg"] = 100.0  # left far off the plan (moved by hand)
+    swings: list[tuple[float, float]] = []
+
+    def unsafe(geometry, product, start, end, label):
+        swings.append((start, end))
+        raise RigKinematicsError("transit_too_close", label)
+
+    monkeypatch.setattr(station_run, "check_transit", unsafe)
+    with pytest.raises(RigKinematicsError):
+        runner.recover("operator-1")
+    assert len(swings) == 1 and swings[0][1] == first_jib
+    assert swings[0][0] == pytest.approx(100.0, abs=0.1)  # the reading, with sensor noise
+    assert runner.state is RunState.ESTOP and runner.rig.state.value == "ESTOP_LATCHED"
+    monkeypatch.undo()
+    runner.rig.arm._pose["jib_tilt_deg"] = SIMULATED_GEOMETRY.park_jib_tilt_deg
+    runner.recover("operator-1")
+    assert runner.state is RunState.PAUSED
+    assert runner.run() is RunState.COMPLETE

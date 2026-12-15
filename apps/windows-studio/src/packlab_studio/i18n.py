@@ -363,6 +363,7 @@ TURKISH: dict[str, str] = {
     "Build selected scan": "Seçili taramadan model oluştur",
     "Delete scan": "Taramayı sil",
     # PL-0531: Capture Station page
+    "The station is stopped: Recover first, then connect.": "İstasyon durduruldu: önce Kurtar'a basın, sonra bağlanın.",
     "(dry run, no photos)": "(kuru çalışma, fotoğraf yok)",
     "All moves done": "Tüm hareketler bitti",
     "All {count} shots are reachable; the closest pass is {mm} mm from the product.": "{count} çekimin hepsine ulaşılabiliyor; en yakın geçiş üründen {mm} mm uzakta.",

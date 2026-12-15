@@ -195,3 +195,49 @@ def test_every_page_string_has_a_turkish_entry() -> None:
     texts |= set(STATE_TEXT.values()) | {SAFETY_NOTE, REAL_RIG_OFF, REAL_RIG_PROFILE}
     texts |= set(ROUTE_TEXT[Route.CAPTURE_STATION][:2])
     assert texts - set(i18n.TURKISH) == set()
+
+
+def test_connect_does_not_wipe_a_latched_stop(app: QApplication, tmp_path: Path) -> None:
+    view = _connected(app, tmp_path)
+    view.estop_button.click()
+    rig = view.rig
+    view.connect_button.click()
+    assert view.rig is rig and "Recover first" in view.device_status.text()
+    assert not view.home_button.isEnabled() and view.recover_button.isEnabled()
+
+
+def test_emergency_stop_without_a_reachable_setup_latches(app: QApplication, tmp_path) -> None:
+    view = CaptureStationView(tmp_path / "runs")
+    view.connect_button.click()
+    view.radius_spin.setValue(300.0)
+    view.height_spin.setValue(1000.0)
+    assert not view.check_setup() and view.plan is None
+    view.estop_button.click()  # no run, no plan: the rig still latches and the page says so
+    assert view.rig is not None and view.rig.state.value == "ESTOP_LATCHED"
+    assert "Emergency stop" in view.state_label.text() and view.recover_button.isEnabled()
+    view.recover_button.click()
+    _idle(app, view)
+    assert view.rig.state.value == "IDLE" and "Emergency stop" not in view.state_label.text()
+
+
+def test_package_records_the_devices_as_connected(app: QApplication, tmp_path: Path) -> None:
+    view = _connected(app, tmp_path)
+    view.start_button.click()
+    _idle(app, view)
+    view.rig_choice.setCurrentIndex(1)  # changed after connecting: not what ran
+    view.model_edit.setText("Some other camera")
+    sent: list[str] = []
+    view.package_ready.connect(sent.append)
+    view.finish_button.click()
+    _idle(app, view)
+    app.processEvents()
+    import zipfile
+
+    with zipfile.ZipFile(sent[0]) as archive:
+        text = " ".join(
+            archive.read(name).decode("utf-8", "replace")
+            for name in archive.namelist()
+            if name.endswith(".json")
+        )
+    assert "edelkrone" not in text and "Some other camera" not in text
+    assert "Simulated camera (SYNTHETIC)" in text

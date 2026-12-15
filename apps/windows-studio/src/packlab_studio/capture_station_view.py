@@ -49,7 +49,8 @@ from packlab_core.camera_backend import (
     HotFolderCamera,
     digicamcontrol_trigger,
 )
-from packlab_core.rig_backend import RigError, StationRig, capture_station_enabled
+from packlab_core.config import ConfigError
+from packlab_core.rig_backend import RigError, RigState, StationRig, capture_station_enabled
 from packlab_core.rig_kinematics import (
     KinematicPlan,
     ProductEnvelope,
@@ -113,6 +114,9 @@ class CaptureStationView(QWidget):
         self.runner: StationRunner | None = None
         self.plan: KinematicPlan | None = None
         self._worker: threading.Thread | None = None
+        self._working = False  # cleared by the worker before its last repaint signal
+        self._estop_pending = False  # pressed while a capture, home or finish was running
+        self._device: StationDevice | None = None  # as connected, recorded in the package
         self._message = ""
         # replaced in tests
         self.confirm_gaps: Callable[[str], bool] = lambda text: (
@@ -270,8 +274,22 @@ class CaptureStationView(QWidget):
         if chosen:
             self.folder_edit.setText(chosen)
 
+    def _latched(self) -> bool:
+        runner_latched = self.runner is not None and self.runner.state in {
+            RunState.FAULT,
+            RunState.ESTOP,
+        }
+        rig_latched = self.rig is not None and self.rig.state in {
+            RigState.FAULT,
+            RigState.ESTOP_LATCHED,
+        }
+        return runner_latched or rig_latched
+
     def connect_devices(self) -> None:
         if self._busy():
+            return
+        if self._latched():  # a new connection must not wipe a stop nobody acknowledged
+            self.device_status.setText(tr("The station is stopped: Recover first, then connect."))
             return
         if self.rig_choice.currentData() != "simulated":
             self.device_status.setText(tr(REAL_RIG_PROFILE))
@@ -279,6 +297,7 @@ class CaptureStationView(QWidget):
         camera: CameraBackend
         if self.camera_choice.currentData() == "simulated":
             camera = FakeCamera(seed=int(time.time()) % 1000, size=(640, 480))
+            device = StationDevice("camera", "Simulated camera (SYNTHETIC)", make="PackLab")
         else:
             folder = Path(self.folder_edit.text().strip())
             if not self.folder_edit.text().strip() or not folder.is_dir():
@@ -295,7 +314,9 @@ class CaptureStationView(QWidget):
                 )
                 return
             camera = HotFolderCamera(folder, trigger=trigger)
-        self.rig, self.camera = simulated_rig(), camera
+            make = self.make_edit.text().strip() or None
+            device = StationDevice("camera", self.model_edit.text().strip() or "camera", make=make)
+        self.rig, self.camera, self._device = simulated_rig(), camera, device
         self.runner = None
         self.device_status.setText(
             tr("Connected: simulated arm and turntable, {camera}.").format(
@@ -328,19 +349,25 @@ class CaptureStationView(QWidget):
 
     # -- run control -----------------------------------------------------------------
     def _busy(self) -> bool:
-        return self._worker is not None and self._worker.is_alive()
+        return self._working
 
     def _background(self, work: Callable[[], object]) -> None:
         def body() -> None:
             try:
                 work()
+            except RigKinematicsError as error:
+                self._message = tr("Refused: {code}").format(
+                    code=f"{error.code} {error.shot}".strip()
+                )
             except (StationRunError, RigError, CameraRefusal, StationPackageError) as error:
                 self._message = tr("Refused: {code}").format(code=getattr(error, "code", error))
             except Exception as error:  # noqa: BLE001 - shown, never swallowed silently
                 self._message = tr("Failed: {error}").format(error=type(error).__name__)
+            self._working = False
             self._changed.emit()
 
         self._message = ""
+        self._working = True
         self._worker = threading.Thread(target=body, name="capture-station", daemon=True)
         self._worker.start()
         self._refresh()
@@ -406,24 +433,37 @@ class CaptureStationView(QWidget):
 
     def emergency_stop(self) -> None:
         """Latch the software e-stop now: a running step stops at its next poll."""
-        if self.runner is not None and self._busy():
-            self.runner.request_emergency_stop()
-            return
         if self.rig is None:
             return
+        if self._busy():
+            if self.runner is not None:
+                self.runner.request_emergency_stop()
+            else:
+                self.rig.request_emergency_stop()
+            self._estop_pending = True  # latched for sure when the work returns
+            self._refresh()
+            return
+        self._estop_pending = False
         self.rig.emergency_stop()  # idle: latch at once so nothing can start
-        if self.runner is None or self.runner.state is RunState.FINISHED:
-            self._new_runner(dry_run=False)
-        assert self.runner is not None
-        self.runner.state, self.runner.fault_code = RunState.ESTOP, "emergency_stop"
-        self.runner.log.append({"event": "emergency_stop", "code": "emergency_stop"})
+        runner = self.runner
+        if runner is not None and runner.state not in {RunState.FINISHED, RunState.ESTOP}:
+            runner.state, runner.fault_code = RunState.ESTOP, "emergency_stop"
+            runner.log.append({"event": "emergency_stop", "code": "emergency_stop"})
         self._refresh()
 
     def recover(self) -> None:
-        runner = self.runner
-        if self._busy() or runner is None or runner.state not in {RunState.FAULT, RunState.ESTOP}:
+        runner, rig = self.runner, self.rig
+        if self._busy() or rig is None or not self._latched():
             return
-        self._background(lambda: runner.recover("studio-operator"))
+        if runner is not None and runner.state in {RunState.FAULT, RunState.ESTOP}:
+            self._background(lambda: runner.recover("studio-operator"))
+            return
+
+        def rig_only() -> None:  # no run in progress: reset and home at park (checked)
+            rig.reset(rig.acknowledge("studio-operator"))
+            rig.home({"jib_tilt_deg": SIMULATED_GEOMETRY.park_jib_tilt_deg})
+
+        self._background(rig_only)
 
     def retry(self) -> None:
         runner = self.runner
@@ -452,9 +492,10 @@ class CaptureStationView(QWidget):
             accept = True
         capture_id = time.strftime("station-%Y%m%d-%H%M%S")
         destination = self._runs_root() / f"{capture_id}.packscan"
-        make = self.make_edit.text().strip() or None
-        device = StationDevice("camera", self.model_edit.text().strip() or "camera", make=make)
-        rig_info = {"rig": self.rig_choice.currentData(), "profile": SIMULATED_GEOMETRY.source}
+        device = self._device
+        assert device is not None
+        # only the simulated station connects (PL-0533), whatever the list shows now
+        rig_info = {"rig": "simulated", "profile": SIMULATED_GEOMETRY.source}
 
         def work() -> None:
             package = runner.finish(
@@ -482,15 +523,22 @@ class CaptureStationView(QWidget):
             )
         )
         if real and not self.device_status.text():
-            self.device_status.setText(
-                tr(REAL_RIG_OFF if not capture_station_enabled() else REAL_RIG_PROFILE)
-            )
+            try:
+                enabled = capture_station_enabled()
+            except ConfigError:
+                enabled = False
+            self.device_status.setText(tr(REAL_RIG_PROFILE if enabled else REAL_RIG_OFF))
         busy = self._busy()
+        if not busy and self._estop_pending:
+            self.emergency_stop()  # pressed during work that ended without a move: latch now
+            return
         runner = self.runner
         state = runner.state if runner is not None else RunState.READY
         homed = self.rig is not None and self.rig.homed
         connected = self.rig is not None
-        latched = state in {RunState.FAULT, RunState.ESTOP}
+        latched = self._latched()
+        if latched and state not in {RunState.FAULT, RunState.ESTOP}:
+            state = RunState.ESTOP  # the rig is latched with no run in progress
         self.connect_button.setEnabled(not busy)
         self.check_button.setEnabled(not busy)
         self.home_button.setEnabled(

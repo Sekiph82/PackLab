@@ -196,11 +196,27 @@ class StationRunner:
     def recover(self, operator_id: str) -> None:
         """After a fault or e-stop: the operator acknowledges, the rig resets and re-homes.
 
-        The arm is not driven to park: it continues the interrupted step from where it stood.
+        The arm is not driven to park: it continues from where it stood, so the jib swing from
+        its reading to the next planned jib target (park when none is left) is checked against
+        the product first. An unsafe swing keeps the latch: move the arm by hand, then retry.
         """
         if self.state not in {RunState.FAULT, RunState.ESTOP}:
             raise StationRunError("nothing_to_recover", self.state)
-        self.rig.reset(self.rig.acknowledge(operator_id))
+        reading = self.rig.arm.read().pose.get("jib_tilt_deg")
+        if reading is None:
+            raise StationRunError("arm_position_unknown")
+        geometry = self.plan.geometry
+        target = next(
+            (
+                float(step.target["jib_tilt_deg"])
+                for step in self.plan.steps[self._cursor :]
+                if step.unit == "jib" and "jib_tilt_deg" in step.target
+            ),
+            geometry.park_jib_tilt_deg,
+        )
+        check_transit(geometry, self.plan.product, float(reading), target, "recover")
+        if self.rig.state in {RigState.FAULT, RigState.ESTOP_LATCHED}:
+            self.rig.reset(self.rig.acknowledge(operator_id))
         self.rig.home()
         self._estop.clear()
         self._stop.clear()
