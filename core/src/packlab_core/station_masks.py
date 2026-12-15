@@ -28,6 +28,7 @@ than guessed. Proven only on synthetic renders, not on the real station's backdr
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 
 import cv2
@@ -158,4 +159,93 @@ def write_mask_png(mask: np.ndarray, target: Path) -> bytes:
     return data
 
 
-__all__ = ["METHOD", "StationMaskError", "backdrop_mask", "read_image", "write_mask_png"]
+# COLMAP camera model ids (src/colmap/sensor/models.h) and their parameter counts.
+_COLMAP_MODELS = {0: ("SIMPLE_PINHOLE", 3), 1: ("PINHOLE", 4), 4: ("OPENCV", 8)}
+
+
+def read_colmap_cameras(path: Path) -> dict[int, tuple[str, int, int, tuple[float, ...]]]:
+    """``cameras.bin`` of a COLMAP model: id -> (model, width, height, params)."""
+    data = Path(path).read_bytes()
+    try:
+        (count,) = struct.unpack_from("<Q", data, 0)
+        offset, cameras = 8, {}
+        for _ in range(count):
+            camera_id, model_id, width, height = struct.unpack_from("<iiQQ", data, offset)
+            offset += 24
+            if model_id not in _COLMAP_MODELS:
+                raise StationMaskError("the camera model cannot be read")
+            name, size = _COLMAP_MODELS[model_id]
+            params = struct.unpack_from(f"<{size}d", data, offset)
+            offset += 8 * size
+            cameras[camera_id] = (name, int(width), int(height), tuple(params))
+    except struct.error as error:
+        raise StationMaskError("the camera model cannot be read") from error
+    return cameras
+
+
+def _matrix(name: str, params: tuple[float, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """OpenCV camera matrix and distortion; COLMAP's pixel centres are at +0.5."""
+    dist: tuple[float, ...]
+    if name == "SIMPLE_PINHOLE":
+        fx = fy = params[0]
+        cx, cy, dist = params[1], params[2], (0.0, 0.0, 0.0, 0.0)
+    elif name == "PINHOLE":
+        fx, fy, cx, cy = params
+        dist = (0.0, 0.0, 0.0, 0.0)
+    else:  # OPENCV: fx, fy, cx, cy, k1, k2, p1, p2 (the same formula as OpenCV's)
+        fx, fy, cx, cy = params[:4]
+        dist = params[4:8]
+    matrix = np.array([[fx, 0.0, cx - 0.5], [0.0, fy, cy - 0.5], [0.0, 0.0, 1.0]])
+    return matrix, np.array(dist, dtype=np.float64)
+
+
+def undistort_masks(
+    source_cameras: Path,
+    undistorted_cameras: Path,
+    mask_dir: Path,
+    image_names: list[str],
+    out_dir: Path,
+) -> int:
+    """Warp the masks COLMAP used (``<image>.png``) like its ``image_undistorter`` warped the
+    photos, into OpenMVS's ``<image stem>.mask.png`` (0 = ignore, 255 = object; nearest
+    neighbour, so no new labels). One camera in both models (``single_camera``); returns the
+    count written."""
+    before = read_colmap_cameras(source_cameras)
+    after = read_colmap_cameras(undistorted_cameras)
+    if len(before) != 1 or len(after) != 1:
+        raise StationMaskError("the masks need one shared camera")
+    name, _width, _height, params = next(iter(before.values()))
+    new_name, width, height, new_params = next(iter(after.values()))
+    if new_name not in {"PINHOLE", "SIMPLE_PINHOLE"}:
+        raise StationMaskError("the camera model cannot be read")
+    matrix, dist = _matrix(name, params)
+    new_matrix, _ = _matrix(new_name, new_params)
+    map_x, map_y = cv2.initUndistortRectifyMap(
+        matrix, dist, None, new_matrix, (width, height), cv2.CV_32FC1
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = 0
+    for image in image_names:
+        source = mask_dir / f"{image}.png"
+        if not source.is_file():
+            raise StationMaskError("the mask cannot be read")
+        mask = cv2.imdecode(np.fromfile(str(source), np.uint8), cv2.IMREAD_GRAYSCALE)
+        if mask is None:
+            raise StationMaskError("the mask cannot be read")
+        warped = cv2.remap(
+            mask, map_x, map_y, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0
+        )
+        write_mask_png(warped, out_dir / f"{Path(image).stem}.mask.png")
+        written += 1
+    return written
+
+
+__all__ = [
+    "METHOD",
+    "StationMaskError",
+    "backdrop_mask",
+    "read_colmap_cameras",
+    "read_image",
+    "undistort_masks",
+    "write_mask_png",
+]

@@ -1,0 +1,55 @@
+# Capture station: edelkrone SDK and its Bluetooth LE stack, hash-pinned (Windows x64, CPython 3.12).
+#
+# OPTIONAL and owner-installed: not in pyproject.toml / uv.lock and not frozen into the Studio
+# build. Only needed when PACKLAB_CAPTURE_STATION_ENABLED=true drives a real rig (PL-0533).
+# Install into the Studio Python with:
+#     python -m pip install --require-hashes --no-deps -r edelkrone-sdk-win-amd64-cp312.lock.txt
+#
+# Licence review (2026-12-16, PyPI metadata of the exact files below; docs/architecture/
+# DEPENDENCY_LICENSE_REGISTER.md): edelkrone MIT; bleak MIT; winrt-runtime and the eight
+# winrt-Windows.* projections bleak needs on Windows MIT; typing-extensions PSF-2.0. All
+# permissive, compatible with commercial use; keep their licence texts if ever bundled.
+#
+# Versions: edelkrone 0.1.6 (the reviewed source); bleak 3.1.0 is the newest release and
+# satisfies the SDK's bleak>=0.22 and the winrt-* >=3.1 floor. The SDK uses only BleakClient,
+# BleakScanner, BLEDevice, AdvertisementData, BleakGATTCharacteristic and the bleak.exc errors;
+# that this bleak works with SDK 0.1.6 on a real unit is NOT yet verified: confirm on the rig
+# (PL-0533) before relying on it, and re-pin here if it does not.
+#
+# The hashes are PyPI's SHA-256 of each file; edelkrone's equals the owner-local copy.
+# edelkrone-0.1.6-py3-none-any.whl (2837367 bytes) licence MIT
+edelkrone==0.1.6 \
+    --hash=sha256:c496d70dbcec730528c9af3518175127091df393c32f5e619d0f6ceee05cf2fa
+# bleak-3.1.0-py3-none-any.whl (176301 bytes) licence MIT
+bleak==3.1.0 \
+    --hash=sha256:3cb08e03039f6e477c276252540416b287d4e3de63a86732780ff93a2f6e73ef
+# typing_extensions-4.16.0-py3-none-any.whl (45571 bytes) licence PSF-2.0
+typing-extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+# winrt_runtime-4.2.1-cp312-cp312-win_amd64.whl (252843 bytes) licence MIT
+winrt-runtime==4.2.1 \
+    --hash=sha256:c4c82b8aace86435f833059d583679e5dfb55260328609ddb8a8ba26bd79036c
+# winrt_windows_devices_bluetooth_advertisement-4!10.0.28000.3231-py3-none-any.whl (18123 bytes) licence MIT
+winrt-windows-devices-bluetooth-advertisement==4!10.0.28000.3231 \
+    --hash=sha256:33f04a877af2483a0a1962fba580454360975d640d0126dcc70fe17dd9a0f7c1
+# winrt_windows_devices_bluetooth_genericattributeprofile-4!10.0.28000.3231-py3-none-any.whl (37584 bytes) licence MIT
+winrt-windows-devices-bluetooth-genericattributeprofile==4!10.0.28000.3231 \
+    --hash=sha256:87afd9f1ef6d6b63fc963d8c77cc92e17a7e91140f91be48b176c8266818deb1
+# winrt_windows_devices_bluetooth-4!10.0.28000.3231-py3-none-any.whl (25179 bytes) licence MIT
+winrt-windows-devices-bluetooth==4!10.0.28000.3231 \
+    --hash=sha256:3903dd91d28b4ff4de68096d9ed32731eb03a653adb6dfef3e174459fcc0b65d
+# winrt_windows_devices_enumeration-4!10.0.28000.3231-py3-none-any.whl (25080 bytes) licence MIT
+winrt-windows-devices-enumeration==4!10.0.28000.3231 \
+    --hash=sha256:f64dcec9575b5607b3b36ed99298493ef60b8b276c24c0a764c6a4eb76333858
+# winrt_windows_devices_radios-4!10.0.28000.3231-py3-none-any.whl (7450 bytes) licence MIT
+winrt-windows-devices-radios==4!10.0.28000.3231 \
+    --hash=sha256:012eb523b26530a54b29e105404834dfdae7c85ca0010da3a1e9e6cfd4a98daa
+# winrt_windows_foundation_collections-4!10.0.28000.3231-py3-none-any.whl (11340 bytes) licence MIT
+winrt-windows-foundation-collections==4!10.0.28000.3231 \
+    --hash=sha256:a4bf6ec4f714c7feb00edb2bb3bd04231828eb81ae7a21ae50c19e3ad703f5a7
+# winrt_windows_foundation-4!10.0.28000.3231-py3-none-any.whl (17672 bytes) licence MIT
+winrt-windows-foundation==4!10.0.28000.3231 \
+    --hash=sha256:6ea26d3eba0a2ca7652f7aabb86d4d6887506a5ea2daad9c5784ee0359d4097d
+# winrt_windows_storage_streams-4!10.0.28000.3231-py3-none-any.whl (18827 bytes) licence MIT
+winrt-windows-storage-streams==4!10.0.28000.3231 \
+    --hash=sha256:b6ac387a83520ee3c4f27ee728612c108751fcbeaa1af7cddc75e786ec8fe7c3

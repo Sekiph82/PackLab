@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 
 import cv2
@@ -11,7 +12,9 @@ import pytest
 from packlab_core.station_masks import (
     StationMaskError,
     backdrop_mask,
+    read_colmap_cameras,
     read_image,
+    undistort_masks,
     write_mask_png,
 )
 
@@ -116,3 +119,59 @@ def test_masks_are_written_as_8_bit_grayscale_png_and_photos_read_from_any_path(
     (folder / "bad.jpg").write_bytes(b"not a picture")
     with pytest.raises(StationMaskError, match="cannot be read"):
         read_image(folder / "bad.jpg")
+
+
+def _cameras_bin(path: Path, model_id: int, width: int, height: int, params: list[float]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = struct.pack("<Q", 1) + struct.pack("<iiQQ", 1, model_id, width, height)
+    path.write_bytes(data + struct.pack(f"<{len(params)}d", *params))
+
+
+def test_masks_follow_the_photos_through_undistortion_as_openmvs_masks(tmp_path: Path) -> None:
+    truth = np.zeros((400, 600), np.uint8)
+    cv2.circle(truth, (300, 200), 120, 255, -1)
+    (tmp_path / "colmap").mkdir()
+    write_mask_png(truth, tmp_path / "colmap/0000_a.jpg.png")
+    # no distortion and the same camera: the mask is unchanged
+    _cameras_bin(tmp_path / "s/cameras.bin", 4, 600, 400, [500, 500, 300, 200, 0, 0, 0, 0])
+    _cameras_bin(tmp_path / "d/cameras.bin", 1, 600, 400, [500, 500, 300, 200])
+    count = undistort_masks(
+        tmp_path / "s/cameras.bin",
+        tmp_path / "d/cameras.bin",
+        tmp_path / "colmap",
+        ["0000_a.jpg"],
+        tmp_path / "mvs",
+    )
+    out = cv2.imread(str(tmp_path / "mvs/0000_a.mask.png"), cv2.IMREAD_UNCHANGED)
+    assert count == 1 and out.ndim == 2 and np.array_equal(out, truth)
+    # barrel distortion, half-size output: same labels only, circle still centred
+    assert read_colmap_cameras(tmp_path / "s/cameras.bin")[1][0] == "OPENCV"
+    _cameras_bin(tmp_path / "s/cameras.bin", 4, 600, 400, [500, 500, 300, 200, -0.2, 0, 0, 0])
+    _cameras_bin(tmp_path / "d/cameras.bin", 1, 300, 200, [250, 250, 150, 100])
+    undistort_masks(
+        tmp_path / "s/cameras.bin",
+        tmp_path / "d/cameras.bin",
+        tmp_path / "colmap",
+        ["0000_a.jpg"],
+        tmp_path / "mvs",
+    )
+    out = cv2.imread(str(tmp_path / "mvs/0000_a.mask.png"), cv2.IMREAD_UNCHANGED)
+    assert out.shape == (200, 300) and set(np.unique(out)) == {0, 255}
+    assert out[100, 150] == 255 and out[5, 5] == 0
+    # barrel distortion pulls the edge in: undistorted the circle grows
+    assert np.count_nonzero(out) > np.count_nonzero(truth) / 4
+
+
+def test_unreadable_cameras_or_masks_are_refused(tmp_path: Path) -> None:
+    (tmp_path / "bad.bin").write_bytes(b"\x01\x00")
+    with pytest.raises(StationMaskError):
+        read_colmap_cameras(tmp_path / "bad.bin")
+    _cameras_bin(tmp_path / "s/cameras.bin", 2, 600, 400, [500, 300, 200, 0.1])  # SIMPLE_RADIAL
+    with pytest.raises(StationMaskError):
+        read_colmap_cameras(tmp_path / "s/cameras.bin")
+    _cameras_bin(tmp_path / "s/cameras.bin", 0, 600, 400, [500, 300, 200])
+    _cameras_bin(tmp_path / "d/cameras.bin", 0, 600, 400, [500, 300, 200])
+    with pytest.raises(StationMaskError):
+        undistort_masks(
+            tmp_path / "s/cameras.bin", tmp_path / "d/cameras.bin", tmp_path, ["x.jpg"], tmp_path
+        )

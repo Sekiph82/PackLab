@@ -71,6 +71,7 @@ from packlab_core.station_masks import (
     StationMaskError,
     backdrop_mask,
     read_image,
+    undistort_masks,
     write_mask_png,
 )
 
@@ -540,7 +541,8 @@ STATION_MATCHING = (
 )
 STATION_MASKS = (
     "object masks from the package; photos without one get a mask made by keying out the "
-    f"plain backdrop ({STATION_MASK_METHOD}); COLMAP ImageReader.mask_path"
+    f"plain backdrop ({STATION_MASK_METHOD}); COLMAP ImageReader.mask_path; undistorted alike "
+    "for OpenMVS DensifyPointCloud --mask-path, --ignore-mask-label 0"
 )
 # Station pose priors: planned kinematics, not measured (PL-0533), so a loose position
 # standard deviation and a robust loss; the model comes out in the station's object frame.
@@ -945,6 +947,7 @@ class ColmapOpenMvsBackend:
                     f"made ({STATION_MASK_METHOD}, sha256 {digest})\n"
                 )
             facts["input_images"] = len(sources)
+            facts["station_mask_dir"] = str(mask_dir) if mask_args else None
             commands.append(
                 (
                     (
@@ -1149,6 +1152,23 @@ class ColmapOpenMvsBackend:
                 ],
                 context.cancel,
             )
+            facts["openmvs_mask_dir"] = None
+            if result.status is StageStatus.SUCCEEDED and facts.get("station_mask_dir"):
+                # PL-0530: the object masks follow the photos into OpenMVS (undistorted alike)
+                names = sorted(p.name for p in (dense / "images").iterdir() if p.is_file())
+                try:
+                    count = undistort_masks(
+                        model / "cameras.bin",
+                        dense / "sparse/cameras.bin",
+                        Path(str(facts["station_mask_dir"])),
+                        names,
+                        mvs / "masks",
+                    )
+                    facts["openmvs_mask_dir"] = str(mvs / "masks")
+                    note = f"\n[packlab] {count} station masks undistorted for OpenMVS\n"
+                except (OSError, StationMaskError) as error:
+                    note = f"\n[packlab] station masks not used by OpenMVS: {error}\n"
+                result = replace(result, stdout=result.stdout + note)
             return done("openmvs-conversion", result, {"scene": mvs / "scene.mvs"})
 
         def densify(context: ReconstructionStageContext) -> ReconstructionStageExecution:
@@ -1160,6 +1180,16 @@ class ColmapOpenMvsBackend:
                             tool["densify_point_cloud"],
                             "scene.mvs",
                             *DENSIFY_ARGS[self.quality],
+                            *(
+                                (
+                                    "--mask-path",
+                                    str(facts["openmvs_mask_dir"]),
+                                    "--ignore-mask-label",
+                                    "0",  # backdrop pixels of the station masks
+                                )
+                                if facts.get("openmvs_mask_dir")
+                                else ()
+                            ),
                             "--max-threads",
                             threads("dense-point-cloud"),
                         ),
