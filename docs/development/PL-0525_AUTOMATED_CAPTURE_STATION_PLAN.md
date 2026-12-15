@@ -307,11 +307,30 @@ Build; RAW kept beside it if the camera writes both).
   `run_log` entry `shot_failed`/`shot_skipped`; Studio asks, a yes is recorded as
   `station_partial_accepted`), `station_record_invalid` (never falls back to guessed rings).
   Capture Inbox shows the camera as make + model; the import report keeps make and lens.
-- Not done in this slice: station pose priors into COLMAP (the record's prior is mm, OpenCV
-  axes, z-up object frame and needs camera intrinsics, which station packages do not carry
-  yet); masks in OpenMVS; making masks (background removal, Mask Correction saving to the
-  project); the station run writing `shot_failed`/`shot_skipped` to its log (PL-0532). Proven
-  only on synthetic FakeCamera runs and fake engines, not on a real camera or rig.
+- As built, second slice (`station_masks.py`, `station_build.py`, `build_model.py`):
+  - Masks: a photo with a package mask keeps it; every other station photo gets one made in
+    the build by keying out the plain backdrop (`station_backdrop_key_v1`: the eight edge
+    half-sides that are near-uniform give backdrop/table colours in CIE Lab, regions of
+    those colours joined to the edge are background, the rest is the object with its
+    platter; specks opened, holes filled, grown by 1 % of the short side). A photo where no
+    backdrop or no object is found stops the build before COLMAP runs
+    (`station_masks_required`, naming up to five photos and the reason); there is still no
+    unmasked station build. HEIC station photos need package masks. The feature stage log
+    records how many masks came from the package and the SHA-256 of the made ones.
+  - Pose priors: when every photo's record has a `camera_pose_prior`, its camera centre
+    (translation of the row-major camera-to-object matrix, mm) is stored after feature
+    extraction as a COLMAP 4.2.1 Cartesian position prior (little-endian doubles, gravity
+    unknown) and the model is solved with `pose_prior_mapper` (std 20 mm, robust loss), so
+    it comes out in the station's object frame (z up, origin on the platter axis) in mm. A
+    position prior needs no camera intrinsics. A prior that is present but malformed makes
+    the record invalid; a run where some photos lack priors uses the plain mapper.
+  - Checked against the real COLMAP 4.2.1 engine on a SYNTHETIC render (80 photos, 5 rings x
+    16 stops, textured cylinder on a textured platter, plain backdrop and table, priors =
+    true centres + 8 mm noise); the numbers are in the PR. This is not physical accuracy:
+    the priors are planned kinematics until PL-0533 measures the rig.
+- Still not done: masks in OpenMVS (dense stage); Mask Correction saving station masks back
+  to the project; the station run writing `shot_failed`/`shot_skipped` to its log
+  (PL-0532); real backdrop, camera and rig evidence (PL-0533/PL-0534).
 
 ### PL-0531 Studio "Capture Station" page
 - New route under SCAN, before Capture Inbox. Panels:

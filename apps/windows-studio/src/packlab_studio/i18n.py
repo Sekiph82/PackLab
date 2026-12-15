@@ -365,7 +365,15 @@ TURKISH: dict[str, str] = {
     # PL-0530: capture-station builds
     "Build a partial station run": "Eksik istasyon çekimini oluştur",
     "This capture-station run has missing, failed or skipped shots ({detail}). Build it only if the partial set is acceptable; the acceptance is recorded.": "Bu çekim istasyonu koşusunda eksik, başarısız ya da atlanan çekimler var ({detail}). Yalnızca eksik set kabul edilebilirse oluşturun; kabul kayda geçer.",
-    "This capture-station run needs an object mask for every photo before a build ({detail} photos have none): a fixed camera and a turning object make the background match itself.": "Bu çekim istasyonu koşusu oluşturulmadan önce her fotoğrafın bir nesne maskesi olmalı ({detail} fotoğrafın maskesi yok): sabit kamera ve dönen nesne arka planı kendisiyle eşleştirir.",
+    "No object mask could be made for {detail}: a fixed camera and a turning object make the background match itself. Put a plain backdrop round the product, or add masks to the package.": "{detail} için nesne maskesi yapılamadı: sabit kamera ve dönen nesne arka planı kendisiyle eşleştirir. Ürünün çevresine düz bir fon koyun ya da pakete maske ekleyin.",
+    "{count} photo(s)": "{count} fotoğraf",
+    "the photo cannot be read": "fotoğraf okunamıyor",
+    "the photo is too small or not a colour picture": "fotoğraf çok küçük ya da renkli değil",
+    "no plain backdrop found round the picture edge": "resmin kenarında düz bir fon bulunamadı",
+    "no object found in front of the backdrop": "fonun önünde nesne bulunamadı",
+    "the object fills the picture; the backdrop was not found": "nesne resmi dolduruyor; fon bulunamadı",
+    "the mask cannot be encoded": "maske kaydedilemiyor",
+    "HEIC photos need a mask in the package": "HEIC fotoğrafların maskesi pakette olmalı",
     "The capture-station record in this scan cannot be read ({detail}); it is not built with guessed rings.": "Bu taramadaki çekim istasyonu kaydı okunamıyor ({detail}); tahmini halkalarla oluşturulmaz.",
     "Delete scan: wait until the running builds and Combine steps finish.": (
         "Taramayı sil: çalışan model oluşturma ve birleştirme işleri bitene kadar bekleyin."

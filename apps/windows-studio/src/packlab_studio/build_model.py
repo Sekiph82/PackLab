@@ -64,6 +64,13 @@ from packlab_core.station_build import (
     read_station_run,
     station_match_pairs,
 )
+from packlab_core.station_masks import METHOD as STATION_MASK_METHOD
+from packlab_core.station_masks import (
+    StationMaskError,
+    backdrop_mask,
+    read_image,
+    write_mask_png,
+)
 
 from .capture_inbox import effective_role, inbox_row, local_time, parts_summary_text
 from .engine_config import DiscoveryStatus, discover_engines
@@ -515,9 +522,9 @@ STATION_REFUSALS = {
         "Build it only if the partial set is acceptable; the acceptance is recorded."
     ),
     "station_masks_required": (
-        "This capture-station run needs an object mask for every photo before a build "
-        "({detail} photos have none): a fixed camera and a turning object make the background "
-        "match itself."
+        "No object mask could be made for {detail}: a fixed camera and a turning object make "
+        "the background match itself. Put a plain backdrop round the product, or add masks "
+        "to the package."
     ),
     "station_record_invalid": (
         "The capture-station record in this scan cannot be read ({detail}); it is not "
@@ -529,7 +536,63 @@ STATION_MATCHING = (
     "from the station record (2 neighbouring stops each way, same and neighbouring stop in "
     "the ring above, top-down shot to the top ring)"
 )
-STATION_MASKS = "object masks from the package (COLMAP ImageReader.mask_path)"
+STATION_MASKS = (
+    "object masks from the package; photos without one get a mask made by keying out the "
+    f"plain backdrop ({STATION_MASK_METHOD}); COLMAP ImageReader.mask_path"
+)
+# Station pose priors: planned kinematics, not measured (PL-0533), so a loose position
+# standard deviation and a robust loss; the model comes out in the station's object frame.
+STATION_PRIOR_STD_MM = 20.0
+STATION_POSE_PRIORS = (
+    "camera centres from the station record (planned kinematics, mm, unverified) as COLMAP "
+    f"position priors, std {STATION_PRIOR_STD_MM:g} mm, robust loss; pose_prior_mapper"
+)
+# COLMAP 4.2.1 database enums: SensorType::CAMERA, PosePrior::CoordinateSystem::CARTESIAN.
+_SENSOR_CAMERA = 0
+_PRIOR_CARTESIAN = 1
+
+
+def write_position_priors(
+    database: Path, centres: Sequence[tuple[float, float, float]], std_mm: float
+) -> int:
+    """Store one Cartesian position prior per image of a fresh COLMAP 4.2.1 database.
+
+    ``centres`` follow the sorted image names (the capture order); image ids are read from
+    the database, so this runs after ``canonicalize_image_ids``. Blobs are little-endian
+    doubles as COLMAP stores Eigen matrices (position 3, covariance 3x3 column-major,
+    gravity 3, NaN = unknown). Refuses a database that already has priors or a count that
+    does not match.
+    """
+    with closing(sqlite3.connect(database)) as db, db:
+        rows = db.execute("SELECT image_id, camera_id, name FROM images ORDER BY name").fetchall()
+        if len(rows) != len(centres):
+            raise BuildModelError("the station pose priors do not match the photos")
+        if db.execute("SELECT COUNT(*) FROM pose_priors").fetchone()[0]:
+            raise BuildModelError("COLMAP database already has pose priors")
+        variance = std_mm * std_mm
+        covariance = struct.pack("<9d", variance, 0, 0, 0, variance, 0, 0, 0, variance)
+        unknown = struct.pack("<3d", math.nan, math.nan, math.nan)
+        db.executemany(
+            "INSERT INTO pose_priors (pose_prior_id, corr_data_id, corr_sensor_id, "
+            "corr_sensor_type, position, position_covariance, gravity, coordinate_system) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    index + 1,
+                    image_id,
+                    camera_id,
+                    _SENSOR_CAMERA,
+                    struct.pack("<3d", *centre),
+                    covariance,
+                    unknown,
+                    _PRIOR_CARTESIAN,
+                )
+                for index, ((image_id, camera_id, _name), centre) in enumerate(
+                    zip(rows, centres, strict=True)
+                )
+            ],
+        )
+    return len(rows)
 
 
 # ---------------------------------------------------------------- main-thread marshalling
@@ -807,16 +870,17 @@ class ColmapOpenMvsBackend:
                     ),
                     "utf-8",
                 )
+            # Station masks: the package's own, else made by keying out the backdrop.
             mask_of = cast(dict[str, str], facts.get("station_masks") or {})
             mask_dir = out / "colmap/masks"
             mask_args: tuple[str, ...] = ()
-            if mask_of:
-                if not all(key in mask_of for key in keys):
-                    raise BuildModelError("an object mask is missing for a station photo")
+            if ring_of:
                 shutil.rmtree(mask_dir, ignore_errors=True)
                 mask_dir.mkdir(parents=True)
                 mask_args = ("--ImageReader.mask_path", str(mask_dir))
-            archive = zipfile.ZipFile(str(facts["station_package"])) if mask_args else None
+            archive = zipfile.ZipFile(str(facts["station_package"])) if mask_of else None
+            unmaskable: list[str] = []
+            made: list[str] = []
             for position, source in enumerate(sources):
                 suffix = source.suffix.lower()
                 name = f"{position:04d}_{working_image_name(source)}"
@@ -828,10 +892,35 @@ class ColmapOpenMvsBackend:
                     shutil.copyfile(source, images / name)
                 else:
                     raise BuildModelError(f"unsupported photo type: {source.name}")
-                if archive is not None:  # COLMAP reads <mask_path>/<image name>.png; 0 ignored
-                    (mask_dir / f"{name}.png").write_bytes(archive.read(mask_of[keys[position]]))
+                if not mask_args:
+                    continue
+                target = mask_dir / f"{name}.png"  # COLMAP reads <mask_path>/<image>.png
+                if archive is not None and keys[position] in mask_of:
+                    target.write_bytes(archive.read(mask_of[keys[position]]))
+                    continue
+                try:
+                    if suffix not in COPY_SUFFIXES:
+                        raise StationMaskError("HEIC photos need a mask in the package")
+                    data = write_mask_png(backdrop_mask(read_image(images / name)), target)
+                    made.append(f"{name} {hashlib.sha256(data).hexdigest()}")
+                except StationMaskError as error:
+                    unmaskable.append(f"{Path(keys[position]).name} ({tr(str(error))})")
             if archive is not None:
                 archive.close()
+            if unmaskable:
+                count = tr("{count} photo(s)").format(count=len(unmaskable))
+                detail = f"{count}: " + "; ".join(unmaskable[:5])
+                raise BuildModelError(
+                    tr(STATION_REFUSALS["station_masks_required"]).format(detail=detail),
+                    "station_masks_required",
+                )
+            mask_note = ""
+            if mask_args:
+                digest = hashlib.sha256("\n".join(made).encode("utf-8")).hexdigest()
+                mask_note = (
+                    f"\nStation masks: {len(keys) - len(made)} from the package, {len(made)} "
+                    f"made ({STATION_MASK_METHOD}, sha256 {digest})\n"
+                )
             facts["input_images"] = len(sources)
             commands.append(
                 (
@@ -861,8 +950,17 @@ class ColmapOpenMvsBackend:
             )
             # ponytail: photos decode one at a time; parallelize if decode dominates.
             result = _run_commands("feature-extraction", commands, context.cancel)
+            facts["station_priors_written"] = False
             if result.status is StageStatus.SUCCEEDED:
                 canonicalize_image_ids(database)
+                prior_of = cast(dict[str, Sequence[float]], facts.get("station_priors") or {})
+                if ring_of and prior_of and all(key in prior_of for key in keys):
+                    centres = [cast(tuple[float, float, float], tuple(prior_of[k])) for k in keys]
+                    write_position_priors(database, centres, STATION_PRIOR_STD_MM)
+                    facts["station_priors_written"] = True
+                    mask_note += f"Station pose priors: {len(keys)} camera centres (mm)\n"
+            if mask_note:
+                result = replace(result, stdout=result.stdout + mask_note)
             return done("feature-extraction", result, {"database": database, "images": images})
 
         def matching(context: ReconstructionStageContext) -> ReconstructionStageExecution:
@@ -928,13 +1026,29 @@ class ColmapOpenMvsBackend:
 
         def mapping(context: ReconstructionStageContext) -> ReconstructionStageExecution:
             sparse.mkdir(parents=True, exist_ok=True)
+            mapper: tuple[str, ...] = ("mapper",)
+            if facts.get("station_priors_written"):
+                std = f"{STATION_PRIOR_STD_MM:g}"
+                mapper = (
+                    "pose_prior_mapper",
+                    "--overwrite_priors_covariance",
+                    "1",
+                    "--prior_position_std_x",
+                    std,
+                    "--prior_position_std_y",
+                    std,
+                    "--prior_position_std_z",
+                    std,
+                    "--use_robust_loss_on_prior_position",
+                    "1",
+                )
             result = _run_commands(
                 "sparse-mapping",
                 [
                     (
                         (
                             colmap,
-                            "mapper",
+                            *mapper,
                             "--database_path",
                             str(database),
                             "--image_path",
@@ -1272,6 +1386,8 @@ class BuildModelController(QObject):
         if station is not None:
             recorded.update(station_facts)
             recorded["object_masks"] = STATION_MASKS
+            if station_facts.get("station_pose_priors"):
+                recorded["pose_priors"] = STATION_POSE_PRIORS
             if self.quality == "fast":
                 recorded["matching"] = STATION_MATCHING
         worker = backend
@@ -1388,6 +1504,7 @@ class BuildModelController(QObject):
                     station.ring_count if station.has_top_down else None
                 )
                 facts["station_masks"] = station.masks()
+                facts["station_priors"] = {k: list(v) for k, v in station.priors().items()}
                 facts["station_package"] = str(layout.root / source_asset)
             if cancelled():
                 workspaces.cancel(workspace, "cancelled before start")
