@@ -119,3 +119,28 @@ This file is not committed by me.
   - Audit log: 207 lines, 98 moves, both e-stops, 16 rig records. Order: fault, recovered, run_paused, emergency_stop, recovered, run_complete, emergency_stop.
   - No new files in the owner's %LOCALAPPDATA%\PackLab; HKCU\Software\PackLab unchanged.
   - **Found and fixed:** with no diagnostics root, the station runs folder fell back to the working folder. In the installed app the working folder is Documents, because of `enter_documents_folder`. Runs now go to `<app data>/station-runs`, derived from the default project root (`shell._station_runs_root`, with a test).
+
+## V02 addendum - delta fbe334ff..c7b0b07e (reviewer, 2026-12-16)
+- Verdict for the delta: **PASS**. The overall PL-0532 code review is **PASS_WITH_FOLLOWUPS**: the LOW V01 items F4 (rest), F5 (turntable/home), F7, F8 (rest), F9, F10 and the INFO notes N4/N5 stay open. PL-0532 stays `[ ]` (physical power-cut test and real-rig behaviour: PL-0533/PL-0534).
+- Tests run by me at c7b0b07e: `tests/core/test_station_faults.py` and `tests/studio/test_capture_station_view.py`, **33 passed in 53.4 s**. Basetemp `.claude/scratch/rv532c` deleted. I did not check CI. I did not repeat the builder's real-app check; it is the builder's report, not my evidence.
+
+### Checks
+- **N1, fixed** (`station_run.py:315-317`):
+  - `except Exception` → `_refuse_recover(str(getattr(error, "code", "reconnect_failed")), None)`, then `raise`.
+  - `BaseException` (e.g. KeyboardInterrupt) still passes through, which is fine.
+  - The new test makes `SimulatedArm.connect` raise `OSError` and checks rig FAULT `reconnect_failed`, then resumes to the end. It would fail on fbe334ff.
+- **N2, fixed:**
+  - `sdk_already_connected` now says "Close it, then Recover."
+  - `position_not_trusted` now says "Home it in the edelkrone app, close the app, then Recover." That matches the real flow: a held unit refuses the connect, and Recover never restores the unit's trust in its position. The app-homing step is still to be confirmed on the rig (PL-0533).
+  - The Turkish texts are correct and now consistently end "sonra Kurtar'a basın."
+  - The TR completeness test passes.
+- **N3, fixed** (`station_run.py:165-178`): rig `move` records are skipped, so each move is audited once, by the runner with its timing. The new test asserts there is no `rig_move`. The other rig records still carry their flush time as `at` (INFO, unchanged).
+- **Station runs root** (`shell.py:163-172`, `:307`):
+  - The app passes `default_project_root = <AppLocalData>/projects/default` (`app.py:205-206`), so runs and their `<run>.audit.jsonl` now go to `<AppLocalData>/station-runs`, not to Documents (the working folder after `enter_documents_folder`). Good: no private photos or audits are left in a user-visible working folder by accident.
+  - Tests with a diagnostics root still go beside it.
+  - With neither root, `None` → the view falls back to `Path.cwd()/station-runs` (`capture_station_view.py` `_runs_root`). Only bare test windows reach that (INFO).
+  - The unit test covers all three branches.
+- **Builder response:** it matches the diff. No new safety-relevant path. The latch, home and transit guards are unchanged.
+
+### New findings
+None above INFO.
