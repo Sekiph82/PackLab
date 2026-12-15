@@ -227,9 +227,12 @@ public enum StationSharpnessPolicy {
 /// switches it on.
 public enum StationModeEntry: String, Codable, Sendable, Equatable { case stationCommand = "station_command", operatorSetting = "operator_setting" }
 
-/// Focus/exposure lock on the station: none until the first accepted shot, then locked (or
-/// the lock failed, which is recorded with each later photo; capture continues on auto).
-public enum StationCameraLockState: String, Codable, Sendable, Equatable { case notRequested = "not_requested", locked, failed, unavailable }
+/// Focus/exposure lock on the station: none until the first accepted shot. `lockApplied`
+/// means AVFoundation accepted the focus and exposure lock on the device ARKit drives; it is
+/// the applied state, not read back from the device (whether ARKit keeps it is unverified on
+/// a phone). `failed`: focus did not lock, so neither did exposure (both stay on auto) and the
+/// lock is tried again after the next accepted shot. `unavailable`: no controllable device.
+public enum StationCameraLockState: String, Codable, Sendable, Equatable { case notRequested = "not_requested", lockApplied = "lock_applied", failed, unavailable }
 
 /// Stored with each photo taken in station mode (accepted record, `stationShot`).
 public struct StationShotRecord: Codable, Sendable, Equatable {
@@ -239,8 +242,12 @@ public struct StationShotRecord: Codable, Sendable, Equatable {
     /// The lock state when this photo was taken (the first photo is always on auto).
     public let cameraLock: StationCameraLockState
     public let sharpnessThresholdStatus: String
+    /// Sharpness of the live preview frame the gate judged (taken after the request arrived,
+    /// at most `StationCaptureMode.maximumFrameAge` before it was judged), not of the still.
     public let sharpness: Double?
-    public init(shot: RemoteStationShot?, entry: StationModeEntry, cameraLock: StationCameraLockState, sharpnessThresholdStatus: String = StationSharpnessPolicy.thresholdStatus, sharpness: Double? = nil) { self.shot = shot; self.entry = entry; self.cameraLock = cameraLock; self.sharpnessThresholdStatus = sharpnessThresholdStatus; self.sharpness = sharpness }
+    /// Uptime timestamp of that preview frame.
+    public let sharpnessFrameTimestamp: Double?
+    public init(shot: RemoteStationShot?, entry: StationModeEntry, cameraLock: StationCameraLockState, sharpnessThresholdStatus: String = StationSharpnessPolicy.thresholdStatus, sharpness: Double? = nil, sharpnessFrameTimestamp: Double? = nil) { self.shot = shot; self.entry = entry; self.cameraLock = cameraLock; self.sharpnessThresholdStatus = sharpnessThresholdStatus; self.sharpness = sharpness; self.sharpnessFrameTimestamp = sharpnessFrameTimestamp }
 }
 
 /// PL-0535 station mode: the phone is fixed and the product turns, so the ARKit coverage
@@ -253,6 +260,9 @@ public struct StationCaptureMode: Sendable, Equatable {
     public private(set) var cameraLock: StationCameraLockState = .notRequested
     public init() {}
     public var isActive: Bool { entry != nil }
+    /// A station shot is judged on a preview frame at most this old (seconds); the platter has
+    /// just stopped, so the hand-held 2 s allowance could judge a frame taken mid-turn.
+    public static let maximumFrameAge: TimeInterval = 0.5
 
     /// Enters on a station command or with the operator's setting on; returns true only when
     /// this call switched it on (the caller announces it on screen).
@@ -283,17 +293,18 @@ public struct StationCaptureMode: Sendable, Equatable {
         }
     }
 
-    /// Counts an accepted station photo; true exactly once, when the camera should now lock.
+    /// Counts an accepted station photo; true when the camera should lock now: after the
+    /// first accepted shot, and again after a later one while the lock has failed.
     public mutating func recordAcceptedShot() -> Bool {
         guard isActive else { return false }
         acceptedShots += 1
-        return acceptedShots == 1 && cameraLock == .notRequested
+        return cameraLock == .failed || (acceptedShots == 1 && cameraLock == .notRequested)
     }
 
     public mutating func recordCameraLock(_ state: StationCameraLockState) { if isActive { cameraLock = state } }
 
-    public func record(shot: RemoteStationShot?, sharpness: Double?) -> StationShotRecord? {
-        entry.map { StationShotRecord(shot: shot, entry: $0, cameraLock: cameraLock, sharpness: sharpness) }
+    public func record(shot: RemoteStationShot?, sharpness: Double?, frameTimestamp: Double? = nil) -> StationShotRecord? {
+        entry.map { StationShotRecord(shot: shot, entry: $0, cameraLock: cameraLock, sharpness: sharpness, sharpnessFrameTimestamp: frameTimestamp) }
     }
 }
 

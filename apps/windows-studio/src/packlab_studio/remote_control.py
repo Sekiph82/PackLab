@@ -372,6 +372,12 @@ class RemoteControlHub:
                     raise RemoteControlError("bad_request", "result action does not match")
                 expected = None if known[0].station is None else known[0].station.shot_id
                 if result.shot_id is not None and result.shot_id != expected:
+                    self._record(
+                        "rejected_result",
+                        device_id,
+                        command_id=result.command_id,
+                        reason="shot_mismatch",
+                    )
                     raise RemoteControlError("bad_request", "result shot does not match")
                 if known[1] is None:  # first report of this result; repeats are not re-logged
                     self._delivered[result.command_id] = (known[0], result)

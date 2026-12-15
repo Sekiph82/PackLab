@@ -76,6 +76,7 @@ def test_echo_of_another_shot_is_refused() -> None:
     other = "station-shot:" + "d" * 64
     with pytest.raises(RemoteControlError, match="shot does not match"):
         hub.report("d", _status(last_result=_result(command.command_id, shot_id=other)))
+    assert hub.log[-1]["event"] == "rejected_result" and hub.log[-1]["reason"] == "shot_mismatch"
     plain = _hub()
     issued = plain.issue("d", "capture")
     plain.next_command("d", timeout=0)

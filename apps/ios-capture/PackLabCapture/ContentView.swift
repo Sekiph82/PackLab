@@ -614,8 +614,9 @@ final class CaptureRuntimeViewModel: ObservableObject {
     /// scan; off ends a mode the setting started (a station-command mode ends with the scan).
     func setStationModeSetting(_ on: Bool) {
         stationModeSetting = on
+        let wasActive = stationMode.isActive
         stationMode.operatorSettingChanged(on && m04CoverageActive)
-        if stationMode.isActive { showCaptureToast(CaptureRuntimeViewModel.stationModeEnteredMessage) }
+        if stationMode.isActive && !wasActive { showCaptureToast(CaptureRuntimeViewModel.stationModeEnteredMessage) }
     }
 
     /// Locks focus and exposure where they settled for the first station photo (AVFoundation,
@@ -650,11 +651,15 @@ final class CaptureRuntimeViewModel: ObservableObject {
         if m04ObjectCenter == nil && m04ActivePreset.id != .turntable && stationMode.appliesARCoverageGate {
             return (await refuseManual(["object_center_unset"] + (m04Evaluation == nil ? ["live_frame_unavailable"] : []), captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil)
         }
+        // Station: judge a preview frame taken now (the platter has just stopped), not the
+        // last ~2 Hz live-loop frame, which may be from mid-turn or the previous stop.
+        if stationMode.isActive { _ = await analyzeLiveCandidateFrame() }
         guard let evaluation = m04Evaluation else {
             return (evaluateManualCapture(monotonicTimestamp: monotonicTimestamp, cameraReady: false, sessionReady: false, sourceIntegrityReady: false, metadataReady: false, poseEvidenceReady: false), nil)
         }
         let evidenceAge = monotonicTimestamp - evaluation.input.monotonicTimestamp
-        guard evidenceAge.isFinite, evidenceAge <= CaptureRuntimeViewModel.maximumLiveEvidenceAge else {
+        let maximumAge = stationMode.isActive ? StationCaptureMode.maximumFrameAge : CaptureRuntimeViewModel.maximumLiveEvidenceAge
+        guard evidenceAge.isFinite, evidenceAge <= maximumAge else {
             return (await refuseManual(["live_frame_stale"], captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil)
         }
         // Orbit photos must show the package: refuse when the camera points away from the
@@ -680,7 +685,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
             if !blocks.isEmpty { return (await refuseManual(blocks, captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil) }
             stationSharpness = metric
         }
-        let record = AcceptedCaptureRecord(captureID: captureID, sequence: state.nextSequence, sourceFilename: "\(captureID).heic", metadataFilename: "\(captureID).json", stationShot: stationMode.record(shot: station, sharpness: stationSharpness?.normalizedLaplacianVariance))
+        let record = AcceptedCaptureRecord(captureID: captureID, sequence: state.nextSequence, sourceFilename: "\(captureID).heic", metadataFilename: "\(captureID).json", stationShot: stationMode.record(shot: station, sharpness: stationSharpness?.normalizedLaplacianVariance, frameTimestamp: stationSharpness == nil ? nil : evaluation.input.monotonicTimestamp))
         // The committed state advances with the accepted capture (same transaction).
         let next = PersistedSessionState(sessionID: state.sessionID, schemaVersion: state.schemaVersion, nextSequence: state.nextSequence + 1, epoch: state.epoch, acceptedIDs: state.acceptedIDs + [captureID], rejectedIDs: state.rejectedIDs, replacementTrace: state.replacementTrace)
         // The station's pose comes from the rig (Studio), not from ARKit.
@@ -1031,7 +1036,8 @@ final class CaptureRuntimeViewModel: ObservableObject {
 
     /// Focus/exposure/WB are reported from the AVCaptureDevice ARKit itself drives
     /// (configurableCaptureDeviceForPrimaryCamera). They stay in continuous auto mode:
-    /// ARKit manages them for tracking, so no lock is applied while AR runs.
+    /// ARKit manages them for tracking, so no lock is applied while AR runs, except in
+    /// PL-0535 station mode (focus/exposure lock after the first accepted station shot).
     private func configureARCameraControls() {
         #if !targetEnvironment(simulator)
         guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera,
@@ -1050,8 +1056,13 @@ final class CaptureRuntimeViewModel: ObservableObject {
         composition.configureExposure(bias: 0)
         composition.configureWhiteBalance()
         composition.controls.setMessage("ARKit-managed auto focus, exposure and white balance (locks not applied during AR tracking)")
-        // PL-0535: a camera restart mid station run must not leave it silently on auto.
-        if stationMode.cameraLock == .locked { stationMode.recordCameraLock(composition.lockForStation()) }
+        // PL-0535: a camera restart mid station run puts focus back on auto: try the lock again
+        // (it usually fails while focus re-settles, which is recorded and retried after the
+        // next accepted shot; the first shot's focus is not restored).
+        if stationMode.cameraLock == .lockApplied {
+            stationMode.recordCameraLock(composition.lockForStation())
+            composition.controls.setMessage("Station mode: focus/exposure lock \(stationMode.cameraLock.rawValue) after a camera restart")
+        }
         #endif
     }
     #endif
@@ -1063,7 +1074,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
     /// settled observable state (the adapter always reports stabilizing), so it is not polled.
     private func observeCameraControlsIfDue() {
         controlObservationTick += 1
-        guard controlObservationTick % 10 == 0, stationMode.cameraLock != .locked, let composition = cameraControlComposition,
+        guard controlObservationTick % 10 == 0, stationMode.cameraLock != .lockApplied, let composition = cameraControlComposition,
               let focus = try? AVFoundationFocusAdapter.observe(driver: composition.coordinator.driver, coordinator: composition.coordinator),
               focus != composition.controls.state.focus else { return }
         composition.controls.setFocus(focus)

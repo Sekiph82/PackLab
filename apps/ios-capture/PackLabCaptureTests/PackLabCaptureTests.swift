@@ -4828,10 +4828,12 @@ final class PackLabCaptureTests: XCTestCase {
         XCTAssertEqual(mode.entry, .stationCommand, "the setting cannot end a mode a station command started")
         XCTAssertEqual(mode.sharpnessThresholds, StationSharpnessPolicy.thresholds)
         XCTAssertTrue(mode.recordAcceptedShot(), "lock after the first accepted shot")
-        mode.recordCameraLock(.locked)
-        XCTAssertFalse(mode.recordAcceptedShot()); XCTAssertEqual(mode.acceptedShots, 2)
+        mode.recordCameraLock(.failed)
+        XCTAssertTrue(mode.recordAcceptedShot(), "a failed lock is tried again after the next accepted shot")
+        mode.recordCameraLock(.lockApplied)
+        XCTAssertFalse(mode.recordAcceptedShot()); XCTAssertEqual(mode.acceptedShots, 3)
         let shot = RemoteStationShot(shotID: Self.stationShotID, ringIndex: 0, stopIndex: 1, platterDegrees: 22.5, topDown: false)
-        XCTAssertEqual(mode.record(shot: shot, sharpness: 0.02), StationShotRecord(shot: shot, entry: .stationCommand, cameraLock: .locked, sharpness: 0.02))
+        XCTAssertEqual(mode.record(shot: shot, sharpness: 0.02), StationShotRecord(shot: shot, entry: .stationCommand, cameraLock: .lockApplied, sharpness: 0.02))
         XCTAssertEqual(mode.blockingReasons(sharpness: SharpnessAnalyzer.analyze(normalizedLaplacianVariance: 0.003, sampleCount: 1, thresholds: mode.sharpnessThresholds)), ["station_sharpness_reject"])
         XCTAssertEqual(mode.blockingReasons(sharpness: SharpnessAnalyzer.analyze(normalizedLaplacianVariance: 0.005, sampleCount: 1, thresholds: mode.sharpnessThresholds)), [], "warn band is a warning, not a block")
         XCTAssertEqual(mode.blockingReasons(sharpness: SharpnessAnalyzer.analyze(.unavailable)), ["sharpness_unavailable"])
@@ -4867,7 +4869,7 @@ final class PackLabCaptureTests: XCTestCase {
         let composition = AVFoundationCameraControlComposition(driver: driver, selectedLens: lens)
         composition.configureFocus(); composition.configureExposure(bias: 0)
         XCTAssertEqual(driver.focusMode, .continuousAutoFocus); XCTAssertEqual(driver.exposureMode, .continuousAutoExposure)
-        XCTAssertEqual(composition.lockForStation(), .locked)
+        XCTAssertEqual(composition.lockForStation(), .lockApplied)
         XCTAssertEqual(driver.focusMode, .locked); XCTAssertEqual(driver.exposureMode, .locked)
         XCTAssertEqual(driver.configurationDepth, 0, "every device configuration lock is released")
 
@@ -4876,6 +4878,14 @@ final class PackLabCaptureTests: XCTestCase {
         let unsettled = AVFoundationCameraControlComposition(driver: busy, selectedLens: lens)
         XCTAssertEqual(unsettled.lockForStation(), .failed)
         XCTAssertNotEqual(busy.focusMode, .locked)
+        XCTAssertNotEqual(busy.exposureMode, .locked, "no half lock: exposure stays on auto when focus fails")
+
+        let noExposureLock = FakeCameraDeviceControlDriver(uniqueID: "selected")
+        noExposureLock.supportsLockedExposure = false
+        let half = AVFoundationCameraControlComposition(driver: noExposureLock, selectedLens: lens)
+        half.configureFocus(); half.configureExposure(bias: 0)
+        XCTAssertEqual(half.lockForStation(), .failed)
+        XCTAssertEqual(noExposureLock.focusMode, .continuousAutoFocus, "focus goes back to auto when exposure cannot lock")
     }
 
     /// PL-0535 end to end on the view model (no AR world, no object center): a station
@@ -4900,10 +4910,10 @@ final class PackLabCaptureTests: XCTestCase {
             await vm.bindStillCaptureBackend(Backend(bytes: try XCTUnwrap(makeJPEGFixture(width: 8, height: 6))))
             return (vm, layout)
         }
-        func feed(_ vm: CaptureRuntimeViewModel, sharp: Bool) async throws {
+        func feed(_ vm: CaptureRuntimeViewModel, sharp: Bool, at timestamp: TimeInterval = 19.9) async throws {
             let buffer = try XCTUnwrap(makeLumaPixelBuffer(width: 128, height: 96, format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) { x, y in sharp ? ((x / 8 + y / 8) % 2 == 0 ? 60 : 190) : 128 })
             let frame = LiveQualityFrameSampler.qualityFrame(from: buffer)
-            vm.bindLiveCandidateSources(frame: { (frame: frame, timestamp: 19.9) }, poses: { PoseBuffer() })
+            vm.bindLiveCandidateSources(frame: { (frame: frame, timestamp: timestamp) }, poses: { PoseBuffer() })
             let evaluation = await vm.analyzeLiveCandidateFrame()
             XCTAssertNotNil(evaluation)
         }
@@ -4916,6 +4926,11 @@ final class PackLabCaptureTests: XCTestCase {
         XCTAssertEqual(blurred.decision.blockingReasons, ["station_sharpness_reject"])
         XCTAssertEqual(vm.stationMode.entry, .stationCommand, "the station command entered (and announced) station mode")
         XCTAssertEqual(vm.stationMode.acceptedShots, 0)
+
+        // A preview frame 1 s old (fine for a hand-held tap) is too old on the station.
+        try await feed(vm, sharp: true, at: 19.0)
+        let stale = await vm.requestManualCapture(captureID: "station-stale", monotonicTimestamp: 20.0, station: shot)
+        XCTAssertEqual(stale.decision.blockingReasons, ["live_frame_stale"])
 
         try await feed(vm, sharp: true)
         let first = await vm.requestManualCapture(captureID: "station-1", monotonicTimestamp: 20.0, station: shot)
@@ -4932,6 +4947,7 @@ final class PackLabCaptureTests: XCTestCase {
         XCTAssertEqual(records[1].stationShot?.shot?.stopIndex, 5)
         XCTAssertEqual(records[0].stationShot?.sharpnessThresholdStatus, "provisional_uncalibrated_pl0481_f1")
         XCTAssertGreaterThan(try XCTUnwrap(records[0].stationShot?.sharpness), StationSharpnessPolicy.thresholds.acceptMinimum)
+        XCTAssertEqual(records[0].stationShot?.sharpnessFrameTimestamp, 19.9)
         let encoded = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: layout.photoRecords.appendingPathComponent("station-1.json"))) as? [String: Any])
         let stored = try XCTUnwrap((encoded["stationShot"] as? [String: Any])?["shot"] as? [String: Any])
         XCTAssertEqual(stored["shot_id"] as? String, Self.stationShotID); XCTAssertEqual(stored["platter_deg"] as? Double, 90)
