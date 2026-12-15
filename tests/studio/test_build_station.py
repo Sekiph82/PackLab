@@ -13,6 +13,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 from tests.studio.test_build_fast_preset import _context, _plan
 from tests.studio.test_build_model import FakeBackend, _import, _pump, _window
 
@@ -449,8 +450,14 @@ def test_station_masks_reach_openmvs_densify(monkeypatch, tmp_path: Path) -> Non
     assert masks == sorted(f"{Path(name).stem}.mask.png" for name in images)
     stages["dense-point-cloud"].execute(_context([]))
     densify = commands["dense-point-cloud"][0]
-    assert densify[densify.index("--mask-path") + 1] == str(out / "mvs/masks")
+    assert densify[densify.index("--mask-path") + 1] == "masks"  # run in mvs/
     assert densify[densify.index("--ignore-mask-label") + 1] == "0"
+    # a mask that cannot be warped stops the build (the record says the build is masked)
+    first = sorted((out / "colmap/masks").glob("*.png"))[0]
+    first.write_bytes(b"")
+    with pytest.raises(build_model.BuildModelError) as stopped:
+        stages["openmvs-conversion"].execute(_context([]))
+    assert stopped.value.code == "station_masks_required"
     # a build without station masks densifies as before
     plain = tmp_path / "plain"
     plain_names = _station_inputs(plain, 2)

@@ -1164,10 +1164,16 @@ class ColmapOpenMvsBackend:
                         names,
                         mvs / "masks",
                     )
-                    facts["openmvs_mask_dir"] = str(mvs / "masks")
-                    note = f"\n[packlab] {count} station masks undistorted for OpenMVS\n"
-                except (OSError, StationMaskError) as error:
-                    note = f"\n[packlab] station masks not used by OpenMVS: {error}\n"
+                except (OSError, StationMaskError) as error:  # the record says masked: stop
+                    raise BuildModelError(
+                        tr(
+                            "The station masks cannot be prepared for the dense stage ({error}); "
+                            "the build stops."
+                        ).format(error=tr(str(error))),
+                        "station_masks_required",
+                    ) from error
+                facts["openmvs_mask_dir"] = "masks"  # relative to the OpenMVS folder (cwd)
+                note = f"\n[packlab] {count} station masks undistorted for OpenMVS\n"
                 result = replace(result, stdout=result.stdout + note)
             return done("openmvs-conversion", result, {"scene": mvs / "scene.mvs"})
 

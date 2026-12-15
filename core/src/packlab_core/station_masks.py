@@ -170,7 +170,7 @@ def read_colmap_cameras(path: Path) -> dict[int, tuple[str, int, int, tuple[floa
         (count,) = struct.unpack_from("<Q", data, 0)
         offset, cameras = 8, {}
         for _ in range(count):
-            camera_id, model_id, width, height = struct.unpack_from("<iiQQ", data, offset)
+            camera_id, model_id, width, height = struct.unpack_from("<IiQQ", data, offset)
             offset += 24
             if model_id not in _COLMAP_MODELS:
                 raise StationMaskError("the camera model cannot be read")
@@ -214,7 +214,7 @@ def undistort_masks(
     after = read_colmap_cameras(undistorted_cameras)
     if len(before) != 1 or len(after) != 1:
         raise StationMaskError("the masks need one shared camera")
-    name, _width, _height, params = next(iter(before.values()))
+    name, source_width, source_height, params = next(iter(before.values()))
     new_name, width, height, new_params = next(iter(after.values()))
     if new_name not in {"PINHOLE", "SIMPLE_PINHOLE"}:
         raise StationMaskError("the camera model cannot be read")
@@ -229,9 +229,15 @@ def undistort_masks(
         source = mask_dir / f"{image}.png"
         if not source.is_file():
             raise StationMaskError("the mask cannot be read")
-        mask = cv2.imdecode(np.fromfile(str(source), np.uint8), cv2.IMREAD_GRAYSCALE)
+        data = np.fromfile(str(source), np.uint8)
+        try:
+            mask = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION)
+        except cv2.error:
+            mask = None  # an empty file raises instead of returning None
         if mask is None:
             raise StationMaskError("the mask cannot be read")
+        if mask.shape != (source_height, source_width):
+            raise StationMaskError("the mask is not the size of its photo")
         warped = cv2.remap(
             mask, map_x, map_y, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0
         )

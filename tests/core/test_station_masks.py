@@ -175,3 +175,56 @@ def test_unreadable_cameras_or_masks_are_refused(tmp_path: Path) -> None:
         undistort_masks(
             tmp_path / "s/cameras.bin", tmp_path / "d/cameras.bin", tmp_path, ["x.jpg"], tmp_path
         )
+
+
+def _colmap_to_source(
+    x: float, y: float, new: list[float], old: list[float]
+) -> tuple[float, float]:
+    """Hand-written COLMAP mapping (OPENCV model): output pixel index -> source pixel index."""
+    fx, fy, cx, cy = new
+    u, v = (x + 0.5 - cx) / fx, (y + 0.5 - cy) / fy  # pixel centres at +0.5
+    ofx, ofy, ocx, ocy, k1, k2, p1, p2 = old
+    r2 = u * u + v * v
+    radial = k1 * r2 + k2 * r2 * r2
+    du = u * radial + 2 * p1 * u * v + p2 * (r2 + 2 * u * u)
+    dv = v * radial + 2 * p2 * u * v + p1 * (r2 + 2 * v * v)
+    return ofx * (u + du) + ocx - 0.5, ofy * (v + dv) + ocy - 0.5
+
+
+def test_the_warp_follows_colmaps_camera_model_pixel_by_pixel(tmp_path: Path) -> None:
+    rng = np.random.default_rng(5)
+    truth = (rng.random((40, 60)) > 0.5).astype(np.uint8) * 255
+    truth = cv2.resize(truth, (600, 400), interpolation=cv2.INTER_NEAREST)  # 10 px blocks
+    write_mask_png(truth, tmp_path / "a.jpg.png")
+    old = [520.0, 505.0, 296.0, 207.0, -0.21, 0.04, 0.002, -0.003]
+    new = [400.0, 400.0, 260.0, 170.0]
+    _cameras_bin(tmp_path / "s/cameras.bin", 4, 600, 400, old)
+    _cameras_bin(tmp_path / "d/cameras.bin", 1, 520, 340, new)
+    undistort_masks(
+        tmp_path / "s/cameras.bin", tmp_path / "d/cameras.bin", tmp_path, ["a.jpg"], tmp_path
+    )
+    out = cv2.imread(str(tmp_path / "a.mask.png"), cv2.IMREAD_UNCHANGED)
+    assert out.shape == (340, 520)
+    checked = 0
+    for y, x in zip(rng.integers(0, 340, 3000), rng.integers(0, 520, 3000), strict=True):
+        sx, sy = _colmap_to_source(float(x), float(y), new, old)
+        if not (1 <= sx < 598 and 1 <= sy < 398):
+            continue
+        # away from a block edge the nearest source pixel decides the label
+        if abs(sx - round(sx / 10) * 10 + 0.5) < 1.5 or abs(sy - round(sy / 10) * 10 + 0.5) < 1.5:
+            continue
+        assert out[y, x] == truth[int(round(sy)), int(round(sx))], (x, y, sx, sy)
+        checked += 1
+    assert checked > 1000
+
+
+def test_a_mask_of_another_size_or_an_empty_file_is_refused(tmp_path: Path) -> None:
+    _cameras_bin(tmp_path / "s/cameras.bin", 4, 600, 400, [500, 500, 300, 200, 0, 0, 0, 0])
+    _cameras_bin(tmp_path / "d/cameras.bin", 1, 600, 400, [500, 500, 300, 200])
+    write_mask_png(np.zeros((300, 600), np.uint8), tmp_path / "a.jpg.png")
+    (tmp_path / "b.jpg.png").write_bytes(b"")
+    for name in ("a.jpg", "b.jpg"):
+        with pytest.raises(StationMaskError):
+            undistort_masks(
+                tmp_path / "s/cameras.bin", tmp_path / "d/cameras.bin", tmp_path, [name], tmp_path
+            )
