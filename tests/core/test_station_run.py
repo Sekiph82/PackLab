@@ -194,3 +194,32 @@ def test_recover_checks_the_swing_from_where_the_arm_stands(tmp_path: Path, monk
     runner.recover("operator-1")
     assert runner.state is RunState.PAUSED
     assert runner.run() is RunState.COMPLETE
+
+
+def test_resume_after_recover_returns_to_the_planned_ring_first(tmp_path: Path) -> None:
+    runner = _runner(tmp_path)
+
+    def estop_after_first_shot() -> None:
+        if runner.done == 1 and runner.state is RunState.RUNNING:
+            runner.request_emergency_stop()
+
+    runner.on_change = estop_after_first_shot
+    assert runner.run() is RunState.ESTOP
+    runner.on_change = None
+    first = runner.plan.poses[0].joints.jib_tilt_deg
+    runner.rig.arm._pose["jib_tilt_deg"] = first + 25.0  # moved by hand inside the ring
+    runner.recover("operator-1")
+    at_shot: dict[str, float] = {}
+    shoot = runner.camera.shoot
+
+    def shoot_and_read(shot_id: str, timeout_s: float):
+        at_shot[shot_id] = runner.rig.arm.read().pose["jib_tilt_deg"]
+        return shoot(shot_id, timeout_s)
+
+    runner.camera.shoot = shoot_and_read
+    assert runner.run() is RunState.COMPLETE
+    second = runner.shots[1]
+    assert at_shot[second.shot.shot_id] == pytest.approx(first, abs=0.5)  # where the arm was
+    assert second.shot.ring_index == runner.shots[0].shot.ring_index  # same ring, no jib step
+    assert second.record is not None
+    assert second.record.joints_reported["jib_tilt_deg"] == pytest.approx(first, abs=0.5)

@@ -573,6 +573,8 @@ class CaptureStationView(QWidget):
             )
             if runner.dry_run:
                 text += " " + tr("(dry run, no photos)")
+        if busy and self._estop_pending:
+            text += "\n" + tr("Emergency stop requested: waiting for the current step to end.")
         if self._message:
             text += "\n" + self._message
         self.state_label.setText(text)

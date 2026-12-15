@@ -363,6 +363,7 @@ TURKISH: dict[str, str] = {
     "Build selected scan": "Seçili taramadan model oluştur",
     "Delete scan": "Taramayı sil",
     # PL-0531: Capture Station page
+    "Emergency stop requested: waiting for the current step to end.": "Acil durdurma istendi: geçerli adımın bitmesi bekleniyor.",
     "The station is stopped: Recover first, then connect.": "İstasyon durduruldu: önce Kurtar'a basın, sonra bağlanın.",
     "(dry run, no photos)": "(kuru çalışma, fotoğraf yok)",
     "All moves done": "Tüm hareketler bitti",

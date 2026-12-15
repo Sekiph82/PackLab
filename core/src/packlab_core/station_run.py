@@ -131,6 +131,7 @@ class StationRunner:
     _stop: threading.Event = field(default_factory=threading.Event)
     _estop: threading.Event = field(default_factory=threading.Event)
     _joints: dict[str, float] = field(default_factory=dict)
+    _rejoin: tuple[MotionStep, ...] = ()  # set by recover, run first on resume
 
     def __post_init__(self) -> None:
         if self.camera is None and not self.dry_run:
@@ -196,9 +197,11 @@ class StationRunner:
     def recover(self, operator_id: str) -> None:
         """After a fault or e-stop: the operator acknowledges, the rig resets and re-homes.
 
-        The arm is not driven to park: it continues from where it stood, so the jib swing from
-        its reading to the next planned jib target (park when none is left) is checked against
-        the product first. An unsafe swing keeps the latch: move the arm by hand, then retry.
+        The arm is not driven to park. When the run resumes, the jib and head first go back to
+        the last planned position (so the next photos are taken, and recorded, where the plan
+        says); the jib swing from its reading to there, or to the next planned jib target (park
+        when none is left) at the start of a run, is checked against the product first. An
+        unsafe swing keeps the latch: move the arm by hand, then retry.
         """
         if self.state not in {RunState.FAULT, RunState.ESTOP}:
             raise StationRunError("nothing_to_recover", self.state)
@@ -206,20 +209,30 @@ class StationRunner:
         if reading is None:
             raise StationRunError("arm_position_unknown")
         geometry = self.plan.geometry
-        target = next(
-            (
-                float(step.target["jib_tilt_deg"])
-                for step in self.plan.steps[self._cursor :]
-                if step.unit == "jib" and "jib_tilt_deg" in step.target
-            ),
-            geometry.park_jib_tilt_deg,
-        )
+        done = self.plan.steps[: self._cursor]
+        last = {
+            unit: next((s for s in reversed(done) if s.unit == unit), None)
+            for unit in ("jib", "head")
+        }
+        rejoin = tuple(s for s in (last["jib"], last["head"]) if s is not None)
+        if last["jib"] is not None:  # mid-run: back to the last planned jib angle
+            target = float(last["jib"].target["jib_tilt_deg"])
+        else:
+            target = next(
+                (
+                    float(step.target["jib_tilt_deg"])
+                    for step in self.plan.steps[self._cursor :]
+                    if step.unit == "jib" and "jib_tilt_deg" in step.target
+                ),
+                geometry.park_jib_tilt_deg,
+            )
         check_transit(geometry, self.plan.product, float(reading), target, "recover")
         if self.rig.state in {RigState.FAULT, RigState.ESTOP_LATCHED}:
             self.rig.reset(self.rig.acknowledge(operator_id))
         self.rig.home()
         self._estop.clear()
         self._stop.clear()
+        self._rejoin = rejoin
         self.state, self.fault_code = RunState.PAUSED, ""
         self._event("recovered", operator=operator_id)
 
@@ -236,6 +249,16 @@ class StationRunner:
             self._prepared = True
         self.state = RunState.RUNNING
         self._event("run_started" if self._cursor == 0 else "run_resumed", step=self._cursor)
+        while self._rejoin:  # after a recover: back where the plan stood, fresh readings
+            if self._estop.is_set() or self._stop.is_set():
+                break  # the loop below latches or stops
+            try:
+                result = self.rig.execute(self._rejoin[0])
+            except RigError as error:
+                self._rig_stopped(error)
+                return self.state
+            self._joints.update({k: float(v) for k, v in result.reported.items()})
+            self._rejoin = self._rejoin[1:]
         while self._cursor < len(self.plan.steps):
             if self._estop.is_set():  # requested between steps: latch, never just stop
                 self.rig.emergency_stop()
