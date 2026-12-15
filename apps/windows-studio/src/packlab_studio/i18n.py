@@ -373,6 +373,8 @@ TURKISH: dict[str, str] = {
     "no object found in front of the backdrop": "fonun önünde nesne bulunamadı",
     "the object fills the picture; the backdrop was not found": "nesne resmi dolduruyor; fon bulunamadı",
     "the mask cannot be encoded": "maske kaydedilemiyor",
+    "the object runs along most of the picture edge": "nesne resmin kenarının çoğu boyunca uzanıyor",
+    "the mask is not the size of the photo": "maske fotoğrafla aynı boyutta değil",
     "HEIC photos need a mask in the package": "HEIC fotoğrafların maskesi pakette olmalı",
     "The capture-station record in this scan cannot be read ({detail}); it is not built with guessed rings.": "Bu taramadaki çekim istasyonu kaydı okunamıyor ({detail}); tahmini halkalarla oluşturulmaz.",
     "Delete scan: wait until the running builds and Combine steps finish.": (

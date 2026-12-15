@@ -75,6 +75,11 @@ def test_photos_without_a_backdrop_or_an_object_are_refused() -> None:
         backdrop_mask(full)
     with pytest.raises(StationMaskError):
         backdrop_mask(np.zeros((8, 8, 3), np.uint8))
+    table, _truth = scene(seed=4, horizon=0.5)
+    table[300:] = rng.integers(60, 200, (600, 1200, 3)).astype(np.uint8)  # textured table
+    table[:300, :] = (214, 219, 219)
+    with pytest.raises(StationMaskError, match="along most of the picture edge"):
+        backdrop_mask(table)
 
 
 def test_masks_are_written_as_8_bit_grayscale_png_and_photos_read_from_any_path(
@@ -89,6 +94,21 @@ def test_masks_are_written_as_8_bit_grayscale_png_and_photos_read_from_any_path(
     data = write_mask_png(mask, folder / "0001.png")
     assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[24:26] == bytes([8, 0])  # depth 8, gray
     assert (folder / "0001.png").read_bytes() == data
+    # an EXIF orientation tag is not applied: COLMAP sees the stored pixels unturned
+    exif = (
+        b"Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00"
+        + b"\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00"
+        + b"\x00\x00\x00\x00"
+    )
+    jpeg = cv2.imencode(".jpg", image)[1].tobytes()
+    turned = folder / "turned.jpg"
+    turned.write_bytes(
+        jpeg[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + jpeg[2:]
+    )
+    default = cv2.imdecode(np.frombuffer(turned.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    assert default.shape[:2] == (600, 450)  # OpenCV's default turns it
+    assert read_image(turned).shape[:2] == (450, 600)
+    assert backdrop_mask(read_image(turned)).shape == (450, 600)
     (folder / "bad.jpg").write_bytes(b"not a picture")
     with pytest.raises(StationMaskError, match="cannot be read"):
         read_image(folder / "bad.jpg")

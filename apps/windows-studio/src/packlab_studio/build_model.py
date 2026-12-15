@@ -27,6 +27,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+import cv2
+import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QGroupBox,
@@ -547,8 +549,19 @@ STATION_POSE_PRIORS = (
     "camera centres from the station record (planned kinematics, mm, unverified) as COLMAP "
     f"position priors, std {STATION_PRIOR_STD_MM:g} mm, robust loss; pose_prior_mapper"
 )
+
+
+def _same_size(mask: bytes, photo: Path) -> None:
+    """Refuse a mask whose pixel size is not the photo's stored (unturned) size."""
+    decoded = cv2.imdecode(np.frombuffer(mask, np.uint8), cv2.IMREAD_UNCHANGED)
+    stored = read_image(photo)
+    if decoded is None or decoded.shape[:2] != stored.shape[:2]:
+        raise StationMaskError("the mask is not the size of the photo")
+
+
 # COLMAP 4.2.1 database enums: SensorType::CAMERA, PosePrior::CoordinateSystem::CARTESIAN.
 _SENSOR_CAMERA = 0
+_PRIOR_WGS84 = 0
 _PRIOR_CARTESIAN = 1
 
 
@@ -557,16 +570,23 @@ def write_position_priors(
 ) -> int:
     """Store one Cartesian position prior per image of a fresh COLMAP 4.2.1 database.
 
-    ``centres`` follow the sorted image names (the capture order); image ids are read from
-    the database, so this runs after ``canonicalize_image_ids``. Blobs are little-endian
-    doubles as COLMAP stores Eigen matrices (position 3, covariance 3x3 column-major,
-    gravity 3, NaN = unknown). Refuses a database that already has priors or a count that
-    does not match.
+    ``centres`` follow the capture order, which the working names carry as a 4-digit
+    position prefix (checked); image ids are read from the database, so this runs after
+    ``canonicalize_image_ids``. Blobs are little-endian doubles as COLMAP stores Eigen
+    matrices (position 3, covariance 3x3 column-major, gravity 3, NaN = unknown). GPS
+    priors COLMAP read from photo EXIF are replaced (the station frame is not GPS); the
+    count removed is returned. Refuses other existing priors or a count that does not match.
     """
     with closing(sqlite3.connect(database)) as db, db:
         rows = db.execute("SELECT image_id, camera_id, name FROM images ORDER BY name").fetchall()
-        if len(rows) != len(centres):
+        if len(rows) != len(centres) or any(
+            not name[:4].isdigit() or int(name[:4]) != index
+            for index, (_id, _camera, name) in enumerate(rows)
+        ):
             raise BuildModelError("the station pose priors do not match the photos")
+        gps = db.execute(
+            "DELETE FROM pose_priors WHERE coordinate_system = ?", (_PRIOR_WGS84,)
+        ).rowcount
         if db.execute("SELECT COUNT(*) FROM pose_priors").fetchone()[0]:
             raise BuildModelError("COLMAP database already has pose priors")
         variance = std_mm * std_mm
@@ -592,7 +612,7 @@ def write_position_priors(
                 )
             ],
         )
-    return len(rows)
+    return gps
 
 
 # ---------------------------------------------------------------- main-thread marshalling
@@ -895,10 +915,13 @@ class ColmapOpenMvsBackend:
                 if not mask_args:
                     continue
                 target = mask_dir / f"{name}.png"  # COLMAP reads <mask_path>/<image>.png
-                if archive is not None and keys[position] in mask_of:
-                    target.write_bytes(archive.read(mask_of[keys[position]]))
-                    continue
                 try:
+                    if archive is not None and keys[position] in mask_of:
+                        data = archive.read(mask_of[keys[position]])
+                        if suffix in COPY_SUFFIXES:  # HEIC is decoded later; sizes then
+                            _same_size(data, images / name)
+                        target.write_bytes(data)
+                        continue
                     if suffix not in COPY_SUFFIXES:
                         raise StationMaskError("HEIC photos need a mask in the package")
                     data = write_mask_png(backdrop_mask(read_image(images / name)), target)
@@ -956,9 +979,10 @@ class ColmapOpenMvsBackend:
                 prior_of = cast(dict[str, Sequence[float]], facts.get("station_priors") or {})
                 if ring_of and prior_of and all(key in prior_of for key in keys):
                     centres = [cast(tuple[float, float, float], tuple(prior_of[k])) for k in keys]
-                    write_position_priors(database, centres, STATION_PRIOR_STD_MM)
+                    gps = write_position_priors(database, centres, STATION_PRIOR_STD_MM)
                     facts["station_priors_written"] = True
-                    mask_note += f"Station pose priors: {len(keys)} camera centres (mm)\n"
+                    mask_note += f"Station pose priors: {len(keys)} camera centres (mm)"
+                    mask_note += f"; {gps} photo GPS priors replaced\n" if gps else "\n"
             if mask_note:
                 result = replace(result, stdout=result.stdout + mask_note)
             return done("feature-extraction", result, {"database": database, "images": images})

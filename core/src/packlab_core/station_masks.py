@@ -15,7 +15,11 @@ backdrop colour:
    background; everything else is the object (with the platter, which turns with it).
 3. Specks are opened away, parts much smaller than the largest are dropped, holes are
    filled and the mask grows by ``GROW`` of the short side so features on the silhouette
-   edge are kept.
+   edge are kept. A result that runs along more than ``MAX_EDGE`` of the picture edge (a
+   textured table never keyed out) is refused.
+
+The backdrop must contrast with the product: a white product on a white backdrop is cut
+away and cannot be detected here; the station guide asks for a contrasting backdrop.
 
 The mask is 8-bit grayscale, 255 object, 0 background (COLMAP ignores features at 0). It is a
 derived first guess: a photo where no object, or no backdrop, is found is refused rather
@@ -40,6 +44,7 @@ KEEP_PART = 0.05  # of the largest object part's area
 GROW = 0.01  # of the short side
 MIN_OBJECT = 0.005  # of the picture
 MAX_OBJECT = 0.85
+MAX_EDGE = 0.5  # of the picture's edge pixels the object may run along
 
 
 class StationMaskError(ValueError):
@@ -47,9 +52,14 @@ class StationMaskError(ValueError):
 
 
 def read_image(path: Path) -> np.ndarray:
-    """BGR pixels of a JPEG/PNG/TIFF photo (any path, also non-ASCII on Windows)."""
+    """BGR pixels of a JPEG/PNG/TIFF photo (any path, also non-ASCII on Windows).
+
+    The EXIF orientation tag is ignored: COLMAP 4.2.1 reads the stored pixels unturned, and
+    a mask must line up with what COLMAP sees.
+    """
     data = np.fromfile(str(path), dtype=np.uint8)
-    image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    flags = cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION
+    image = cv2.imdecode(data, flags) if data.size else None
     if image is None:
         raise StationMaskError("the photo cannot be read")
     return image
@@ -124,6 +134,11 @@ def backdrop_mask(image: np.ndarray) -> np.ndarray:
         raise StationMaskError("no object found in front of the backdrop")
     if share > MAX_OBJECT:
         raise StationMaskError("the object fills the picture; the backdrop was not found")
+    edge_pixels = np.concatenate([obj[0], obj[-1], obj[1:-1, 0], obj[1:-1, -1]])
+    if float(edge_pixels.mean()) > MAX_EDGE:
+        # a textured table or a backdrop the colour of the product: the static scene would
+        # be kept as "object" and match itself
+        raise StationMaskError("the object runs along most of the picture edge")
     mask: np.ndarray = obj * np.uint8(255)
     if scale < 1.0:
         mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_LINEAR)

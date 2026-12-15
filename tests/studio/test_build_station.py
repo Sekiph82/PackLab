@@ -164,6 +164,8 @@ def test_fast_plan_takes_rings_from_the_record_and_masks_from_the_package(
         "station_package": str(package),
     }
     monkeypatch.setattr(build_model.shutil, "copyfile", lambda s, d: Path(d).write_bytes(b"x"))
+    # placeholder photos: the mask size check has its own test below
+    monkeypatch.setattr(build_model, "_same_size", lambda mask, photo: None)
     stages, commands = _plan(monkeypatch, tmp_path / "w", "fast", facts)
     stages["feature-extraction"].execute(_context(names))
     extract = commands["feature-extraction"][-1]
@@ -259,6 +261,27 @@ def test_photos_without_a_package_mask_get_one_made_from_the_backdrop(
         assert mask[230, 300] == 255 and mask[20, 20] == 0 and mask[440, 20] == 0
 
 
+def test_a_package_mask_of_the_wrong_size_stops_the_build(monkeypatch, tmp_path: Path) -> None:
+    names = _station_inputs(tmp_path, 2)
+    package = tmp_path / "masks.packscan"
+    keys = [f"images/{name}" for name in names]
+    with zipfile.ZipFile(package, "w") as archive:
+        for key in keys:
+            mask = np.zeros((600, 450), np.uint8)  # turned: 450 x 600 photos
+            archive.writestr(f"masks/{Path(key).stem}.png", cv2.imencode(".png", mask)[1].tobytes())
+    masks = {key: f"masks/{Path(key).stem}.png" for key in keys}
+    facts = _station_facts(names, station_masks=masks, station_package=str(package))
+    stages, commands = _plan(monkeypatch, tmp_path, "fast", facts)
+    _real_copy(monkeypatch)
+    try:
+        stages["feature-extraction"].execute(_context(names))
+    except BuildModelError as error:
+        assert error.code == "station_masks_required" and "not the size" in str(error)
+    else:
+        raise AssertionError("a turned package mask must not reach COLMAP")
+    assert "feature-extraction" not in commands
+
+
 def test_a_photo_whose_mask_cannot_be_made_stops_the_build(monkeypatch, tmp_path: Path) -> None:
     names = _station_inputs(tmp_path, 3, plain=False)
     stages, commands = _plan(monkeypatch, tmp_path, "fast", _station_facts(names))
@@ -299,7 +322,13 @@ def test_position_priors_are_written_as_colmap_stores_them(tmp_path: Path) -> No
     database = tmp_path / "database.db"
     _colmap_database(database, names)
     centres = [(500.0, 0.0, 180.0), (0.0, 500.0, 180.0), (-1.5, 2.5, 640.0)]
-    assert write_position_priors(database, centres, 20.0) == 3
+    with sqlite3.connect(database) as db:  # a GPS prior COLMAP read from photo EXIF
+        db.execute(
+            "INSERT INTO pose_priors VALUES (7, 1, 1, 0, ?, NULL, NULL, 0)",
+            (struct.pack("<3d", 36.8, -1.3, 1700.0),),
+        )
+    db.close()
+    assert write_position_priors(database, centres, 20.0) == 1  # one GPS prior replaced
     with sqlite3.connect(database) as db:
         rows = db.execute(
             "SELECT i.name, p.corr_sensor_id, p.corr_sensor_type, p.position, "
@@ -321,13 +350,17 @@ def test_position_priors_are_written_as_colmap_stores_them(tmp_path: Path) -> No
         assert "already has pose priors" in str(error)
     else:
         raise AssertionError("priors must not be written twice")
-    _colmap_database(tmp_path / "other.db", names)
-    try:
-        write_position_priors(tmp_path / "other.db", centres[:2], 20.0)
-    except BuildModelError as error:
-        assert "do not match the photos" in str(error)
-    else:
-        raise AssertionError("a count mismatch must be refused")
+    for label, other_names, other_centres in (
+        ("count", names, centres[:2]),
+        ("order", ["0000_a.jpg", "0002_c.jpg", "0003_d.jpg"], centres),
+    ):
+        _colmap_database(tmp_path / f"{label}.db", other_names)
+        try:
+            write_position_priors(tmp_path / f"{label}.db", other_centres, 20.0)
+        except BuildModelError as error:
+            assert "do not match the photos" in str(error)
+        else:
+            raise AssertionError(f"a {label} mismatch must be refused")
 
 
 def test_station_priors_go_to_the_database_and_select_the_pose_prior_mapper(
