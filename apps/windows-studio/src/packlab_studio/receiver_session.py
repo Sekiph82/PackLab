@@ -42,6 +42,16 @@ def detect_lan_ipv4() -> str:
     return "127.0.0.1"
 
 
+def _device_name(device: object) -> str:
+    """The inbox's device text: "Canon EOS R6" for a station camera, the model otherwise."""
+    if not isinstance(device, dict):
+        return ""
+    make, model = str(device.get("make", "")).strip(), str(device.get("model", "")).strip()
+    if not make or model.startswith(make):
+        return model
+    return f"{make} {model}".strip()
+
+
 @dataclass(frozen=True, slots=True)
 class InboxEntry:
     capture_id: str
@@ -155,7 +165,7 @@ class ReceiverSession:
                 str(report.get("source_channel", "")),
                 int(report.get("image_count", 0)),
                 str(report.get("capture_mode", "")),
-                str(device.get("model", "")) if isinstance(device, dict) else "",
+                _device_name(device),
                 report_path.stat().st_mtime,
                 str(role) if is_part_role(role) else DEFAULT_PART_ROLE,
                 is_part_role(role),

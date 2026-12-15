@@ -296,6 +296,23 @@ Build; RAW kept beside it if the camera writes both).
 - Refuse a build when the station log shows a skipped/failed shot, unless the operator accepts
   a partial set explicitly (recorded).
 
+- As built, first slice (`station_build.py`, `build_model.py`): a package with capture mode
+  `station` is built from its record. Fast pairs are capture order plus the recipe's rings and
+  stops (two neighbouring stops each way round the platter, same and neighbouring stop in the
+  ring above, the top-down shot with the whole top ring); High quality stays exhaustive. The
+  station writer takes optional object masks (8-bit grayscale PNG, photo size,
+  `masks/<image stem>.png`, payload kind `mask`, derived) and the build hands them to COLMAP
+  feature extraction (`--ImageReader.mask_path`; 0 = ignored). Refusals before any work:
+  `station_masks_required` (no override), `station_run_incomplete` (missing shots, or a
+  `run_log` entry `shot_failed`/`shot_skipped`; Studio asks, a yes is recorded as
+  `station_partial_accepted`), `station_record_invalid` (never falls back to guessed rings).
+  Capture Inbox shows the camera as make + model; the import report keeps make and lens.
+- Not done in this slice: station pose priors into COLMAP (the record's prior is mm, OpenCV
+  axes, z-up object frame and needs camera intrinsics, which station packages do not carry
+  yet); masks in OpenMVS; making masks (background removal, Mask Correction saving to the
+  project); the station run writing `shot_failed`/`shot_skipped` to its log (PL-0532). Proven
+  only on synthetic FakeCamera runs and fake engines, not on a real camera or rig.
+
 ### PL-0531 Studio "Capture Station" page
 - New route under SCAN, before Capture Inbox. Panels:
   - Devices: rig units found/connected, battery/power, firmware OK; camera backend choice and

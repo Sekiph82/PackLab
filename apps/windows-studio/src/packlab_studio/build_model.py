@@ -58,6 +58,12 @@ from packlab_core.reconstruction_orchestrator import (
     ReconstructionStageExecution,
 )
 from packlab_core.reconstruction_process import run_reconstruction_stage
+from packlab_core.station_build import (
+    StationBuildError,
+    check_station_build,
+    read_station_run,
+    station_match_pairs,
+)
 
 from .capture_inbox import effective_role, inbox_row, local_time, parts_summary_text
 from .engine_config import DiscoveryStatus, discover_engines
@@ -241,14 +247,7 @@ def fast_match_pairs(count: int, azimuths: Sequence[float] | None = None) -> lis
     gives the rings and wedges; without it rings are RING_SIZE photos (index +/- RING_SIZE).
     No vocabulary tree is bundled, so there is no loop detection.
     """
-    pairs: set[tuple[int, int]] = set()
-    for i in range(count):
-        pairs.update((i, j) for j in range(i + 1, min(count, i + FAST_MATCH_OVERLAP + 1)))
-        step = 1
-        while i + step < count:
-            if step > FAST_MATCH_OVERLAP:
-                pairs.add((i, i + step))
-            step *= 2
+    pairs = _sequential_pairs(count)
     if fast_ring_source(count, azimuths) == "pose":
         pairs.update(_ring_pairs_from_azimuths(list(azimuths or ())))
         return sorted(pairs)
@@ -260,6 +259,47 @@ def fast_match_pairs(count: int, azimuths: Sequence[float] | None = None) -> lis
             if i < j < count:
                 pairs.add((i, j))
     return sorted(pairs)
+
+
+def _sequential_pairs(count: int) -> set[tuple[int, int]]:
+    """Neighbours within FAST_MATCH_OVERLAP and quadratic jumps beyond it (capture order)."""
+    pairs: set[tuple[int, int]] = set()
+    for i in range(count):
+        pairs.update((i, j) for j in range(i + 1, min(count, i + FAST_MATCH_OVERLAP + 1)))
+        step = 1
+        while i + step < count:
+            if step > FAST_MATCH_OVERLAP:
+                pairs.add((i, i + step))
+            step *= 2
+    return pairs
+
+
+def station_fast_pairs(
+    rings: Sequence[tuple[int, int]], stops_per_ring: int, top_down_ring: int | None = None
+) -> list[tuple[int, int]]:
+    """Fast pair list of a station run: capture order plus the recipe's rings and stops."""
+    pairs = _sequential_pairs(len(rings))
+    pairs.update(station_match_pairs(list(rings), stops_per_ring, top_down_ring=top_down_ring))
+    return sorted(pairs)
+
+
+def _read_station_rings(
+    path: Path, count: int
+) -> tuple[list[tuple[int, int]], int, int | None] | None:
+    """The station ring list written by feature extraction; refuses one that does not fit."""
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text("utf-8"))
+        rings = [(int(ring), int(stop)) for ring, stop in data["rings"]]
+        stops = int(data["stops_per_ring"])
+        top = data.get("top_down_ring")
+        top_down = None if top is None else int(top)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise BuildModelError(f"the station ring list cannot be read: {error}") from error
+    if len(rings) != count or stops < 1:
+        raise BuildModelError("the station ring list does not match the photos")
+    return rings, stops, top_down
 
 
 def fast_ring_source(count: int, azimuths: Sequence[float] | None) -> str:
@@ -461,7 +501,35 @@ NEXT_STEPS = (
 
 
 class BuildModelError(RuntimeError):
-    pass
+    """A build that cannot start; ``code`` names a refusal the caller may act on."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# PL-0530: station package refusals, worded for the operator.
+STATION_REFUSALS = {
+    "station_run_incomplete": (
+        "This capture-station run has missing, failed or skipped shots ({detail}). "
+        "Build it only if the partial set is acceptable; the acceptance is recorded."
+    ),
+    "station_masks_required": (
+        "This capture-station run needs an object mask for every photo before a build "
+        "({detail} photos have none): a fixed camera and a turning object make the background "
+        "match itself."
+    ),
+    "station_record_invalid": (
+        "The capture-station record in this scan cannot be read ({detail}); it is not "
+        "built with guessed rings."
+    ),
+}
+STATION_MATCHING = (
+    f"pair list: capture-order overlap {FAST_MATCH_OVERLAP} + quadratic, rings and stops "
+    "from the station record (2 neighbouring stops each way, same and neighbouring stop in "
+    "the ring above, top-down shot to the top ring)"
+)
+STATION_MASKS = "object masks from the package (COLMAP ImageReader.mask_path)"
 
 
 # ---------------------------------------------------------------- main-thread marshalling
@@ -721,6 +789,34 @@ class ColmapOpenMvsBackend:
                 azimuth_list.write_text(json.dumps([azimuth_of[k] for k in keys]), "utf-8")
             else:
                 azimuth_list.unlink(missing_ok=True)  # no poses: Fast uses fixed rings
+            # PL-0530: a station run's rings and stops come from its record, masks from
+            # the package (checked before the build started).
+            ring_of = cast(dict[str, tuple[int, int]], facts.get("station_rings") or {})
+            ring_list = out / "colmap/station_rings.json"
+            ring_list.unlink(missing_ok=True)
+            if ring_of:  # a station run never falls back to guessed rings
+                if not all(key in ring_of for key in keys):
+                    raise BuildModelError("a station photo has no ring in the station record")
+                ring_list.write_text(
+                    json.dumps(
+                        {
+                            "rings": [list(ring_of[k]) for k in keys],
+                            "stops_per_ring": facts["station_stops_per_ring"],
+                            "top_down_ring": facts.get("station_top_down_ring"),
+                        }
+                    ),
+                    "utf-8",
+                )
+            mask_of = cast(dict[str, str], facts.get("station_masks") or {})
+            mask_dir = out / "colmap/masks"
+            mask_args: tuple[str, ...] = ()
+            if mask_of:
+                if not all(key in mask_of for key in keys):
+                    raise BuildModelError("an object mask is missing for a station photo")
+                shutil.rmtree(mask_dir, ignore_errors=True)
+                mask_dir.mkdir(parents=True)
+                mask_args = ("--ImageReader.mask_path", str(mask_dir))
+            archive = zipfile.ZipFile(str(facts["station_package"])) if mask_args else None
             for position, source in enumerate(sources):
                 suffix = source.suffix.lower()
                 name = f"{position:04d}_{working_image_name(source)}"
@@ -732,6 +828,10 @@ class ColmapOpenMvsBackend:
                     shutil.copyfile(source, images / name)
                 else:
                     raise BuildModelError(f"unsupported photo type: {source.name}")
+                if archive is not None:  # COLMAP reads <mask_path>/<image name>.png; 0 ignored
+                    (mask_dir / f"{name}.png").write_bytes(archive.read(mask_of[keys[position]]))
+            if archive is not None:
+                archive.close()
             facts["input_images"] = len(sources)
             commands.append(
                 (
@@ -746,6 +846,7 @@ class ColmapOpenMvsBackend:
                         "1",
                         "--ImageReader.camera_model",
                         "OPENCV",
+                        *mask_args,
                         "--FeatureExtraction.use_gpu",
                         "0",
                         "--FeatureExtraction.max_image_size",
@@ -771,11 +872,22 @@ class ColmapOpenMvsBackend:
                 pair_list = out / "colmap/match_pairs.txt"
                 pair_list.parent.mkdir(parents=True, exist_ok=True)
                 azimuths = _read_azimuths(out / "colmap/capture_azimuths.json", len(names))
-                fast_pairs = fast_match_pairs(len(names), azimuths)
+                station = _read_station_rings(out / "colmap/station_rings.json", len(names))
+                if station is not None:
+                    fast_pairs = station_fast_pairs(*station)
+                else:
+                    fast_pairs = fast_match_pairs(len(names), azimuths)
                 pair_list.write_text(
                     "".join(f"{names[i]} {names[j]}\n" for i, j in fast_pairs), encoding="utf-8"
                 )
-                if fast_ring_source(len(names), azimuths) == "pose":
+                if station is not None:
+                    sizes = Counter(ring for ring, _stop in station[0])
+                    ring_note = (
+                        "rings from the station record, "
+                        + "/".join(str(sizes[r]) for r in sorted(sizes))
+                        + " photos"
+                    )
+                elif fast_ring_source(len(names), azimuths) == "pose":
                     sizes = Counter(capture_rings(azimuths or []))
                     ring_note = (
                         "rings from the ARKit camera azimuths, "
@@ -1117,13 +1229,32 @@ class BuildModelController(QObject):
         self._by_package: dict[str, str] = {}  # package sha256 -> latest job id
         self.build_finished.connect(self._on_finished)
 
-    def build(self, package: Path, capture_id: str, package_sha256: str) -> str:
-        """Register the capture in the open project and start a background build."""
+    def build(
+        self,
+        package: Path,
+        capture_id: str,
+        package_sha256: str,
+        *,
+        accept_partial: bool = False,
+    ) -> str:
+        """Register the capture in the open project and start a background build.
+
+        A capture-station package is refused (``BuildModelError.code``) without a mask per
+        photo, or with missing/failed shots unless ``accept_partial`` (recorded).
+        """
         if self.projects.layout is None or self.projects.metadata is None:
             raise BuildModelError("open a project before building a model")
         existing = self._by_package.get(package_sha256)
         if existing is not None and self.jobs.get(existing).state not in TERMINAL_STATES:
             return existing  # already queued or running for this scan
+        try:
+            station = read_station_run(package)
+            station_facts = (
+                check_station_build(station, accept_partial=accept_partial) if station else {}
+            )
+        except StationBuildError as error:
+            text = tr(STATION_REFUSALS.get(error.code, "{detail}")).format(detail=error.detail)
+            raise BuildModelError(text, error.code) from error
         backend = self._backend or ColmapOpenMvsBackend.discover()
         source_asset = register_raw_capture(self.projects, package, package_sha256)
         job = self.jobs.create(f"Build model {capture_id[:8]}", "reconstruction")
@@ -1138,6 +1269,11 @@ class BuildModelController(QObject):
         metadata = self.projects.metadata
 
         recorded = determinism(self.max_concurrent, self.quality)
+        if station is not None:
+            recorded.update(station_facts)
+            recorded["object_masks"] = STATION_MASKS
+            if self.quality == "fast":
+                recorded["matching"] = STATION_MATCHING
         worker = backend
         if isinstance(worker, ColmapOpenMvsBackend):
             worker = replace(
@@ -1244,6 +1380,15 @@ class BuildModelController(QObject):
             working_set = workspaces.materialize_working_set(workspace)
             facts["capture_sequence"] = capture_sequence(layout.root / source_asset)
             facts["capture_azimuths"] = capture_azimuths(layout.root / source_asset)
+            station = read_station_run(layout.root / source_asset)  # checked in build()
+            if station is not None:
+                facts["station_rings"] = station.rings()
+                facts["station_stops_per_ring"] = station.stops_per_ring
+                facts["station_top_down_ring"] = (
+                    station.ring_count if station.has_top_down else None
+                )
+                facts["station_masks"] = station.masks()
+                facts["station_package"] = str(layout.root / source_asset)
             if cancelled():
                 workspaces.cancel(workspace, "cancelled before start")
                 jobs.finish_cancel(job_id)
