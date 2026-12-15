@@ -1,7 +1,8 @@
 # PL-0525 Automated capture station plan (edelkrone rig, iPhone and cameras)
 
 Status: PLAN ONLY (2026-12-14). Nothing here is implemented or hardware-validated. The rig has
-not been bought; vendor answers on SDK support are pending (see "Open vendor questions").
+not been bought. The vendor answered the technical questions in writing (2026-12-14; see
+"Vendor questions"); nothing has been tried on a real unit.
 Owner use: internal, inside the owner's own factory.
 
 ## 1. Goal
@@ -33,19 +34,47 @@ limit), the 10/20 kg/L packs, physical accuracy claims before calibration on rea
 | PackScan manifest: `turntable_mode`, camera intrinsics, object mask schemas | `schemas/packscan/` | `device.platform` is `const "iOS"` |
 | Vendor SDK facts and open issues EDK-01..EDK-10 | `docs/development/EDELKRONE_HARDWARE_INTEGRATION_REFERENCES.md` | references only |
 
-Vendor SDK facts relied on here (edelkrone 0.1.5, MIT licence, read from the package's own
-README; wheel kept outside Git under `.local-data/vendor/edelkrone-sdk/`, not installed):
+Vendor SDK facts relied on here (edelkrone README of 0.1.5 and 0.1.6, MIT licence, wheels kept
+outside Git under `.local-data/vendor/`, not installed; updated with the vendor's written
+answers of 2026-12-14). Target SDK release: 0.1.6, downloaded from PyPI 2026-12-14 with the
+owner's approval (`edelkrone-0.1.6-py3-none-any.whl`, 2,837,367 bytes, SHA-256 `c496d70d…5cf2fa`,
+MIT licence text unchanged from 0.1.5). Read as source only, not installed or run:
+- 0.1.6 vs 0.1.5: every head keeps 12 pose slots (was 16), `estimated_duration()` for a planned
+  move, a refined rule for starting a move while a planned move runs, gimbal auto-lock, a BLE
+  advertisement fix for one other model, de-duplicated parser-error logging. The HeadONE
+  `move.to(pan_deg=)` path the vendor named reads the same as in 0.1.5; the README still lists
+  "a turntable connected to the head" as not in this release (the station uses a HeadONE on its
+  own, so this does not block it).
+- `connect()` returns only after the unit's identity and a first reading, so the adapter's
+  stop-and-idle check on connect has a reading to look at; `is_moving` is `None` only before it.
+- The BLE address is matched case-insensitively (`address.upper()` on both sides), so the
+  adapter's upper-cased addresses match.
+- Fourth-generation jibs (JibONE V4, JibPLUS V4, JibPLUS PRO V4) are supported on their own
+  (layout `JIB_PLUS_ONLY`, axes `jib_pan`/`jib_tilt`) and not under a head in release 0.1. Which
+  SDK model name the shop's "JibPLUS v2" reports is seen only on the real unit (PL-0533).
+- `stop()` cannot reach a unit after the link is lost until the program connects again; hence
+  stop before every disconnect and stop on reconnect.
 - Windows BLE via `bleak`; `edelkrone.connect()`, `device.move.to(pan_deg=, tilt_deg=,
   jib_pan_deg=, jib_tilt_deg=)` absolute moves, `wait_until_idle()`, `device.move.stop()`,
   `device.status` readings.
 - HeadONE on its own is a one-axis unit (`pan`), so a HeadONE driving the Turntable Module is
   addressed as `pan_deg`. The SDK has no "turntable" device type.
-- Release 0.1 does NOT support a V4-generation jib under a head (JibONE V4, JibPLUS V4); a jib
-  of that generation is supported only on its own. Whether the shop's "JibPLUS v2" falls under
-  that rule is unknown (EDK-02, vendor question 1).
-- No auto-reconnect; a stored-pose move continues after a disconnect, a joystick move stops.
+- Release 0.1 does NOT support a fourth-generation jib paired under a head as one set; the
+  vendor confirmed JibPLUS v2 is such a jib. JibPLUS v2, HeadPLUS v3 and HeadONE v2 are each
+  controllable from Windows over BLE as standalone units, so the station connects the three
+  units separately (one `edelkrone.connect(mac=...)` each, the BLE address given because several
+  units of one model can be in range) and sequences them. A jib+head set in the SDK is a future
+  release without a date (EDK-02 answered).
+- No auto-reconnect; a move to a stored pose or to angles CONTINUES TO COMPLETION after the BLE
+  link is lost (vendor confirmed), a joystick move stops. So every unit gets `move.stop()` in a
+  `finally` before it is disconnected (safe when already disconnected), and on (re)connect the
+  unit's status is read and a unit still moving is stopped first. Units also have a physical
+  stop button.
   The edelkrone app holding a unit blocks the SDK from connecting.
-- Units connected separately are not kept in step, and axes start one after another. A layout
+- Units connected separately are not kept in step (fine for stop-then-shoot), and axes start
+  one after another. Jib angles: `jib_pan_deg`/`jib_tilt_deg` on the jib; head angles:
+  `pan_deg`/`tilt_deg` on the head; each unit also has 12 pose slots (not used: stored poses
+  are never relied on). A layout
   dissolves when a module is silent about 5 s (its stored poses are deleted; later moves are
   refused naming the change). A different layout needs all units switched off and on.
 - `stop()` in a layout takes about 0.6-1.3 s, so the software stop is not instantaneous.
@@ -81,6 +110,37 @@ Rules kept from the existing code:
   approach direction for backlash), top-down last. Same order rule as the phone (PL-0481).
 - Tests: count 81, order, angles, digest stability, refusal of bad recipes.
 
+- Code: `core/src/packlab_core/station_recipe.py`, contract `packlab.multi-ring-capture-recipe.v2`
+  (elevation angles); `multi_ring_capture_recipe.py` (v1, height fractions) is unchanged.
+
+### PL-0536 Station capture formats and supported cameras (owner request 2026-12-14)
+- One automatic capture format per device kind, used by the run and shown in the setup guide:
+  iPhone (main 1x lens, focus/exposure/white balance locked after the first shot, settle time
+  after each move) and camera (manual exposure, fixed aperture, ISO and white balance, manual
+  focus, shutter-signal hold for the edelkrone `fire_shutter()` fallback, settle time).
+- Supported cameras: the digiCamControl list (Canon and Nikon over USB, Sony over Wi-Fi only),
+  with source URL and retrieval date. Listed means listed by digiCamControl, not tested by PackLab.
+- Tests: formats complete for both kinds; list has no duplicates; every entry has a connection.
+- As built (`station_formats.py`): `IPHONE_FORMAT` (main 1x, focus/exposure/white balance
+  locked after the first shot, JPEG, 1.0 s settle) and `CAMERA_FORMAT` (manual exposure ISO 100,
+  1/125 s, f/8, 5500 K, manual focus set once, JPEG+RAW, 1.5 s settle, 0.3 s shutter hold). These
+  are starting defaults for a first test shot, not measured; `as_settings()` feeds the run
+  record (keys match `station_package`, recorded as operator values). 132 cameras from
+  digiCamControl (source URL, retrieved 2026-12-14; one duplicate in the source dropped) with
+  its Control/Live view/Bulb/Record video columns; Sony = Wi-Fi, Canon/Nikon = USB.
+
+### PL-0537 Studio Automated Studio Setup page (owner request 2026-12-14)
+- A guide page in the SCAN group, before Capture Station: iPhone or camera choice, shopping list
+  (edelkrone and other items; open vendor questions marked), connection list, setup steps,
+  searchable supported-camera table, the 81-shot recipe and capture format for the choice.
+- Guide only: no device control (that is PL-0531). Every text TR/EN.
+- As built (`packlab_studio/studio_setup_view.py`, route `studio-setup`, nav title "Studio Setup" / "Stüdyo Kurulumu" (the longer title widened the nav and overflowed 1280x720), first in SCAN):
+  iPhone/Camera choice; tabs Shopping list (open vendor questions marked "To confirm"),
+  Connections, numbered Setup steps (per choice), Recipe and capture format (from
+  `owner_recipe()` and `station_formats.capture_format`), Supported cameras (search + table with
+  source and retrieval date). Strings in `i18n.TURKISH`; tests for routing, choice, search and
+  Turkish entries. Owner real-app check pending.
+
 ### PL-0526 Rig kinematics and safe motion envelope
 - `rig_kinematics.py`: from jib geometry (pivot height, arm length, head offset; all measured
   on the real rig, entered once in a station profile) compute `jib_tilt`, `jib_pan`, head
@@ -89,12 +149,22 @@ Rules kept from the existing code:
   tilt -90 deg, if reachable.
 - Reachability check per shot (joint limits, minimum clearance to the product cylinder, floor,
   turntable rim). Unreachable shots are refused at plan time, never at run time.
-- Distance policy: constant camera-to-target distance across rings (the jib arc allows it),
-  chosen so a 40 cm product fills the frame for the selected lens.
+- Distance policy (corrected in PL-0526): a fixed-length jib keeps the camera on a sphere around
+  its pivot, so the camera-to-target distance cannot stay constant across rings. Each ring gets
+  its own distance, and every shot is checked to fit the product in the frame for the lens in
+  use. On a synthetic rig, reaching both the 10 deg ring and the top-down shot needed a high pivot
+  (about 1.4 m) with the arm tilted steeply down; the real JibPLUS geometry decides (PL-0533).
+- Code: `core/src/packlab_core/rig_kinematics.py` (planning only, `mm_unverified`).
+- As built: the jib pan stays 0, so a ring change is one jib arc in the vertical plane, checked
+  every 0.5 deg (arm, head riser and camera against the product, the platter and the table
+  surface `table_z_mm`) and past its end by the late-stop overshoot; this replaces the separate
+  lift/move/lower legs. Follow-ups: overshoot past a joint limit is clamped, which is safe only
+  if the limits are hard mechanical stops (check on the rig, PL-0533); the park pose itself and
+  the ~3.5 kg payload are not modelled (PL-0527/PL-0533).
 - Transit safety: the SDK does not keep axes or units in step, so the plan, not the device,
   orders every move. The platter never turns while the arm is moving; between rings the arm
-  first lifts to a safe height above the product cylinder, then changes tilt/pan, then lowers
-  to the next ring. Every intermediate point is checked against the envelope, with a margin
+  moves along a path checked against the product and table (as built: one checked jib arc,
+  see below). Every intermediate point is checked against the envelope, with a margin
   for the stop latency (about 0.6-1.3 s of travel at the configured speed).
 - Tests: synthetic geometry, round-trip forward/inverse kinematics, refusals, transit paths.
 
@@ -105,7 +175,8 @@ Rules kept from the existing code:
   driver's simulated transport model (quantisation, backlash, settle ringing, faults).
 - `EdelkroneRig`: adapter over the edelkrone SDK. Turntable unit through the existing
   `TurntableDriver` state machine (new `EdelkroneTurntableTransport` mapping HOME/MOVE/STOP/
-  ESTOP frames to `move.to(pan_deg=)` / `stop()`), arm+head as a second `Device`.
+  ESTOP frames to `move.to(pan_deg=)` / `stop()`), head and jib as two more `Device`s behind
+  one `ArmUnit`.
   Settle = device idle AND position within tolerance for N consecutive readings (PL-0425 rule).
 - Optional dependency: `edelkrone` + `bleak` behind flag `PACKLAB_CAPTURE_STATION_ENABLED`,
   pinned in a separate optional lock so Studio without the rig is unchanged. Add to the
@@ -113,14 +184,33 @@ Rules kept from the existing code:
 - Fallback if the jib cannot be driven by the SDK (vendor answer "no"): the plan supports a
   manual-elevation mode: the operator sets each ring's height and head angle by hand (5 prompts
   + top-down), the turntable and camera stay automatic.
-- Layout handling: form the arm+head layout explicitly (`with_modules`), check `info.layout`
-  and `info.axes` on every connect; after a disconnect or a `layout_changes`/`layout_refused`
-  refusal the run stops, the operator re-forms the layout (units off and on when the SDK asks)
-  and the rig is re-homed before the run resumes. Stored poses are never relied on.
+- Unit handling (revised after the vendor answer): head, jib and turntable are three separate
+  SDK connections, each stopped and shown idle on connect (else refused), then checked for the axes it must have (head pan/tilt, jib
+  jib_pan/jib_tilt, HeadONE pan); a wrong unit at an address closes the links already opened.
+  After a lost link the run stops and latches FAULT, the other units are stopped, and the rig
+  is re-homed before the run resumes. Stored poses are never relied on.
 - Dependencies: licence register entries (edelkrone MIT, bleak MIT), hash-pinned optional lock,
   and a test that Studio starts and imports with the flag off and the packages absent.
 - Tests: simulated rig only in CI; the edelkrone adapter is tested against a fake SDK module.
   Real-device behaviour (BLE, settle, accuracy) stays open until PL-0533/PL-0534.
+
+- As built (`rig_backend.py`, `edelkrone_rig.py`): the protocol is `StationRig` (connect, home
+  with a park-pose check, `execute(MotionStep)`, stop, emergency stop, acknowledge, reset) over
+  an `ArmUnit` (`SimulatedArm`, `EdelkroneArm`) and the PL-0425 `TurntableDriver`
+  (`EdelkroneTurntableTransport`). An e-stop request is forwarded to the turntable driver and
+  checked before every step and arm poll; FAULT and ESTOP latches survive a disconnect; any
+  unexpected exception stops both units and latches FAULT. Settle tolerance 0.4 deg (the SDK's
+  own jib arrival check), with a start grace before an idle-but-off-target reading counts.
+- Revised 2026-12-14 after the vendor answer: `EdelkroneArm` now holds two connections (head,
+  jib) instead of a jib-under-head set; targets are split per unit; every unit is stopped
+  before it is disconnected and stopped on connect if still moving (fake SDK tests only).
+- Deferred, not done: the manual-elevation fallback (no longer expected: the vendor says the
+  jib is SDK-controllable on its own); the hash-pinned optional lock (SDK 0.1.6 is downloaded; bleak and its winrt packages still need
+  a licence review); Studio does
+  not import the adapter yet (PL-0531 adds the page and its flag-off import test). HOME is the
+  HeadONE's own pan 0, not a reference sensor; continuous targets add up over a run, so the
+  next HOME unwinds several turns and approaches from the other side: check on the rig and add
+  an unwind-then-clockwise approach or a reference mark in PL-0533.
 
 ### PL-0528 Camera backends (iPhone and cameras)
 `CameraBackend` protocol: `prepare(session)`, `shoot(shot_id, timeout) -> CapturedPhoto | Refusal`,
@@ -147,6 +237,23 @@ Rules kept from the existing code:
 Only Fake and HotFolder can be accepted without hardware; the tethered and phone backends
 need the owner's camera/phone on the real rig before they are accepted.
 
+As built (`core/src/packlab_core/camera_backend.py`): Fake (synthetic PNG with a SYNTHETIC
+text chunk), HotFolder (watched folder checked before each trigger; one new image per shot, a
+same-name RAW kept beside it, copied never moved), triggers for the edelkrone shutter signal and
+for digiCamControl's `CameraControlRemoteCmd.exe /c capture` (command from its documentation,
+not yet run on a camera), and PhoneRemote over PL-0429 (no file: the photo arrives with the
+phone package). EXIF/intrinsics reading and the per-run settings record move to PL-0529 (the
+package writer reads them from the files it writes).
+Review fixes: HotFolder refuses to fire while any unseen image is in the folder, waits for a
+complete file (JPEG/PNG end markers; HEIC by size and stable polls), re-hashes the copy against
+the source, refuses two RAWs, ignores macOS `._` files, and every backend refuses a run folder
+that already holds photos (resume is PL-0532's job) or equals the watch folder. Not done, by
+design or deferred: "TetheredCamera" is digiCamControl as a trigger plus HotFolder, not its own
+backend; pairing is by order with missing/extra refusals, not by EXIF time; `captured_at` is the
+pairing time (`detail.captured_at_is`); the per-shot quality verdict moves to PL-0530 (build
+checks); the phone result has no photo id, so matching phone photos to shots needs a photo id
+or sequence in the PL-0535 result protocol.
+
 Camera settings recorded per run (all backends): lens, focal length, aperture, ISO, shutter,
 white balance, focus mode (manual, locked after the first ring), image format (JPEG/HEIC for
 Build; RAW kept beside it if the camera writes both).
@@ -163,6 +270,22 @@ Build; RAW kept beside it if the camera writes both).
   camera intrinsics (EXIF-derived first guess, marked unverified), station log, checksums.
 - Pose priors: station camera pose from kinematics, turned into the object frame with
   `turntable_sync.virtual_camera_to_world`; written as priors, never as ground truth.
+
+- As built (`station_package.py`, `manifest.schema.json`): schema stays 1.0.0 (additive:
+  every earlier package is still valid). `device.platform` is `iOS` (needs `os_version`, no
+  `make`/`firmware`) or `camera` (needs `make`, no `os_version`); new `station` capture mode
+  (recipe contract v2, recipe id, shot count) pointing at `metadata/station.json`, which holds
+  per photo: ring/stop, planned elevation, commanded and reported platter angle and joints, the
+  `turntable_sync` parameters, the camera backend, the RAW file name kept outside the package
+  and a pose prior (`PRIOR_FROM_PLANNED_KINEMATICS`, `mm_unverified`). `rig` is a free-form
+  provenance record supplied by the caller. Incomplete, out-of-order or changed-since-capture
+  runs are refused. Parity test: the Swift mirror's iPhone device keys validate against the
+  revised schema (the iPhone keeps writing `iOS`; no Swift change needed).
+- Deferred, not done: EXIF reading (focal length, exposure, ISO, white balance come from the
+  capture format as `operator` values or are `not_recorded`; intrinsics first guess moves to
+  PL-0530 with the build); `iphone-main-camera-calibration.schema.json` stays iPhone-only
+  (`calibration-profile.schema.json` has no platform field); a camera calibration profile is
+  a later task with real camera evidence.
 
 ### PL-0530 Build pipeline for station packages
 - Accept `platform: camera` packages in Capture Inbox (validation, role, part summary).
@@ -214,31 +337,46 @@ Build; RAW kept beside it if the camera writes both).
 1. Now, no hardware: PL-0525, PL-0526, PL-0527 (simulated + fake SDK), PL-0528 (Fake,
    HotFolder; PhoneRemote Studio side), PL-0529, PL-0530, PL-0531, PL-0532 (software).
    Everything runs end-to-end on SimulatedRig + FakeCamera with synthetic images.
-2. After vendor answers: adapt PL-0527 (jib under head or manual-elevation fallback), pin the
-   SDK, decide the camera backend for the owner's camera.
+2. Vendor answers received 2026-12-14: PL-0527 adapted to three separate connections (done in
+   code, fake SDK only). SDK 0.1.6 downloaded and read (not installed). Still to do: the
+   hash-pinned optional lock with bleak's Windows dependencies (licence review), decide the
+   camera backend for the owner's camera.
 3. After purchase: PL-0533, iOS station mode on the owner's device, PL-0534.
 
 No task here may be marked done on simulation alone where it claims hardware behaviour.
 
 Dependencies: PL-0526 and PL-0527 need PL-0525; PL-0528 needs PL-0525; PL-0529 needs PL-0528;
 PL-0530 needs PL-0529; PL-0531 needs PL-0527..PL-0529; PL-0532 runs alongside PL-0527/PL-0531;
-PL-0535 needs PL-0528; PL-0533 needs the rig and PL-0527; PL-0534 needs all of them.
+PL-0535 needs PL-0528; PL-0536 needs PL-0525; PL-0537 needs PL-0536; PL-0533 needs the rig and
+PL-0527; PL-0534 needs all of them.
 
-## 6. Open vendor questions (sent by the owner, answers pending)
+## 6. Vendor questions (answered in writing 2026-12-14; not yet tried on a unit)
 
-1. MASTER (JibPLUS v2 + HeadPLUS v3 + Turntable Medium) fully controllable by the Python SDK
-   from Windows? Is JibPLUS v2 the "V4 generation" that 0.1 does not support under a head?
-2. Top-down 90 deg over a 40 cm product reachable? Constant distance for 10-50 deg?
-3. Turntable via HeadONE `move.to(pan_deg=)`: accuracy/repeatability; 3.5 kg load (Medium or
-   Large platter)?
-4. Two BLE connections (turntable HeadONE + jib/head) from one Windows PC?
-5. Wired PC adapter: release date, SDK support; Link Cable jib+head seen as one unit?
-6. Power adapters, tripod, safe stop on disconnect.
-7. Delivery and price in Turkey.
+1. SDK control from Windows: yes, JibPLUS v2, HeadPLUS v3 and HeadONE v2 each over BLE.
+   JibPLUS v2 is fourth generation, so not as one set under a head in 0.1: connect separately.
+2. Top-down: the jib can put the camera over a ~40 cm product and HeadPLUS tilts 90 deg down.
+   A fixed distance across 10-50 deg is possible with direct jib and head angles (or 12 pose
+   slots per unit). Exact reach on the owner's table stays to be measured (PL-0533).
+3. Turntable: SDK 0.1.6 drives HeadONE `move.to(pan_deg=)` then `move.wait_until_idle()`;
+   smallest step 0.00061 deg (resolution, not a repeatability figure: repeatability is still to
+   be measured in PL-0533). With HeadONE v2 the Turntable Module carries up to 9 kg; Medium is
+   enough for 3.5 kg; keep heavy products centred.
+4. Several BLE units from one PC: yes, one connection per unit, BLE address given when several
+   units of the same name are in range; separately connected units are not motion-synchronised.
+5. Wired: the Link Module is not released (expected Q1 2027, to work with the SDK). The Link
+   Cable jib+head pairing works only in the edelkrone app today.
+6. Power: AC/DC Adapter PLUS (9 V 6 A); a Power Module (V-Mount / Gold Mount) feeds up to 4
+   devices and one input can be the AC adapter; an LP-E6 dummy battery lets HeadONE v2 run from
+   it. Tripod: Tripod X PRO or Tripod X Rapid. Safe stop: see the SDK facts above (moves continue
+   after a lost link; stop in `finally`, stop on reconnect; physical stop button). This confirms
+   the physical power cut as the primary E-stop.
+7. Delivery and price: answered to the owner; not recorded in this public repository.
 
 ## 7. Risks
 
-- SDK may not drive the jib with the head (release 0.1 rule) -> manual-elevation fallback.
+- SDK drives the jib only as a separate unit (release 0.1 rule, vendor confirmed) -> three
+  connections, sequenced; units are not motion-synchronised, so the station never shoots while
+  any unit moves.
 - Fixed camera + rotating object breaks feature matching without masking -> background and
   masks are part of PL-0530, not optional.
 - iPhone gates were tuned for hand-held capture (PL-0481 F1: sharpness gate rejected good

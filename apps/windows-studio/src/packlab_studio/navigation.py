@@ -57,6 +57,7 @@ from .pack_sustainability_view import PackSustainabilityView
 from .package_families_view import PackageFamiliesView
 from .packaging_library_browser import PackagingLibraryBrowserView
 from .shipping_case_view import ShippingCaseView
+from .studio_setup_view import StudioSetupView
 from .version import AboutView
 from .warehouse_view import WarehouseView
 from .wrap_label import WrapLabel
@@ -78,6 +79,7 @@ class Route(StrEnum):
     PACK_SUSTAINABILITY = "pack-sustainability"
     WAREHOUSE = "warehouse"
     DESIGN_LIBRARY = "design-library"
+    STUDIO_SETUP = "studio-setup"
 
 
 # Navigation label / page title, one-line plain-language description, standard Qt icon.
@@ -86,6 +88,11 @@ ROUTE_TEXT: dict[Route, tuple[str, str, QStyle.StandardPixmap]] = {
         "Packaging Library",
         "Browse, search and manage your saved packaging designs (SKUs).",
         QStyle.StandardPixmap.SP_DirHomeIcon,
+    ),
+    Route.STUDIO_SETUP: (
+        "Studio Setup",
+        "What to buy, how it connects and how to set up the automatic photo station.",
+        QStyle.StandardPixmap.SP_FileDialogInfoView,
     ),
     Route.CAPTURE_INBOX: (
         "Capture Inbox",
@@ -165,6 +172,7 @@ NAVIGATION_GROUPS: tuple[tuple[str, tuple[Route, ...]], ...] = (
     (
         "Scan",
         (
+            Route.STUDIO_SETUP,
             Route.CAPTURE_INBOX,
             Route.RECONSTRUCTION,
             Route.MODEL_VIEWER,
@@ -602,6 +610,7 @@ ROUTE_FACTORIES: dict[Route, RouteFactory] = {
         s.get("project_manager"), job_manager=s.get("job_manager")
     ),
     Route.SHIPPING_CASE: lambda s: ShippingCaseView(s.get("case_destination_provider")),
+    Route.STUDIO_SETUP: lambda s: StudioSetupView(),
     Route.PACK_SUSTAINABILITY: lambda s: PackSustainabilityView(
         s.get("sustainability_save_provider"), s.get("sustainability_open_provider")
     ),

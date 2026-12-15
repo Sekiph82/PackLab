@@ -14,20 +14,27 @@
     "device": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["platform", "model", "os_version"],
+      "required": ["platform", "model"],
       "properties": {
-        "platform": {"const": "iOS"},
+        "platform": {"enum": ["iOS", "camera"]},
         "model": {"type": "string", "minLength": 1, "maxLength": 128},
         "os_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:[-+][A-Za-z0-9.-]+)?$"},
         "device_identifier": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
-        "lens": {"type": "string", "minLength": 1, "maxLength": 128}
-      }
+        "lens": {"type": "string", "minLength": 1, "maxLength": 128},
+        "make": {"type": "string", "minLength": 1, "maxLength": 64},
+        "firmware": {"type": "string", "minLength": 1, "maxLength": 64}
+      },
+      "allOf": [
+        {"if": {"properties": {"platform": {"const": "iOS"}}}, "then": {"required": ["os_version"], "not": {"anyOf": [{"required": ["make"]}, {"required": ["firmware"]}]}}},
+        {"if": {"properties": {"platform": {"const": "camera"}}}, "then": {"required": ["make"], "not": {"required": ["os_version"]}}}
+      ]
     },
     "capture_mode": {
       "oneOf": [
         {"$ref": "#/$defs/freehand_mode"},
         {"$ref": "#/$defs/guided_orbit_mode"},
-        {"$ref": "#/$defs/turntable_mode"}
+        {"$ref": "#/$defs/turntable_mode"},
+        {"$ref": "#/$defs/station_mode"}
       ]
     },
     "payloads": {
@@ -118,6 +125,28 @@
             "frame_index": {"type": "integer", "minimum": 0},
             "frame_count": {"type": "integer", "minimum": 1},
             "angle_deg": {"type": "number", "minimum": 0, "exclusiveMaximum": 360}
+          }
+        }
+      }
+    },
+    "station_mode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "version", "parameters"],
+      "properties": {
+        "mode": {"const": "station"},
+        "version": {"const": 1},
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["recipe_contract", "recipe_id", "shot_count", "angle_unit", "angle_convention", "station_record"],
+          "properties": {
+            "recipe_contract": {"const": "packlab.multi-ring-capture-recipe.v2"},
+            "recipe_id": {"type": "string", "pattern": "^station-recipe:[0-9a-f]{64}$"},
+            "shot_count": {"type": "integer", "minimum": 1, "maximum": 4096},
+            "angle_unit": {"const": "deg"},
+            "angle_convention": {"const": "clockwise_from_reference"},
+            "station_record": {"const": "metadata/station.json"}
           }
         }
       }
