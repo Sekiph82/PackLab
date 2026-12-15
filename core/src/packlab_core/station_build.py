@@ -1,4 +1,4 @@
-"""PL-0530 (first slice): what a model build needs from a capture-station package.
+"""PL-0530: what a model build needs from a capture-station package.
 
 A station package (``capture_mode.mode == "station"``, written by ``station_package``) knows
 each photo's height ring and turntable stop from the recipe, so the build takes its rings
@@ -11,17 +11,23 @@ Two gates come before a station build:
   entry recording a failed or skipped shot. The operator may accept a partial set explicitly;
   the acceptance is recorded in the build configuration.
 * ``station_masks_required``: a fixed camera and a rotating object make the static background
-  match itself, so every station photo needs an object mask (``masks/<image stem>.png``,
-  payload kind ``mask``). There is no override.
+  match itself, so every station photo needs an object mask. A mask in the package
+  (``masks/<image stem>.png``, payload kind ``mask``) is used as it is; the build makes the
+  others by keying out the backdrop (``station_masks``) and stops, naming the photos, when
+  one cannot be made. There is no override.
 
-The build hands the masks to COLMAP feature extraction. Pose priors, masks in OpenMVS and
-making the masks come in a later slice.
+The build hands the masks to COLMAP feature extraction. When every photo carries the
+station's camera pose prior (planned kinematics, mm, unverified), the camera centres go to
+COLMAP as position priors and the model is solved with ``pose_prior_mapper``, so it comes
+out in the station's object frame in millimetres (still unverified until PL-0533).
+Masks in OpenMVS come later.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -46,6 +52,7 @@ class StationShot:
     ring_index: int
     stop_index: int
     top_down: bool
+    prior_mm: tuple[float, float, float] | None = None  # camera centre, object frame
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +75,12 @@ class StationRun:
         """SHA-256 over the sorted (mask path, payload SHA-256) pairs from the manifest."""
         text = "\n".join(f"{path} {digest}" for path, digest in sorted(self.mask_sha256))
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def priors(self) -> dict[str, tuple[float, float, float]]:
+        """{"images/<file>": camera centre (mm)} when EVERY photo has a pose prior, else {}."""
+        if not self.shots or any(s.prior_mm is None for s in self.shots):
+            return {}
+        return {s.image_path: s.prior_mm for s in self.shots if s.prior_mm is not None}
 
     @property
     def missing_shots(self) -> int:
@@ -92,6 +105,28 @@ class StationRun:
 def mask_path(image_path: str) -> str:
     """The object mask of ``images/<stem>.<ext>``: ``masks/<stem>.png``."""
     return f"masks/{PurePosixPath(image_path).stem}.png"
+
+
+def _prior_centre(prior: Any) -> tuple[float, float, float] | None:
+    """Camera centre (mm) of a ``camera_pose_prior`` record; ``None`` when there is none.
+
+    A prior that is present but not the documented row-major 4x4 camera-to-object matrix in
+    mm makes the record invalid (``ValueError``) rather than being dropped silently.
+    """
+    if prior is None:
+        return None
+    if (
+        not isinstance(prior, dict)
+        or prior.get("matrix") != "row_major_4x4"
+        or prior.get("units") not in ("mm", "mm_unverified")
+    ):
+        raise ValueError("camera pose prior is not a row-major 4x4 matrix in mm")
+    values = [float(v) for v in prior["camera_to_object"]]
+    if len(values) != 16 or not all(math.isfinite(v) for v in values):
+        raise ValueError("camera pose prior matrix is not 16 finite numbers")
+    if any(abs(a - b) > 1e-9 for a, b in zip(values[12:], (0.0, 0.0, 0.0, 1.0), strict=True)):
+        raise ValueError("camera pose prior matrix is not a rigid transform")
+    return (values[3], values[7], values[11])
 
 
 def _read_json(archive: zipfile.ZipFile, name: str) -> Any:
@@ -140,6 +175,7 @@ def read_station_run(package: Path) -> StationRun | None:
                         ring_index=int(item["ring_index"]),
                         stop_index=int(item["stop_index"]),
                         top_down=bool(item["top_down"]),
+                        prior_mm=_prior_centre(item.get("camera_pose_prior")),
                     )
                     for item in record["photos"]
                 ),
@@ -171,11 +207,11 @@ def read_station_run(package: Path) -> StationRun | None:
 
 
 def check_station_build(run: StationRun, *, accept_partial: bool = False) -> dict[str, object]:
-    """Refuse a station build that would be wrong; return the facts to record when allowed."""
-    if run.unmasked_images:
-        raise StationBuildError(
-            "station_masks_required", f"{len(run.unmasked_images)}/{len(run.shots)}"
-        )
+    """Refuse a station build that would be wrong; return the facts to record when allowed.
+
+    Photos without a package mask get one made during the build (``station_masks``); that
+    step raises ``station_masks_required`` for a photo whose mask cannot be made.
+    """
     partial = bool(run.missing_shots or run.failed_shots)
     if partial and not accept_partial:
         raise StationBuildError(
@@ -188,6 +224,9 @@ def check_station_build(run: StationRun, *, accept_partial: bool = False) -> dic
         "station_shot_count": run.shot_count,
         "station_partial_accepted": partial,
         "station_masks_sha256": run.masks_digest,
+        "station_masks_from_package": len(run.shots) - len(run.unmasked_images),
+        "station_masks_to_make": len(run.unmasked_images),
+        "station_pose_priors": len(run.priors()),
     }
 
 

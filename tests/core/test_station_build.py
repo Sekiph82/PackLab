@@ -51,8 +51,9 @@ def write_run(
     masked: bool = True,
     run_log: tuple[dict, ...] = (),
     name: str = "run",
+    poses: bool = False,
 ) -> Path:
-    records = _run(tmp_path / name, recipe, poses=False)
+    records = _run(tmp_path / name, recipe, poses=poses)
     masks = {}
     if masked:
         for record in records:
@@ -67,6 +68,7 @@ def write_run(
         records=records,
         run_log=run_log,
         masks=masks,
+        target_height_mm=200.0 if poses else None,
     )
 
 
@@ -87,18 +89,57 @@ def test_masked_owner_run_gives_recipe_rings_and_passes(tmp_path: Path) -> None:
         "station_shot_count": 81,
         "station_partial_accepted": False,
         "station_masks_sha256": run.masks_digest,
+        "station_masks_from_package": 81,
+        "station_masks_to_make": 0,
+        "station_pose_priors": 0,
     }
     assert len(run.mask_sha256) == 81 and len(run.masks_digest) == 64
     assert run.has_top_down
 
 
-def test_unmasked_run_is_refused_without_override(tmp_path: Path) -> None:
+def test_unmasked_photos_are_left_for_the_build_to_mask(tmp_path: Path) -> None:
     run = read_station_run(write_run(tmp_path, StationRecipe.create((30.0,), 4), masked=False))
-    assert run is not None and run.unmasked_images
-    for accept in (False, True):
-        with pytest.raises(StationBuildError) as caught:
-            check_station_build(run, accept_partial=accept)
-        assert caught.value.code == "station_masks_required"
+    assert run is not None and len(run.unmasked_images) == 5 and run.masks() == {}
+    facts = check_station_build(run)
+    assert facts["station_masks_from_package"] == 0 and facts["station_masks_to_make"] == 5
+
+
+def test_planned_poses_give_camera_centre_priors_in_mm(tmp_path: Path) -> None:
+    recipe = owner_recipe()
+    package = write_run(tmp_path, recipe, poses=True)
+    run = read_station_run(package)
+    assert run is not None
+    priors = run.priors()
+    assert len(priors) == 81 and check_station_build(run)["station_pose_priors"] == 81
+    with zipfile.ZipFile(package) as archive:
+        record = json.loads(archive.read("metadata/station.json"))
+        photos = json.loads(archive.read("metadata/photos.json"))["photos"]
+    image_of = {p["photo_id"]: p["image_path"] for p in photos}
+    for item in record["photos"]:
+        matrix = item["camera_pose_prior"]["camera_to_object"]
+        assert priors[image_of[item["photo_id"]]] == (matrix[3], matrix[7], matrix[11])
+    # every ring camera sits above the platter and outside the product's axis
+    assert all(z > 0 for _x, _y, z in priors.values())
+    radii = {round((x * x + y * y) ** 0.5, 6) for x, y, _z in priors.values()}
+    assert len(radii) > 1
+    no_poses = read_station_run(write_run(tmp_path, recipe, name="plain"))
+    assert no_poses is not None and no_poses.priors() == {}
+
+
+def test_a_malformed_pose_prior_makes_the_record_invalid(tmp_path: Path) -> None:
+    package = write_run(tmp_path, StationRecipe.create((30.0,), 4), poses=True)
+    with zipfile.ZipFile(package) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    record = json.loads(files["metadata/station.json"])
+    record["photos"][1]["camera_pose_prior"]["units"] = "m"
+    files["metadata/station.json"] = json.dumps(record).encode("utf-8")
+    broken = tmp_path / "broken.packscan"
+    with zipfile.ZipFile(broken, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    with pytest.raises(StationBuildError) as caught:
+        read_station_run(broken)
+    assert caught.value.code == "station_record_invalid"
 
 
 def test_failed_shot_needs_an_explicit_accept_that_is_recorded(tmp_path: Path) -> None:
