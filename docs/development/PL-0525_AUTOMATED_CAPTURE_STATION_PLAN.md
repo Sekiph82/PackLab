@@ -380,6 +380,35 @@ Build; RAW kept beside it if the camera writes both).
   keep the run resumable from the last good shot.
 - Run audit log (JSONL): command, target, reported position, settle time, photo hash.
 - Software half only; behaviour on the real rig is accepted in PL-0533/PL-0534.
+- As built (software half; `rig_backend.py`, `station_run.py`, `edelkrone_rig.py`, Studio):
+  - Faults injected in the simulator (`SimulatedArmFaults`: link drop, stuck moving, stall,
+    layout lost, low battery from move N, unit held by another program on connect;
+    turntable `SimulatedFaults`: jam) and the hot-folder camera (photo missing). Each motion
+    fault stops every unit, latches FAULT, marks the shot being worked on failed and keeps the
+    run resumable: Recover reconnects a lost link or layout, checks the jib swing, re-homes,
+    returns the jib and head to the last planned position and the run continues; the failed
+    shot is taken again. A camera refusal or missing photo fails that shot only (Retry).
+    A Recover that cannot read the arm, cannot reconnect or finds the jib swing unsafe latches
+    the rig (FAULT) again, so no caller can move it before the next checked Recover.
+  - Low battery: `ArmReading.battery_percent` (edelkrone SDK 0.1.6 `status.battery_percent`,
+    lowest unit; None on mains); no step starts below 20 % (`battery_low`). What a unit on an
+    adapter or LP-E6 dummy battery reports is checked on the rig (PL-0533).
+  - A unit held by another program: the SDK's `already_connected`/`not_found` reasons map to
+    `sdk_*` codes; the page tells the operator what to do for each fault code.
+  - Audit log: `<run>.audit.jsonl` beside the run folder: every runner event, every move
+    (unit, target, reported position, settle time, samples) and every photo (SHA-256, size).
+    The rig's own records (connect, stop, e-stop, fault, acknowledge, reset), the operator's
+    e-stop while nothing runs and the gaps written at Finish are in it too; each line is synced
+    to disk.
+    A write failure is shown and logged but does not stop the units mid-run.
+  - Stop: an e-stop or stop asked after the last step, or while rejoining, is still honoured
+    (V03 L1); a first ring shot from park is rejoined at park (V03 L2).
+  - Every screen: once a station is connected the status bar shows a red "Stop station" button
+    on every page, and the Pause key stops it from any page (Esc/Space on its own page).
+  - Physical stop: Studio Setup now says to feed every unit through one switched power strip
+    within reach, and to test the power cut (start a move, switch off, every unit stops)
+    before the first real run; no unattended run before that test. The test itself is the
+    owner's, on the real rig (PL-0533/PL-0534).
 
 ### PL-0533 Station calibration (needs the real rig)
 - Measure jib/head geometry into the station profile; teach the platter centre (camera over

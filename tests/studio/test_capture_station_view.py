@@ -193,6 +193,8 @@ def test_every_page_string_has_a_turkish_entry() -> None:
         and node.args[0].value
     }
     texts |= set(STATE_TEXT.values()) | {SAFETY_NOTE, REAL_RIG_OFF, REAL_RIG_PROFILE}
+    texts |= set(capture_station_view.FAULT_HELP.values())
+    texts |= {"Stop station", "Emergency stop of the capture station (Pause key on any page)."}
     texts |= set(ROUTE_TEXT[Route.CAPTURE_STATION][:2])
     assert texts - set(i18n.TURKISH) == set()
 
@@ -247,3 +249,59 @@ def test_emergency_stop_is_at_the_top_of_the_page(app: QApplication, tmp_path: P
     view = CaptureStationView(tmp_path / "runs")
     layout = view.layout()
     assert layout.itemAt(1).widget() is view.estop_button  # right under the safety note
+
+
+def test_a_fault_shows_what_to_do(app: QApplication, tmp_path: Path) -> None:
+    from packlab_core.rig_backend import SimulatedArmFaults
+
+    view = _connected(app, tmp_path)
+    view.rig.arm._faults = SimulatedArmFaults(low_battery_from_move=1)
+    view.start_button.click()
+    _idle(app, view)
+    assert view.runner is not None and view.runner.state is RunState.FAULT
+    assert "battery is low" in view.state_label.text() and view.recover_button.isEnabled()
+
+
+def test_station_stop_is_on_every_page_once_connected(monkeypatch, tmp_path: Path) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    app, window, _inbox, _builds = _window(monkeypatch, tmp_path, FakeBackend())
+    try:
+        station = window.route_stack.views[Route.CAPTURE_STATION]
+        stop = window.station_stop_button
+        window.show()
+        assert stop.isHidden()
+        station.connect_button.click()
+        app.processEvents()
+        window.navigation.navigate(Route.MODEL_VIEWER)  # another page
+        app.processEvents()
+        assert stop.isVisible()
+        QTest.keyClick(window, Qt.Key.Key_Pause)
+        app.processEvents()
+        assert station.rig.state.value == "ESTOP_LATCHED"
+        assert station.recover_button.isEnabled()
+        station.recover()
+        _idle(app, station)
+        assert station.rig.state.value == "IDLE"
+        station.home()  # a run is set up: the operator's stop goes to its audit log
+        _idle(app, station)
+        runner = station.runner
+        assert runner is not None and runner.audit_path is not None
+        stop.click()  # the status-bar button, from another page, nothing running
+        app.processEvents()
+        assert station.rig.state.value == "ESTOP_LATCHED" and runner.state.value == "estop"
+        audit = runner.audit_path.read_text("utf-8")
+        assert '"event": "emergency_stop"' in audit  # V01 F3
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_station_runs_go_to_the_app_data_folder_not_the_working_folder(tmp_path: Path) -> None:
+    from packlab_studio.shell import _station_runs_root
+
+    data = tmp_path / "PackLab Studio"
+    assert _station_runs_root(None, data / "projects/default") == data / "station-runs"
+    assert _station_runs_root(tmp_path / "diag", None) == tmp_path / "station-runs"
+    assert _station_runs_root(None, None) is None  # bare test windows only

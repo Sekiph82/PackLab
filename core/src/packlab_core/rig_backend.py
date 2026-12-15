@@ -93,6 +93,7 @@ class ArmReading:
     pose: Mapping[str, float | None]
     layout: str | None
     modules_responding: bool | None
+    battery_percent: float | None = None  # lowest unit; None on mains power or not reported
 
 
 class ArmUnit(Protocol):
@@ -131,6 +132,8 @@ class StationRig:
     # commands are sent); position_error only counts readings after this grace period.
     start_grace_s: float = 3.5  # SDK README: start 1.4 s after the command, 3.2 s with Stable Start
     turntable_stop_timeout_s: float = 3.0  # SDK stop() alone takes about 0.6-1.3 s
+    # PL-0532: no step starts below this battery level (units on batteries; None = mains).
+    min_battery_percent: float = 20.0
     state: RigState = RigState.DISCONNECTED
     homed: bool = False
     fault_code: str | None = None
@@ -147,6 +150,7 @@ class StationRig:
         if (
             not 0.0 <= self.start_grace_s <= 30.0
             or not 0.5 <= self.turntable_stop_timeout_s <= 30.0
+            or not 0.0 <= self.min_battery_percent <= 100.0
         ):
             raise RigError("timing_parameters_invalid")
 
@@ -216,6 +220,10 @@ class StationRig:
         if step.unit not in {"platter", "jib", "head"}:
             raise RigError("unit_unknown", step.unit)
         with self._guard():
+            battery = self._read_arm().battery_percent
+            # a NaN reading is no reading of a charged battery: refused like a low one
+            if battery is not None and not battery >= self.min_battery_percent:
+                self._fault("battery_low")  # before the move: change or charge, then recover
             if step.unit == "platter":
                 return self._move_platter(step)
             return self._move_arm(step)
@@ -353,10 +361,18 @@ class StationRig:
         except Exception as error:  # noqa: BLE001
             self._fault("unexpected_" + type(error).__name__, error)
 
-    def _fault(self, code: str, cause: BaseException | None = None) -> NoReturn:
+    def latch_fault(self, code: str) -> None:
+        """Stop every unit and latch FAULT (acknowledge + reset + home before any motion).
+
+        For callers that find the rig unsafe outside a command, e.g. a recover whose arm
+        position cannot be read or whose jib swing is refused.
+        """
         self.stop()
         self.state, self.homed, self.fault_code = RigState.FAULT, False, code
         self._record("fault", code=code)
+
+    def _fault(self, code: str, cause: BaseException | None = None) -> NoReturn:
+        self.latch_fault(code)
         raise RigError(code) from cause
 
     def _read_arm(self) -> ArmReading:
@@ -393,6 +409,8 @@ class SimulatedArmFaults:
     stall_on_move: int | None = None  # stops halfway and reports idle
     stuck_moving_on_move: int | None = None  # never reports idle
     disconnect_on_move: int | None = None
+    low_battery_from_move: int | None = None  # battery reads 10 % from this move on
+    busy_on_connect: bool = False  # another program (the edelkrone app) holds the unit
 
 
 class SimulatedArm:
@@ -423,6 +441,8 @@ class SimulatedArm:
         self.commands: list[dict[str, float]] = []
 
     def connect(self, timeout_s: float) -> None:
+        if self._faults.busy_on_connect:
+            raise RigError("sdk_already_connected", "held by another program")
         self._connected = True
         self._layout_ok = True  # connecting with the module addresses forms the layout again
 
@@ -457,11 +477,13 @@ class SimulatedArm:
         self._require_link()
         pose = {k: v + self._rng.gauss(0.0, self._jitter) for k, v in self._pose.items()}
         moving = bool(self._queue) or self._stuck
+        low = self._faults.low_battery_from_move
         return ArmReading(
             moving,
             pose,
             self.expected_layout if self._layout_ok else "none",
             self._layout_ok,
+            10.0 if low is not None and self._moves + 1 >= low else 80.0,
         )
 
     def stop(self) -> None:
