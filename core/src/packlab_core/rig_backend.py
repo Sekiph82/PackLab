@@ -221,7 +221,8 @@ class StationRig:
             raise RigError("unit_unknown", step.unit)
         with self._guard():
             battery = self._read_arm().battery_percent
-            if battery is not None and battery < self.min_battery_percent:
+            # a NaN reading is no reading of a charged battery: refused like a low one
+            if battery is not None and not battery >= self.min_battery_percent:
                 self._fault("battery_low")  # before the move: change or charge, then recover
             if step.unit == "platter":
                 return self._move_platter(step)
@@ -360,10 +361,18 @@ class StationRig:
         except Exception as error:  # noqa: BLE001
             self._fault("unexpected_" + type(error).__name__, error)
 
-    def _fault(self, code: str, cause: BaseException | None = None) -> NoReturn:
+    def latch_fault(self, code: str) -> None:
+        """Stop every unit and latch FAULT (acknowledge + reset + home before any motion).
+
+        For callers that find the rig unsafe outside a command, e.g. a recover whose arm
+        position cannot be read or whose jib swing is refused.
+        """
         self.stop()
         self.state, self.homed, self.fault_code = RigState.FAULT, False, code
         self._record("fault", code=code)
+
+    def _fault(self, code: str, cause: BaseException | None = None) -> NoReturn:
+        self.latch_fault(code)
         raise RigError(code) from cause
 
     def _read_arm(self) -> ArmReading:

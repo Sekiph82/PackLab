@@ -9,6 +9,7 @@ move.is_moving, refresh(), disconnect() and Error subclasses with a ``reason``.
 from __future__ import annotations
 
 import enum
+import math
 import os
 import subprocess
 import sys
@@ -415,6 +416,8 @@ def test_lowest_unit_battery_is_read_and_a_low_one_stops_before_moving() -> None
     sdk.devices[HEAD].status.battery_percent = 64.0
     sdk.devices[JIB].status.battery_percent = 12.0
     assert rig.arm.read().battery_percent == 12.0
+    sdk.devices[HEAD].status.battery_percent = float("nan")  # no usable reading: refused too
+    assert math.isnan(rig.arm.read().battery_percent)
     rig.home()
     plan = plan_station_run(owner_recipe(), SYNTHETIC, BOTTLE_3L)
     with pytest.raises(RigError) as stopped:

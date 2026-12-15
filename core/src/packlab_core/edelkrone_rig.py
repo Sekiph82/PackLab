@@ -33,6 +33,7 @@ first. The units also have a physical stop button; the primary E-stop stays the 
 from __future__ import annotations
 
 import importlib
+import math
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -235,7 +236,12 @@ class EdelkroneArm:
             pose=pose,
             layout=EDELKRONE_ARM_LAYOUT,
             modules_responding=True,
-            battery_percent=min(batteries) if batteries else None,
+            # lowest unit; a NaN (min() would skip it by order) stays NaN and is refused
+            battery_percent=(
+                (math.nan if any(math.isnan(b) for b in batteries) else min(batteries))
+                if batteries
+                else None
+            ),
         )
 
     def stop(self) -> None:

@@ -281,6 +281,18 @@ def test_station_stop_is_on_every_page_once_connected(monkeypatch, tmp_path: Pat
         app.processEvents()
         assert station.rig.state.value == "ESTOP_LATCHED"
         assert station.recover_button.isEnabled()
+        station.recover()
+        _idle(app, station)
+        assert station.rig.state.value == "IDLE"
+        station.home()  # a run is set up: the operator's stop goes to its audit log
+        _idle(app, station)
+        runner = station.runner
+        assert runner is not None and runner.audit_path is not None
+        stop.click()  # the status-bar button, from another page, nothing running
+        app.processEvents()
+        assert station.rig.state.value == "ESTOP_LATCHED" and runner.state.value == "estop"
+        audit = runner.audit_path.read_text("utf-8")
+        assert '"event": "emergency_stop"' in audit  # V01 F3
     finally:
         window.close()
         app.processEvents()

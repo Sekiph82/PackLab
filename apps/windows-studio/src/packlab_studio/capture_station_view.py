@@ -96,6 +96,12 @@ FAULT_HELP = {
     "connects it again.",
     "sdk_already_connected": "Another program (the edelkrone app) holds a unit. Close it, then "
     "connect again.",
+    "sdk_": "The edelkrone link reported an error. Check the units' power and distance, then "
+    "Recover.",
+    "position_not_trusted": "A unit no longer trusts its position (moved by hand or restarted). "
+    "Recover homes it again.",
+    "arm_position_unknown": "The arm's position cannot be read. Check the jib and head are on "
+    "and connected, then Recover.",
     "settle_timeout": "A unit did not finish its move in time. Check that nothing blocks it.",
     "position_error": "A unit stopped away from its target (blocked or slipping). Check the "
     "station.",
@@ -111,8 +117,11 @@ FAULT_HELP = {
 
 
 def fault_help(code: str) -> str:
+    """The operator's next step for a fault code: an exact entry first, then a prefix."""
+    if code in FAULT_HELP:
+        return FAULT_HELP[code]
     for key, text in FAULT_HELP.items():
-        if code == key or (key.endswith("_") and code.startswith(key)):
+        if key.endswith("_") and code.startswith(key):
             return text
     return ""
 
@@ -488,9 +497,8 @@ class CaptureStationView(QWidget):
         self._estop_pending = False
         self.rig.emergency_stop()  # idle: latch at once so nothing can start
         runner = self.runner
-        if runner is not None and runner.state not in {RunState.FINISHED, RunState.ESTOP}:
-            runner.state, runner.fault_code = RunState.ESTOP, "emergency_stop"
-            runner.log.append({"event": "emergency_stop", "code": "emergency_stop"})
+        if runner is not None:
+            runner.record_emergency_stop()  # logged and audited like any stop
         self._refresh()
 
     def recover(self) -> None:
