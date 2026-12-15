@@ -86,7 +86,10 @@ def test_masked_owner_run_gives_recipe_rings_and_passes(tmp_path: Path) -> None:
         "station_shots": 81,
         "station_shot_count": 81,
         "station_partial_accepted": False,
+        "station_masks_sha256": run.masks_digest,
     }
+    assert len(run.mask_sha256) == 81 and len(run.masks_digest) == 64
+    assert run.has_top_down
 
 
 def test_unmasked_run_is_refused_without_override(tmp_path: Path) -> None:
@@ -123,8 +126,10 @@ def test_unreadable_station_record_is_refused(tmp_path: Path) -> None:
     with pytest.raises(StationBuildError) as caught:
         read_station_run(package)
     assert caught.value.code == "station_record_invalid"
-    with pytest.raises(StationBuildError):
-        read_station_run(tmp_path / "missing.packscan")
+    # not readable as a package at all: not called a station package (the build reports it)
+    assert read_station_run(tmp_path / "missing.packscan") is None
+    (tmp_path / "junk.packscan").write_bytes(b"not a zip")
+    assert read_station_run(tmp_path / "junk.packscan") is None
 
 
 def test_writer_refuses_bad_masks(tmp_path: Path) -> None:
@@ -153,7 +158,7 @@ def test_writer_refuses_bad_masks(tmp_path: Path) -> None:
 def test_station_pairs_follow_rings_stops_and_the_top_down_shot() -> None:
     stops = 6
     rings = [(r, s) for r in range(2) for s in range(stops)] + [(2, 0)]
-    pairs = set(station_match_pairs(rings, stops))
+    pairs = set(station_match_pairs(rings, stops, top_down_ring=2))
     assert all(i < j for i, j in pairs)
     assert (0, 5) in pairs and (0, 4) in pairs  # ring wrap: stop 0 meets stops 5 and 4
     assert (0, 3) not in pairs  # three stops away
@@ -162,3 +167,13 @@ def test_station_pairs_follow_rings_stops_and_the_top_down_shot() -> None:
     top = len(rings) - 1
     assert {(i, top) for i in range(6, 12)} <= pairs  # top-down meets every top-ring photo
     assert not any(top in pair for pair in pairs if min(pair) < 6)
+
+
+def test_a_short_last_ring_is_not_taken_for_a_top_down_shot() -> None:
+    stops = 8
+    rings = [(r, s) for r in range(2) for s in range(stops)] + [(2, 0), (2, 1), (2, 2)]
+    flagged = set(station_match_pairs(rings, stops, top_down_ring=2))
+    plain = set(station_match_pairs(rings, stops))
+    assert len(flagged) > len(plain)
+    assert (8, 16) in plain and (11, 16) not in plain  # ring 2 stop 0: only stops 7, 0, 1 below
+    assert (11, 16) in flagged  # a real top-down shot meets the whole ring below

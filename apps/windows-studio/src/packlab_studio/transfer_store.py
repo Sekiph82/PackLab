@@ -72,14 +72,23 @@ class ResumableTransferStore:
             value = json.loads(self._checkpoint(transfer_id).read_text(encoding="utf-8"))
             state = ReceiverTransferState(**value)
         except (OSError, ValueError, TypeError) as error:
-            raise TransferStoreError(TransferErrorCode.UNKNOWN_TRANSFER, "transfer checkpoint is unavailable") from error
-        if self._part(transfer_id).exists() and self._part(transfer_id).stat().st_size != state.confirmed_bytes:
-            raise TransferStoreError(TransferErrorCode.INTERNAL_ERROR, "checkpoint and part byte counts differ")
+            raise TransferStoreError(
+                TransferErrorCode.UNKNOWN_TRANSFER, "transfer checkpoint is unavailable"
+            ) from error
+        if (
+            self._part(transfer_id).exists()
+            and self._part(transfer_id).stat().st_size != state.confirmed_bytes
+        ):
+            raise TransferStoreError(
+                TransferErrorCode.INTERNAL_ERROR, "checkpoint and part byte counts differ"
+            )
         return state
 
     def _write_checkpoint(self, state: ReceiverTransferState) -> None:
         target = self._checkpoint(state.transfer_id)
-        fd, temporary_name = tempfile.mkstemp(prefix=f".{state.transfer_id}-", suffix=".checkpoint", dir=self.root)
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{state.transfer_id}-", suffix=".checkpoint", dir=self.root
+        )
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 json.dump(asdict(state), handle, sort_keys=True, separators=(",", ":"))
@@ -94,14 +103,33 @@ class ResumableTransferStore:
         checkpoint = self._checkpoint(request.transfer_id)
         if checkpoint.exists():
             current = self._read(request.transfer_id)
-            identity = (current.receiver_id, current.capture_id, current.package_name, current.total_bytes, current.package_sha256)
-            requested = (request.receiver_id, request.capture_id, request.package_name, request.total_bytes, request.package_sha256)
+            identity = (
+                current.receiver_id,
+                current.capture_id,
+                current.package_name,
+                current.total_bytes,
+                current.package_sha256,
+            )
+            requested = (
+                request.receiver_id,
+                request.capture_id,
+                request.package_name,
+                request.total_bytes,
+                request.package_sha256,
+            )
             if identity != requested:
-                raise TransferStoreError(TransferErrorCode.CONFLICTING_CHUNK, "transfer identity conflicts with checkpoint")
+                raise TransferStoreError(
+                    TransferErrorCode.CONFLICTING_CHUNK,
+                    "transfer identity conflicts with checkpoint",
+                )
             return current
         state = ReceiverTransferState(
-            transfer_id=request.transfer_id, receiver_id=request.receiver_id, capture_id=request.capture_id,
-            package_name=request.package_name, total_bytes=request.total_bytes, package_sha256=request.package_sha256,
+            transfer_id=request.transfer_id,
+            receiver_id=request.receiver_id,
+            capture_id=request.capture_id,
+            package_name=request.package_name,
+            total_bytes=request.total_bytes,
+            package_sha256=request.package_sha256,
         )
         self._part(request.transfer_id).write_bytes(b"")
         self._write_checkpoint(state)
@@ -110,25 +138,37 @@ class ResumableTransferStore:
     def status(self, transfer_id: str) -> TransferStatus:
         return self._read(transfer_id).status()
 
-    def put_chunk(self, transfer_id: str, *, offset: int, payload: bytes, chunk_sha256: str) -> TransferStatus:
+    def put_chunk(
+        self, transfer_id: str, *, offset: int, payload: bytes, chunk_sha256: str
+    ) -> TransferStatus:
         state = self._read(transfer_id)
         if state.state in {"verified", "complete"}:
             return state.status()
         if state.state == "cancelled":
-            raise TransferStoreError(TransferErrorCode.CANCELLED, "transfer is cancelled; resume explicitly")
+            raise TransferStoreError(
+                TransferErrorCode.CANCELLED, "transfer is cancelled; resume explicitly"
+            )
         actual_chunk = hashlib.sha256(payload).hexdigest()
         if actual_chunk != chunk_sha256:
-            raise TransferStoreError(TransferErrorCode.BAD_REQUEST, "chunk digest does not match bytes")
+            raise TransferStoreError(
+                TransferErrorCode.BAD_REQUEST, "chunk digest does not match bytes"
+            )
         if offset < 0 or offset + len(payload) > state.total_bytes:
-            raise TransferStoreError(TransferErrorCode.BAD_REQUEST, "chunk range is outside package")
+            raise TransferStoreError(
+                TransferErrorCode.BAD_REQUEST, "chunk range is outside package"
+            )
         part = self._part(transfer_id)
         if offset < state.confirmed_bytes:
             existing = part.read_bytes()[offset : offset + len(payload)]
             if existing == payload:
                 return state.status()
-            raise TransferStoreError(TransferErrorCode.CONFLICTING_CHUNK, "retransmitted bytes conflict with checkpoint")
+            raise TransferStoreError(
+                TransferErrorCode.CONFLICTING_CHUNK, "retransmitted bytes conflict with checkpoint"
+            )
         if offset != state.confirmed_bytes:
-            raise TransferStoreError(TransferErrorCode.OUT_OF_ORDER, "chunk does not begin at next required offset")
+            raise TransferStoreError(
+                TransferErrorCode.OUT_OF_ORDER, "chunk does not begin at next required offset"
+            )
         with part.open("ab") as handle:
             handle.write(payload)
             handle.flush()
@@ -140,7 +180,9 @@ class ResumableTransferStore:
     def cancel(self, transfer_id: str) -> TransferStatus:
         state = self._read(transfer_id)
         if state.state in {"verified", "complete"}:
-            raise TransferStoreError(TransferErrorCode.BAD_REQUEST, "verified transfer cannot be cancelled")
+            raise TransferStoreError(
+                TransferErrorCode.BAD_REQUEST, "verified transfer cannot be cancelled"
+            )
         updated = replace(state, state="cancelled")
         self._write_checkpoint(updated)
         return updated.status()
@@ -155,7 +197,9 @@ class ResumableTransferStore:
     def retry_after_verification_failure(self, transfer_id: str) -> TransferStatus:
         state = self._read(transfer_id)
         if state.state != "checksum_failed":
-            raise TransferStoreError(TransferErrorCode.BAD_REQUEST, "only a failed verification may be retried")
+            raise TransferStoreError(
+                TransferErrorCode.BAD_REQUEST, "only a failed verification may be retried"
+            )
         self._part(transfer_id).write_bytes(b"")
         reset = replace(state, confirmed_bytes=0, state="receiving", verification=None)
         self._write_checkpoint(reset)
@@ -170,15 +214,24 @@ class ResumableTransferStore:
         updated = replace(
             state,
             state="verified" if verified else "checksum_failed",
-            verification={"expected_sha256": state.package_sha256, "actual_sha256": actual, "bytes_received": state.confirmed_bytes},
+            verification={
+                "expected_sha256": state.package_sha256,
+                "actual_sha256": actual,
+                "bytes_received": state.confirmed_bytes,
+            },
         )
         self._write_checkpoint(updated)
-        return VerificationResult(transfer_id, verified, state.package_sha256, actual, state.confirmed_bytes)
+        return VerificationResult(
+            transfer_id, verified, state.package_sha256, actual, state.confirmed_bytes
+        )
 
     def publish_verified(self, transfer_id: str, destination: str | Path) -> Path:
         state = self._read(transfer_id)
         if state.state != "verified":
-            raise TransferStoreError(TransferErrorCode.CHECKSUM_MISMATCH, "only a checksum-verified transfer may be published")
+            raise TransferStoreError(
+                TransferErrorCode.CHECKSUM_MISMATCH,
+                "only a checksum-verified transfer may be published",
+            )
         output = Path(destination)
         if output.exists():
             raise TransferStoreError(TransferErrorCode.BAD_REQUEST, "destination already exists")
@@ -189,4 +242,10 @@ class ResumableTransferStore:
 
     def completion_ack(self, transfer_id: str, *, authenticated: bool) -> CompletionAcknowledgement:
         state = self._read(transfer_id)
-        return CompletionAcknowledgement(transfer_id, state.package_sha256, state.state in {"verified", "complete"}, authenticated, state.state)
+        return CompletionAcknowledgement(
+            transfer_id,
+            state.package_sha256,
+            state.state in {"verified", "complete"},
+            authenticated,
+            state.state,
+        )

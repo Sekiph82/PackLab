@@ -31,26 +31,53 @@ class SenderTransferController:
         return self._state
 
     def confirmed_status(self, status: TransferStatus) -> SenderTransferState:
-        if status.transfer_id != self._state.transfer_id or status.package_sha256 != self._state.package_sha256:
-            raise TransferProtocolError(TransferErrorCode.CONFLICTING_CHUNK, "receiver status has a different transfer identity")
+        if (
+            status.transfer_id != self._state.transfer_id
+            or status.package_sha256 != self._state.package_sha256
+        ):
+            raise TransferProtocolError(
+                TransferErrorCode.CONFLICTING_CHUNK,
+                "receiver status has a different transfer identity",
+            )
         if status.confirmed_bytes < self._state.confirmed_bytes:
-            raise TransferProtocolError(TransferErrorCode.OUT_OF_ORDER, "receiver status moved backwards")
+            raise TransferProtocolError(
+                TransferErrorCode.OUT_OF_ORDER, "receiver status moved backwards"
+            )
         if status.confirmed_bytes > self._state.total_bytes:
-            raise TransferProtocolError(TransferErrorCode.BAD_REQUEST, "receiver confirmed too many bytes")
+            raise TransferProtocolError(
+                TransferErrorCode.BAD_REQUEST, "receiver confirmed too many bytes"
+            )
         phase = "verifying" if status.confirmed_bytes == self._state.total_bytes else "transferring"
-        self._state = replace(self._state, confirmed_bytes=status.confirmed_bytes, phase=phase, error=None)
+        self._state = replace(
+            self._state, confirmed_bytes=status.confirmed_bytes, phase=phase, error=None
+        )
         return self._state
 
     def cancel(self) -> SenderTransferState:
         self._state = replace(self._state, phase="cancelled")
         return self._state
 
-    def apply_completion_ack(self, acknowledgement: CompletionAcknowledgement) -> SenderTransferState:
-        if acknowledgement.transfer_id != self._state.transfer_id or acknowledgement.package_sha256 != self._state.package_sha256:
-            self._state = replace(self._state, phase="retryable_failure", error="acknowledgement_identity_mismatch")
+    def apply_completion_ack(
+        self, acknowledgement: CompletionAcknowledgement
+    ) -> SenderTransferState:
+        if (
+            acknowledgement.transfer_id != self._state.transfer_id
+            or acknowledgement.package_sha256 != self._state.package_sha256
+        ):
+            self._state = replace(
+                self._state, phase="retryable_failure", error="acknowledgement_identity_mismatch"
+            )
             return self._state
-        if not acknowledgement.authenticated or not acknowledgement.verified or acknowledgement.state not in {"verified", "complete"}:
-            self._state = replace(self._state, phase="retryable_failure", error="receiver_verification_required")
+        if (
+            not acknowledgement.authenticated
+            or not acknowledgement.verified
+            or acknowledgement.state not in {"verified", "complete"}
+        ):
+            self._state = replace(
+                self._state, phase="retryable_failure", error="receiver_verification_required"
+            )
             return self._state
-        self._state = replace(self._state, confirmed_bytes=self._state.total_bytes, phase="completed", error=None)
+        self._state = replace(
+            self._state, confirmed_bytes=self._state.total_bytes, phase="completed", error=None
+        )
         return self._state

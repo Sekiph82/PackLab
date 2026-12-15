@@ -37,7 +37,9 @@ class RawEvidenceStore:
 
     @staticmethod
     def _atomic_write_bytes(target: Path, data: bytes) -> None:
-        fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}-", suffix=".part", dir=target.parent)
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{target.name}-", suffix=".part", dir=target.parent
+        )
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
@@ -64,10 +66,18 @@ class RawEvidenceStore:
         else:
             self._atomic_write_bytes(package, data)
         record = RawIngestRecord(
-            package_sha256=digest, capture_id=capture_id, source_channel=source_channel,
-            ingested_at=datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"), raw_filename=package.name,
+            package_sha256=digest,
+            capture_id=capture_id,
+            source_channel=source_channel,
+            ingested_at=datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            raw_filename=package.name,
         )
-        self._atomic_write_bytes(metadata, (json.dumps(asdict(record), sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8"))
+        self._atomic_write_bytes(
+            metadata,
+            (json.dumps(asdict(record), sort_keys=True, separators=(",", ":")) + "\n").encode(
+                "utf-8"
+            ),
+        )
         try:
             package.chmod(0o444)
         except OSError:

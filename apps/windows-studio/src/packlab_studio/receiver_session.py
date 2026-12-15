@@ -47,7 +47,9 @@ def _device_name(device: object) -> str:
     if not isinstance(device, dict):
         return ""
     make, model = str(device.get("make", "")).strip(), str(device.get("model", "")).strip()
-    return f"{make} {model}" if make and not model.startswith(make) else model
+    if not make or model.startswith(make):
+        return model
+    return f"{make} {model}".strip()
 
 
 @dataclass(frozen=True, slots=True)

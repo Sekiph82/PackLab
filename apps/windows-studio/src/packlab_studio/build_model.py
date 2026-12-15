@@ -275,22 +275,31 @@ def _sequential_pairs(count: int) -> set[tuple[int, int]]:
 
 
 def station_fast_pairs(
-    rings: Sequence[tuple[int, int]], stops_per_ring: int
+    rings: Sequence[tuple[int, int]], stops_per_ring: int, top_down_ring: int | None = None
 ) -> list[tuple[int, int]]:
     """Fast pair list of a station run: capture order plus the recipe's rings and stops."""
     pairs = _sequential_pairs(len(rings))
-    pairs.update(station_match_pairs(list(rings), stops_per_ring))
+    pairs.update(station_match_pairs(list(rings), stops_per_ring, top_down_ring=top_down_ring))
     return sorted(pairs)
 
 
-def _read_station_rings(path: Path, count: int) -> tuple[list[tuple[int, int]], int] | None:
+def _read_station_rings(
+    path: Path, count: int
+) -> tuple[list[tuple[int, int]], int, int | None] | None:
+    """The station ring list written by feature extraction; refuses one that does not fit."""
+    if not path.exists():
+        return None
     try:
         data = json.loads(path.read_text("utf-8"))
         rings = [(int(ring), int(stop)) for ring, stop in data["rings"]]
         stops = int(data["stops_per_ring"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return (rings, stops) if len(rings) == count and stops >= 1 else None
+        top = data.get("top_down_ring")
+        top_down = None if top is None else int(top)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise BuildModelError(f"the station ring list cannot be read: {error}") from error
+    if len(rings) != count or stops < 1:
+        raise BuildModelError("the station ring list does not match the photos")
+    return rings, stops, top_down
 
 
 def fast_ring_source(count: int, azimuths: Sequence[float] | None) -> str:
@@ -507,7 +516,7 @@ STATION_REFUSALS = {
     ),
     "station_masks_required": (
         "This capture-station run needs an object mask for every photo before a build "
-        "({detail} have none): a fixed camera and a turning object make the background "
+        "({detail} photos have none): a fixed camera and a turning object make the background "
         "match itself."
     ),
     "station_record_invalid": (
@@ -784,18 +793,20 @@ class ColmapOpenMvsBackend:
             # the package (checked before the build started).
             ring_of = cast(dict[str, tuple[int, int]], facts.get("station_rings") or {})
             ring_list = out / "colmap/station_rings.json"
-            if keys and all(key in ring_of for key in keys):
+            ring_list.unlink(missing_ok=True)
+            if ring_of:  # a station run never falls back to guessed rings
+                if not all(key in ring_of for key in keys):
+                    raise BuildModelError("a station photo has no ring in the station record")
                 ring_list.write_text(
                     json.dumps(
                         {
                             "rings": [list(ring_of[k]) for k in keys],
                             "stops_per_ring": facts["station_stops_per_ring"],
+                            "top_down_ring": facts.get("station_top_down_ring"),
                         }
                     ),
                     "utf-8",
                 )
-            else:
-                ring_list.unlink(missing_ok=True)
             mask_of = cast(dict[str, str], facts.get("station_masks") or {})
             mask_dir = out / "colmap/masks"
             mask_args: tuple[str, ...] = ()
@@ -805,6 +816,7 @@ class ColmapOpenMvsBackend:
                 shutil.rmtree(mask_dir, ignore_errors=True)
                 mask_dir.mkdir(parents=True)
                 mask_args = ("--ImageReader.mask_path", str(mask_dir))
+            archive = zipfile.ZipFile(str(facts["station_package"])) if mask_args else None
             for position, source in enumerate(sources):
                 suffix = source.suffix.lower()
                 name = f"{position:04d}_{working_image_name(source)}"
@@ -816,11 +828,10 @@ class ColmapOpenMvsBackend:
                     shutil.copyfile(source, images / name)
                 else:
                     raise BuildModelError(f"unsupported photo type: {source.name}")
-                if mask_args:  # COLMAP reads <mask_path>/<image name>.png; 0 is ignored
-                    with zipfile.ZipFile(str(facts["station_package"])) as archive:
-                        (mask_dir / f"{name}.png").write_bytes(
-                            archive.read(mask_of[keys[position]])
-                        )
+                if archive is not None:  # COLMAP reads <mask_path>/<image name>.png; 0 ignored
+                    (mask_dir / f"{name}.png").write_bytes(archive.read(mask_of[keys[position]]))
+            if archive is not None:
+                archive.close()
             facts["input_images"] = len(sources)
             commands.append(
                 (
@@ -1373,6 +1384,9 @@ class BuildModelController(QObject):
             if station is not None:
                 facts["station_rings"] = station.rings()
                 facts["station_stops_per_ring"] = station.stops_per_ring
+                facts["station_top_down_ring"] = (
+                    station.ring_count if station.has_top_down else None
+                )
                 facts["station_masks"] = station.masks()
                 facts["station_package"] = str(layout.root / source_asset)
             if cancelled():

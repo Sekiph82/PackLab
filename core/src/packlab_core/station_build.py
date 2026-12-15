@@ -14,11 +14,13 @@ Two gates come before a station build:
   match itself, so every station photo needs an object mask (``masks/<image stem>.png``,
   payload kind ``mask``). There is no override.
 
-Pose priors and the use of masks in feature extraction come in a later slice.
+The build hands the masks to COLMAP feature extraction. Pose priors, masks in OpenMVS and
+making the masks come in a later slice.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from dataclasses import dataclass
@@ -55,6 +57,17 @@ class StationRun:
     shots: tuple[StationShot, ...]
     failed_shots: tuple[str, ...]
     masked_images: frozenset[str]
+    mask_sha256: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def has_top_down(self) -> bool:
+        return any(shot.top_down for shot in self.shots)
+
+    @property
+    def masks_digest(self) -> str:
+        """SHA-256 over the sorted (mask path, payload SHA-256) pairs from the manifest."""
+        text = "\n".join(f"{path} {digest}" for path, digest in sorted(self.mask_sha256))
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     @property
     def missing_shots(self) -> int:
@@ -89,19 +102,25 @@ def read_station_run(package: Path) -> StationRun | None:
     """The station facts of ``package``; ``None`` for any other capture mode.
 
     Raises ``StationBuildError("station_record_invalid")`` for a station package whose
-    record cannot be read: a station build never falls back to guessed rings.
+    record cannot be read: a station build never falls back to guessed rings. A package
+    whose manifest cannot be read is not called a station package (``None``); the build's
+    own checks report it.
     """
     try:
         with zipfile.ZipFile(package) as archive:
             manifest = _read_json(archive, "manifest.json")
             mode = manifest.get("capture_mode") or {}
-            if mode.get("mode") != STATION_MODE:
-                return None
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, zipfile.BadZipFile):
+        return None
+    if not isinstance(mode, dict) or mode.get("mode") != STATION_MODE:
+        return None
+    try:
+        with zipfile.ZipFile(package) as archive:
             parameters = mode.get("parameters") or {}
             record = _read_json(archive, str(parameters["station_record"]))
             photos = _read_json(archive, "metadata/photos.json")["photos"]
             masks = {
-                str(entry["path"])
+                str(entry["path"]): str(entry.get("sha256", ""))
                 for entry in manifest.get("payloads", ())
                 if entry.get("kind") == "mask"
             }
@@ -142,6 +161,7 @@ def read_station_run(package: Path) -> StationRun | None:
             masked_images=frozenset(
                 image for image in (s.image_path for s in shots) if mask_path(image) in masks
             ),
+            mask_sha256=tuple(sorted(masks.items())),
         )
     except (KeyError, ValueError, TypeError, AttributeError) as error:
         raise StationBuildError("station_record_invalid", type(error).__name__) from error
@@ -154,7 +174,7 @@ def check_station_build(run: StationRun, *, accept_partial: bool = False) -> dic
     """Refuse a station build that would be wrong; return the facts to record when allowed."""
     if run.unmasked_images:
         raise StationBuildError(
-            "station_masks_required", f"{len(run.unmasked_images)} of {len(run.shots)} photos"
+            "station_masks_required", f"{len(run.unmasked_images)}/{len(run.shots)}"
         )
     partial = bool(run.missing_shots or run.failed_shots)
     if partial and not accept_partial:
@@ -167,23 +187,28 @@ def check_station_build(run: StationRun, *, accept_partial: bool = False) -> dic
         "station_shots": len(run.shots),
         "station_shot_count": run.shot_count,
         "station_partial_accepted": partial,
+        "station_masks_sha256": run.masks_digest,
     }
 
 
 def station_match_pairs(
-    rings: list[tuple[int, int]], stops_per_ring: int, *, ring_neighbours: int = 2
+    rings: list[tuple[int, int]],
+    stops_per_ring: int,
+    *,
+    top_down_ring: int | None = None,
+    ring_neighbours: int = 2,
 ) -> list[tuple[int, int]]:
     """Image index pairs (capture order) for a station run, i < j, sorted.
 
     ``rings`` holds (ring, stop) per image. Each photo meets the ``ring_neighbours`` nearest
     stops on either side in its ring (wrapping round the platter), the same and the
-    neighbouring stop in the ring above, and the top-down shot (the ring above the last)
-    meets every photo of the last ring.
+    neighbouring stop in the ring above, and the top-down shot(s) (``top_down_ring``, the
+    ring above the last, from the record's ``top_down`` flag) meet every photo of the ring
+    below.
     """
     at: dict[tuple[int, int], list[int]] = {}
     for index, key in enumerate(rings):
         at.setdefault(key, []).append(index)
-    top = max((ring for ring, _stop in rings), default=0)
     pairs: set[tuple[int, int]] = set()
 
     def link(i: int, key: tuple[int, int]) -> None:
@@ -197,9 +222,9 @@ def station_match_pairs(
         for offset in (-1, 0, 1):
             link(i, (ring + 1, (stop + offset) % stops_per_ring))
         link(i, (ring, stop))  # a retake of the same stop
-    top_down = [i for i, (ring, _stop) in enumerate(rings) if ring == top]
-    below = [i for i, (ring, _stop) in enumerate(rings) if ring == top - 1]
-    if len(top_down) < stops_per_ring:  # a top-down shot, not a full ring
+    if top_down_ring is not None:
+        top_down = [i for i, (ring, _stop) in enumerate(rings) if ring == top_down_ring]
+        below = [i for i, (ring, _stop) in enumerate(rings) if ring == top_down_ring - 1]
         pairs.update((min(i, j), max(i, j)) for i in top_down for j in below)
     return sorted(pairs)
 

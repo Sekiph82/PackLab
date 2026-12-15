@@ -360,7 +360,7 @@ TURKISH: dict[str, str] = {
     # PL-0530: capture-station builds
     "Build a partial station run": "Eksik istasyon çekimini oluştur",
     "This capture-station run has missing, failed or skipped shots ({detail}). Build it only if the partial set is acceptable; the acceptance is recorded.": "Bu çekim istasyonu koşusunda eksik, başarısız ya da atlanan çekimler var ({detail}). Yalnızca eksik set kabul edilebilirse oluşturun; kabul kayda geçer.",
-    "This capture-station run needs an object mask for every photo before a build ({detail} have none): a fixed camera and a turning object make the background match itself.": "Bu çekim istasyonu koşusu oluşturulmadan önce her fotoğrafın bir nesne maskesi olmalı ({detail} fotoğrafta yok): sabit kamera ve dönen nesne arka planı kendisiyle eşleştirir.",
+    "This capture-station run needs an object mask for every photo before a build ({detail} photos have none): a fixed camera and a turning object make the background match itself.": "Bu çekim istasyonu koşusu oluşturulmadan önce her fotoğrafın bir nesne maskesi olmalı ({detail} fotoğrafın maskesi yok): sabit kamera ve dönen nesne arka planı kendisiyle eşleştirir.",
     "The capture-station record in this scan cannot be read ({detail}); it is not built with guessed rings.": "Bu taramadaki çekim istasyonu kaydı okunamıyor ({detail}); tahmini halkalarla oluşturulmaz.",
     "Delete scan: wait until the running builds and Combine steps finish.": (
         "Taramayı sil: çalışan model oluşturma ve birleştirme işleri bitene kadar bekleyin."
