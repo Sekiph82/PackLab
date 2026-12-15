@@ -297,6 +297,12 @@ class StationRunner:
             return
         assert self.camera is not None
         try:
+            # PL-0535: a camera that takes station fields (the phone) gets this shot's.
+            aim = getattr(self.camera, "set_station_shot", None)
+            if callable(aim):
+                from packlab_core.camera_backend import StationShotFields
+
+                aim(StationShotFields.from_shot(progress.shot, platter_reported))
             photo = self.camera.shoot(shot_id, self.shot_timeout_s)
         except CameraRefusal as error:
             progress.state, progress.error = ShotState.FAILED, error.code

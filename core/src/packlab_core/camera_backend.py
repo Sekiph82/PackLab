@@ -16,7 +16,9 @@ it never loops on retries by itself.
   bought); the tethered path stays unaccepted until it is.
 * ``PhoneRemoteCamera``: the PL-0429 remote control. Studio queues ``capture`` and waits for
   the phone's result for that command. The photo itself arrives with the phone's package, so
-  the result has no file. Needs the iOS station mode (PL-0535).
+  the result has no file. With station fields set (PL-0535: shot id, ring, stop, platter
+  angle, top-down) the command carries them, the phone stores them with the photo and echoes
+  the shot id (and its photo id); a phone that does not echo them is refused.
 
 Only Fake and HotFolder are accepted without hardware.
 """
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import shutil
 import struct
 import subprocess
@@ -78,6 +81,66 @@ class CapturedPhoto:
             "raw_file": self.raw_path.name if self.raw_path else None,
             "synthetic": self.synthetic,
             **({"detail": dict(self.detail)} if self.detail else {}),
+        }
+
+
+#: PL-0535 wire bounds for the station fields of a phone ``capture`` command (the phone
+#: checks the same bounds and refuses a command outside them).
+STATION_SHOT_ID = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,95}$")
+STATION_MAX_RING_INDEX = 64
+STATION_MAX_STOP_INDEX = 1023
+
+
+@dataclass(frozen=True, slots=True)
+class StationShotFields:
+    """PL-0535: what Studio tells the phone about one station shot (stored with the photo).
+
+    ``platter_deg`` is clockwise from the platter reference, in [0, 360): the angle the rig
+    reported after its move when it reported one, else the planned angle.
+    """
+
+    shot_id: str
+    ring_index: int
+    stop_index: int
+    platter_deg: float
+    top_down: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.shot_id, str) or not STATION_SHOT_ID.fullmatch(self.shot_id):
+            raise CameraRefusal("station_fields_invalid", "shot_id")
+        for name, top in (
+            ("ring_index", STATION_MAX_RING_INDEX),
+            ("stop_index", STATION_MAX_STOP_INDEX),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= top:
+                raise CameraRefusal("station_fields_invalid", name)
+        angle = self.platter_deg
+        if (
+            isinstance(angle, bool)
+            or not isinstance(angle, (int, float))
+            or not math.isfinite(angle)
+            or not 0.0 <= angle < 360.0
+        ):
+            raise CameraRefusal("station_fields_invalid", "platter_deg")
+        if not isinstance(self.top_down, bool):
+            raise CameraRefusal("station_fields_invalid", "top_down")
+
+    @classmethod
+    def from_shot(cls, shot: Any, platter_reported: float | None = None) -> StationShotFields:
+        """From a ``station_recipe.StationShot``; a reported angle is wrapped into [0, 360)."""
+        angle = shot.platter_deg
+        if platter_reported is not None and not shot.top_down and math.isfinite(platter_reported):
+            angle = round(float(platter_reported) % 360.0, 6) % 360.0
+        return cls(shot.shot_id, shot.ring_index, shot.stop_index, float(angle), shot.top_down)
+
+    def wire(self) -> dict[str, object]:
+        return {
+            "shot_id": self.shot_id,
+            "ring_index": self.ring_index,
+            "stop_index": self.stop_index,
+            "platter_deg": float(self.platter_deg),
+            "top_down": self.top_down,
         }
 
 
@@ -384,6 +447,7 @@ class PhoneRemoteCamera:
         self._hub, self._device = hub, device_id
         self._poll, self._clock, self._sleep = poll_s, clock, sleeper
         self._session: CameraSession | None = None
+        self._station: StationShotFields | None = None
 
     def prepare(self, session: CameraSession) -> None:
         status = self._hub.status(self._device)
@@ -393,12 +457,22 @@ class PhoneRemoteCamera:
             raise CameraRefusal("phone_control_not_enabled")
         self._session = session
 
+    def set_station_shot(self, fields: StationShotFields | None) -> None:
+        """PL-0535: station fields for the next ``shoot`` (used once, for that shot only)."""
+        self._station = fields
+
     def shoot(self, shot_id: str, timeout_s: float) -> CapturedPhoto:
+        station, self._station = self._station, None  # one shot only, even on a refusal
         if self._session is None:
             raise CameraRefusal("camera_not_prepared")
         timeout_s = _timeout(timeout_s)  # checked before the phone takes a photo
+        if station is not None and station.shot_id != shot_id:
+            raise CameraRefusal("station_shot_mismatch", shot_id)
         try:
-            command = self._hub.issue(self._device, "capture")
+            if station is None:  # exactly the PL-0429 command, no station fields
+                command = self._hub.issue(self._device, "capture")
+            else:
+                command = self._hub.issue(self._device, "capture", station=station.wire())
         except Exception as error:  # noqa: BLE001 - RemoteControlError and kin
             raise CameraRefusal(str(getattr(error, "code", "phone_issue_failed"))) from error
         deadline = self._clock() + timeout_s
@@ -408,18 +482,22 @@ class PhoneRemoteCamera:
             if result is not None and result.command_id == command.command_id:
                 if result.outcome != "captured":
                     raise CameraRefusal("phone_" + result.outcome, ",".join(result.reasons))
+                echoed = getattr(result, "shot_id", None)
+                if station is not None and echoed != station.shot_id:
+                    # An app without station mode took a photo without the station fields.
+                    raise CameraRefusal("phone_station_mode_unsupported", shot_id)
+                detail: dict[str, object] = {
+                    "command_id": command.command_id,
+                    "coverage_captured": status.coverage_captured,
+                    "file": "arrives_with_phone_package",
+                }
+                if station is not None:
+                    detail["station"] = station.wire()
+                    photo_id = getattr(result, "photo_id", None)
+                    if photo_id:
+                        detail["photo_id"] = photo_id
                 return CapturedPhoto(
-                    shot_id,
-                    self.name,
-                    None,
-                    None,
-                    None,
-                    time.time(),
-                    detail={
-                        "command_id": command.command_id,
-                        "coverage_captured": status.coverage_captured,
-                        "file": "arrives_with_phone_package",
-                    },
+                    shot_id, self.name, None, None, None, time.time(), detail=detail
                 )
             if self._clock() >= deadline:
                 raise CameraRefusal("phone_result_timeout")
@@ -450,6 +528,7 @@ __all__ = [
     "FakeCamera",
     "HotFolderCamera",
     "PhoneRemoteCamera",
+    "StationShotFields",
     "digicamcontrol_trigger",
     "edelkrone_shutter_trigger",
     "run_folder_manifest",

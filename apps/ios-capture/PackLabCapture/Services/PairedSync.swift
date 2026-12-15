@@ -244,13 +244,70 @@ public final class PairedSyncService: ObservableObject {
 public enum RemoteAction: String, Codable, Sendable { case capture, finish }
 public enum RemoteOutcome: String, Codable, Sendable { case captured, refused, finished, failed }
 
+/// PL-0535: what PackLab Studio's capture station says about one shot (fixed phone, the
+/// product turns on the platter). Stored with the photo; bounds match the Studio hub.
+public struct RemoteStationShot: Codable, Sendable, Equatable {
+    public let shotID: String
+    public let ringIndex: Int
+    public let stopIndex: Int
+    /// Clockwise from the platter reference, [0, 360).
+    public let platterDegrees: Double
+    public let topDown: Bool
+    enum CodingKeys: String, CodingKey { case shotID = "shot_id", ringIndex = "ring_index", stopIndex = "stop_index", platterDegrees = "platter_deg", topDown = "top_down" }
+    public init(shotID: String, ringIndex: Int, stopIndex: Int, platterDegrees: Double, topDown: Bool) { self.shotID = shotID; self.ringIndex = ringIndex; self.stopIndex = stopIndex; self.platterDegrees = platterDegrees; self.topDown = topDown }
+    public static let maximumRingIndex = 64
+    public static let maximumStopIndex = 1023
+    public var isValid: Bool {
+        Self.isShotID(shotID) && (0...Self.maximumRingIndex).contains(ringIndex) && (0...Self.maximumStopIndex).contains(stopIndex)
+            && platterDegrees.isFinite && platterDegrees >= 0 && platterDegrees < 360
+    }
+    private static let shotFirst = Set("abcdefghijklmnopqrstuvwxyz0123456789".utf8)
+    private static let shotRest = Set("abcdefghijklmnopqrstuvwxyz0123456789_.:-".utf8)
+    /// `^[a-z0-9][a-z0-9_.:-]{0,95}$`, as the Studio hub checks it.
+    static func isShotID(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        guard let first = bytes.first, bytes.count <= 96, shotFirst.contains(first) else { return false }
+        return bytes.dropFirst().allSatisfy { shotRest.contains($0) }
+    }
+}
+
 /// One-shot request from the paired PackLab Studio, delivered on the phone's own long-poll.
+/// `station` (PL-0535) is optional both ways: Studio sends it only from a station run, and a
+/// command without it is exactly the PL-0429 request.
 public struct RemoteCommand: Codable, Sendable, Equatable {
     public let commandID: String
     public let action: RemoteAction
     public let expiresInMs: Int
-    enum CodingKeys: String, CodingKey { case commandID = "command_id", action, expiresInMs = "expires_in_ms" }
-    public init(commandID: String, action: RemoteAction, expiresInMs: Int) { self.commandID = commandID; self.action = action; self.expiresInMs = expiresInMs }
+    public let station: RemoteStationShot?
+    /// A `station` value was sent but did not decode: the request is refused unexecuted.
+    public let stationMalformed: Bool
+    enum CodingKeys: String, CodingKey { case commandID = "command_id", action, expiresInMs = "expires_in_ms", station }
+    public init(commandID: String, action: RemoteAction, expiresInMs: Int, station: RemoteStationShot? = nil) { self.commandID = commandID; self.action = action; self.expiresInMs = expiresInMs; self.station = station; self.stationMalformed = false }
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        commandID = try container.decode(String.self, forKey: .commandID)
+        action = try container.decode(RemoteAction.self, forKey: .action)
+        expiresInMs = try container.decode(Int.self, forKey: .expiresInMs)
+        if container.contains(.station) {
+            // A bad station value must reach the phone-side gate (and be refused to Studio),
+            // not fail the whole long-poll decode.
+            let decoded = try? container.decode(RemoteStationShot.self, forKey: .station)
+            station = decoded; stationMalformed = decoded == nil
+        } else {
+            station = nil; stationMalformed = false
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(commandID, forKey: .commandID)
+        try container.encode(action, forKey: .action)
+        try container.encode(expiresInMs, forKey: .expiresInMs)
+        try container.encodeIfPresent(station, forKey: .station)
+    }
+    /// Station fields that may be used: present, decodable, in bounds and on a capture.
+    public var stationFieldsAreUsable: Bool {
+        !stationMalformed && (station == nil || (action == .capture && station?.isValid == true))
+    }
 }
 
 public struct RemoteCommandResult: Codable, Sendable, Equatable {
@@ -259,12 +316,32 @@ public struct RemoteCommandResult: Codable, Sendable, Equatable {
     public let outcome: RemoteOutcome
     public let reasons: [String]
     public let message: String
-    enum CodingKeys: String, CodingKey { case commandID = "command_id", action, outcome, reasons, message }
+    /// PL-0535, only for a station command: its shot id echoed and the accepted photo's id.
+    /// Both are omitted otherwise, so a PL-0429 Studio sees exactly its five keys.
+    public let shotID: String?
+    public let photoID: String?
+    enum CodingKeys: String, CodingKey { case commandID = "command_id", action, outcome, reasons, message, shotID = "shot_id", photoID = "photo_id" }
     /// Reasons are the receiver's `^[a-z0-9_]{1,64}$` codes (at most 8); text is bounded.
-    public init(commandID: String, action: RemoteAction, outcome: RemoteOutcome, reasons: [String] = [], message: String = "") {
+    public init(commandID: String, action: RemoteAction, outcome: RemoteOutcome, reasons: [String] = [], message: String = "", shotID: String? = nil, photoID: String? = nil) {
         self.commandID = commandID; self.action = action; self.outcome = outcome
         self.reasons = Array(reasons.filter(RemoteControlStatus.isReasonCode).prefix(8))
         self.message = RemoteControlStatus.clip(message, 256)
+        self.shotID = shotID.flatMap { RemoteStationShot.isShotID($0) ? $0 : nil }
+        self.photoID = photoID.flatMap { Self.isPhotoID($0) ? $0 : nil }
+    }
+    private static let photoBytes = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-".utf8)
+    /// `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`, as the Studio hub checks it.
+    static func isPhotoID(_ value: String) -> Bool {
+        guard let first = value.utf8.first, value.utf8.count <= 128, first != UInt8(ascii: "_"), first != UInt8(ascii: "."), first != UInt8(ascii: "-") else { return false }
+        return value.utf8.allSatisfy { photoBytes.contains($0) }
+    }
+    /// The same result answering `command`: a station command gets its shot id echoed; any
+    /// other command never carries station keys.
+    public func answering(_ command: RemoteCommand) -> RemoteCommandResult {
+        guard let station = command.station, command.stationFieldsAreUsable else {
+            return RemoteCommandResult(commandID: commandID, action: action, outcome: outcome, reasons: reasons, message: message)
+        }
+        return RemoteCommandResult(commandID: commandID, action: action, outcome: outcome, reasons: reasons, message: message, shotID: station.shotID, photoID: outcome == .captured ? photoID : nil)
     }
     public static func refused(_ command: RemoteCommand, _ reason: String, _ message: String) -> RemoteCommandResult {
         RemoteCommandResult(commandID: command.commandID, action: command.action, outcome: .refused, reasons: [reason], message: message)
@@ -359,6 +436,8 @@ public final class RemoteCaptureController: ObservableObject {
             result = .refused(command, "remote_control_disabled", "remote capture is turned off on the phone")
         } else if command.expiresInMs <= 0 {
             result = .refused(command, "command_expired", "the request expired before it reached the phone")
+        } else if !command.stationFieldsAreUsable {
+            result = .refused(command, "station_fields_invalid", "the capture station sent shot details this phone cannot use")
         } else if scan() == nil {
             result = .refused(command, "no_active_scan", "no scan is active on the phone")
         } else {
@@ -366,8 +445,9 @@ public final class RemoteCaptureController: ObservableObject {
             if executed.count > 64 { executed.removeFirst() }
             result = await perform(command)
         }
-        lastResult = result
-        return result
+        let answered = result.answering(command)
+        lastResult = answered
+        return answered
     }
 
     /// Starts the poll and status loops once per app run; both stay off the network unless
