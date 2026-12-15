@@ -653,8 +653,8 @@ final class CaptureRuntimeViewModel: ObservableObject {
         }
         // Station: judge a preview frame taken now (the platter has just stopped), not the
         // last ~2 Hz live-loop frame, which may be from mid-turn or the previous stop.
-        if stationMode.isActive { _ = await analyzeLiveCandidateFrame() }
-        guard let evaluation = m04Evaluation else {
+        let fresh = stationMode.isActive ? await analyzeLiveCandidateFrame() : nil
+        guard let evaluation = fresh ?? m04Evaluation else {
             return (evaluateManualCapture(monotonicTimestamp: monotonicTimestamp, cameraReady: false, sessionReady: false, sourceIntegrityReady: false, metadataReady: false, poseEvidenceReady: false), nil)
         }
         let evidenceAge = monotonicTimestamp - evaluation.input.monotonicTimestamp
@@ -1461,7 +1461,12 @@ struct ContentView: View {
                         // PL-0429: off by default; the paired PackLab may then request captures.
                         Button(remote.enabled ? "Stop PackLab remote capture" : "Allow PackLab to trigger captures", systemImage: "dot.radiowaves.left.and.right") { remote.enabled.toggle() }
                         // PL-0535: explicit setting for a phone fixed on the capture station.
-                        Button(runtime.stationModeSetting ? "Turn off station mode" : "Station mode (fixed phone, turntable)", systemImage: "rotate.3d") { runtime.setStationModeSetting(!runtime.stationModeSetting) }
+                        if runtime.stationMode.entry == .stationCommand {
+                            // Started by PackLab's station run; it ends with the scan.
+                            Button("Station mode on (PackLab capture station)", systemImage: "rotate.3d") {}.disabled(true)
+                        } else {
+                            Button(runtime.stationModeSetting ? "Turn off station mode" : "Station mode (fixed phone, turntable)", systemImage: "rotate.3d") { runtime.setStationModeSetting(!runtime.stationModeSetting) }
+                        }
                         Button("Protocol", systemImage: "list.bullet.rectangle") { showActiveProtocol = true }
                         if ARPreviewFeatureFlag.isEnabled() {
                             Button("AR Preview", systemImage: "arkit") { showARPreview = true }
