@@ -163,12 +163,17 @@ class StationRunner:
         self._changed()
 
     def _audit_rig(self) -> None:
-        """The rig's own records (connect, stop, fault, acknowledge, reset) since the last."""
+        """The rig's own records (connect, stop, fault, acknowledge, reset) since the last.
+
+        Its move records are left out: each move is audited with its timing by the runner.
+        """
         log = getattr(self.rig, "log", None)
         if not isinstance(log, list):
             return
         at = round(self.clock(), 3)
         for record in log[self._rig_seen :]:
+            if record.get("event") == "move":
+                continue
             self._audit({**record, "event": f"rig_{record.get('event')}", "at": at})
         self._rig_seen = len(log)
 
@@ -307,8 +312,8 @@ class StationRunner:
                 self.rig.connect()
                 self._event("reconnected", operator=operator_id)
                 reading = self.rig.arm.read().pose.get("jib_tilt_deg")
-            except RigError as error:  # the reset above must not leave the rig unlatched
-                self._refuse_recover(error.code, None)
+            except Exception as error:  # the reset above must not leave the rig unlatched
+                self._refuse_recover(str(getattr(error, "code", "reconnect_failed")), None)
                 raise
         if reading is None:
             self._refuse_recover("arm_position_unknown", None)

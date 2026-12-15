@@ -282,3 +282,25 @@ def test_an_operator_e_stop_while_idle_and_the_recover_are_audited(tmp_path: Pat
     positions = [events.index(event, paused) for event in order]
     assert positions == sorted(positions)
     assert "rig_emergency_stop" in events
+
+
+def test_an_unexpected_error_while_reconnecting_leaves_the_rig_latched(
+    tmp_path: Path, monkeypatch
+) -> None:
+    rig = _rig(SimulatedArmFaults(disconnect_on_move=3))
+    runner = _runner(tmp_path, rig)
+    assert runner.run() is RunState.FAULT
+
+    def radio_gone(self, timeout_s: float) -> None:
+        raise OSError("Bluetooth radio off")
+
+    monkeypatch.setattr(SimulatedArm, "connect", radio_gone)
+    with pytest.raises(OSError):
+        runner.recover("operator-1")
+    assert rig.state.value == "FAULT" and rig.fault_code == "reconnect_failed"  # V02 N1
+    monkeypatch.undo()
+    _resume_to_the_end(runner)
+    events = [
+        json.loads(line)["event"] for line in runner.audit_path.read_text("utf-8").splitlines()
+    ]
+    assert "rig_move" not in events  # V02 N3: moves are audited once, by the runner

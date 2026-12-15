@@ -296,3 +296,12 @@ def test_station_stop_is_on_every_page_once_connected(monkeypatch, tmp_path: Pat
     finally:
         window.close()
         app.processEvents()
+
+
+def test_station_runs_go_to_the_app_data_folder_not_the_working_folder(tmp_path: Path) -> None:
+    from packlab_studio.shell import _station_runs_root
+
+    data = tmp_path / "PackLab Studio"
+    assert _station_runs_root(None, data / "projects/default") == data / "station-runs"
+    assert _station_runs_root(tmp_path / "diag", None) == tmp_path / "station-runs"
+    assert _station_runs_root(None, None) is None  # bare test windows only

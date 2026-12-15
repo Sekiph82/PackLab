@@ -95,11 +95,11 @@ FAULT_HELP = {
     "sdk_timed_out": "A unit did not answer in time. Check its power and distance; Recover "
     "connects it again.",
     "sdk_already_connected": "Another program (the edelkrone app) holds a unit. Close it, then "
-    "connect again.",
+    "Recover.",
     "sdk_": "The edelkrone link reported an error. Check the units' power and distance, then "
     "Recover.",
     "position_not_trusted": "A unit no longer trusts its position (moved by hand or restarted). "
-    "Recover homes it again.",
+    "Home it in the edelkrone app, close the app, then Recover.",
     "arm_position_unknown": "The arm's position cannot be read. Check the jib and head are on "
     "and connected, then Recover.",
     "settle_timeout": "A unit did not finish its move in time. Check that nothing blocks it.",
