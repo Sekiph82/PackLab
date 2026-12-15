@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from packlab_core.label_zone import LabelZoneBoundary, LabelZoneKind
 from packlab_core.sleeve_label import SleeveLabelError, SleeveSource
 
+from .appearance import on_paper
 from .batch_render_dialog import BatchRenderDialog
 from .design_workbench import (
     DESIGN_DOCUMENT_SUFFIX,
@@ -1430,10 +1431,12 @@ class LabelsView(QWidget):
             self.artwork_preview.setText(entry.artwork.asset.media_type)
             return
         self.artwork_preview.setPixmap(
-            pixmap.scaled(
-                QSize(320, 90),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
+            on_paper(
+                pixmap.scaled(
+                    QSize(320, 90),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
             )
         )
 

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .appearance import APPEARANCE_KEY, APPEARANCES, apply_appearance, normalize_appearance
 from .autosave import AutosaveService
 from .branding import application_icon, set_window_taskbar_identity
 from .build_model import BuildBackend, BuildModelController, BuildModelView, BuildResult
@@ -199,6 +200,12 @@ class StudioMainWindow(QMainWindow):
         )
         # Language is applied at construction (restart to change); default English.
         set_language("en" if self._settings is None else self._settings.value(SETTINGS_KEY, "en"))
+        # Appearance applies at once; without a settings file (tests, build smoke) Qt's default.
+        self.appearance = (
+            "system"
+            if self._settings is None
+            else apply_appearance(self._settings.value(APPEARANCE_KEY, "system"))
+        )
         self.navigation = NavigationController()
         self.job_manager = JobManager()
         self.project_manager = ProjectManager(job_manager=self.job_manager)
@@ -405,6 +412,17 @@ class StudioMainWindow(QMainWindow):
         for dock_id, dock in self.workspace.docks.items():
             if dock_id is not DockId.SCENE:  # Scene / Objects is its own screen now
                 view_menu.addAction(dock.toggleViewAction())
+        view_menu.addSeparator()
+        appearance_menu = view_menu.addMenu("&Appearance")
+        appearance_menu.setObjectName("packlab.menu.appearance")
+        appearance_group = QActionGroup(self)
+        self.appearance_actions = {}
+        for key, label in APPEARANCES.items():
+            action = appearance_menu.addAction(label, partial(self.set_appearance, key))
+            action.setCheckable(True)
+            action.setChecked(key == self.appearance)
+            appearance_group.addAction(action)
+            self.appearance_actions[key] = action
         help_menu = self.menuBar().addMenu("&Help")
         help_menu.setObjectName("packlab.menu.help")
         self.diagnostic_bundle_action = help_menu.addAction(
@@ -429,6 +447,10 @@ class StudioMainWindow(QMainWindow):
         settings_view.language.activated.connect(
             lambda index: self.set_ui_language(str(settings_view.language.itemData(index)))
         )
+        settings_view.appearance.setCurrentIndex(settings_view.appearance.findData(self.appearance))
+        settings_view.appearance.activated.connect(
+            lambda index: self.set_appearance(str(settings_view.appearance.itemData(index)))
+        )
         self.project_manager.add_listener(lambda _metadata: self._refresh_project_menu())
         self._refresh_project_menu()
 
@@ -448,6 +470,18 @@ class StudioMainWindow(QMainWindow):
             )
         self.language_actions[code].setChecked(True)
         self._menu_status(tr("Language changes apply after restarting PackLab Studio."))
+
+    def set_appearance(self, key: str) -> None:
+        """Save and apply Light / Dark / Follow Windows at once (PL-0538)."""
+        self.appearance = apply_appearance(normalize_appearance(key))
+        if self._settings is not None:
+            self._settings.setValue(APPEARANCE_KEY, self.appearance)
+        settings_view = self.route_stack.views[Route.SETTINGS]
+        if isinstance(settings_view, SettingsView):
+            settings_view.appearance.setCurrentIndex(
+                settings_view.appearance.findData(self.appearance)
+            )
+        self.appearance_actions[self.appearance].setChecked(True)
 
     def recent_projects(self) -> list[str]:
         if self._settings is None:
