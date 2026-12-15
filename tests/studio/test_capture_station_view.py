@@ -1,0 +1,197 @@
+"""PL-0531: Capture Station page on the simulated station (SYNTHETIC rig, arm and camera)."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication
+from tests.studio.test_build_model import FakeBackend, _pump, _window
+
+from packlab_core.station_build import read_station_run
+from packlab_core.station_run import RunState, ShotState
+from packlab_studio import capture_station_view, i18n
+from packlab_studio.capture_station_view import (
+    REAL_RIG_OFF,
+    REAL_RIG_PROFILE,
+    SAFETY_NOTE,
+    STATE_TEXT,
+    CaptureStationView,
+)
+from packlab_studio.navigation import NAVIGATION_GROUPS, ROUTE_FACTORIES, ROUTE_TEXT, Route
+
+
+@pytest.fixture()
+def app() -> QApplication:
+    from packlab_studio.app import create_application
+
+    return create_application(["packlab-test"])
+
+
+def _idle(app: QApplication, view: CaptureStationView) -> None:
+    _pump(app, lambda: not view._busy(), timeout=60.0)
+    app.processEvents()
+
+
+def _connected(app: QApplication, tmp_path: Path) -> CaptureStationView:
+    view = CaptureStationView(tmp_path / "runs")
+    view.connect_button.click()
+    assert view.rig is not None and view.plan is not None
+    assert "All 81 shots are reachable" in view.reach_label.text()
+    view.home_button.click()
+    _idle(app, view)
+    assert view.rig.homed and view.start_button.isEnabled()
+    return view
+
+
+def test_page_sits_between_studio_setup_and_capture_inbox(app: QApplication) -> None:
+    group, routes = NAVIGATION_GROUPS[0]
+    assert group == "Scan" and routes[:3] == (
+        Route.STUDIO_SETUP,
+        Route.CAPTURE_STATION,
+        Route.CAPTURE_INBOX,
+    )
+    assert isinstance(ROUTE_FACTORIES[Route.CAPTURE_STATION]({}), CaptureStationView)
+
+
+def test_a_full_simulated_run_finishes_into_a_package(app: QApplication, tmp_path: Path) -> None:
+    view = _connected(app, tmp_path)
+    sent: list[str] = []
+    view.package_ready.connect(sent.append)
+    assert not view.finish_button.isEnabled()
+    view.start_button.click()
+    _idle(app, view)
+    runner = view.runner
+    assert runner is not None and runner.state is RunState.COMPLETE and runner.done == 81
+    assert all(view.grid.item(*cell).text() == "\N{CHECK MARK}" for cell in view._cell.values())
+    assert not view.photo_label.pixmap().isNull()  # the last photo is shown
+    assert view.finish_button.isEnabled()
+    view.finish_button.click()
+    _idle(app, view)
+    app.processEvents()
+    assert len(sent) == 1 and runner.state is RunState.FINISHED
+    run = read_station_run(Path(sent[0]))
+    assert run is not None and len(run.shots) == 81 and run.missing_shots == 0
+    assert Path(sent[0]).parent == tmp_path / "runs"
+
+
+def test_dry_run_moves_only_and_cannot_be_finished(app: QApplication, tmp_path: Path) -> None:
+    view = _connected(app, tmp_path)
+    view.dry_button.click()
+    _idle(app, view)
+    assert view.runner is not None and view.runner.dry_run
+    assert view.runner.state is RunState.COMPLETE
+    assert "dry run" in view.state_label.text() and not view.finish_button.isEnabled()
+
+
+def test_emergency_stop_latches_blocks_start_and_recovers(
+    app: QApplication, tmp_path: Path
+) -> None:
+    view = _connected(app, tmp_path)
+    view.estop_button.click()
+    assert view.runner is not None and view.runner.state is RunState.ESTOP
+    assert not view.start_button.isEnabled() and not view.home_button.isEnabled()
+    assert view.recover_button.isEnabled()
+    assert "Emergency stop" in view.state_label.text()
+    view.recover_button.click()
+    _idle(app, view)
+    assert view.runner.state is RunState.PAUSED and view.rig is not None and view.rig.homed
+    view.resume_button.click()
+    _idle(app, view)
+    assert view.runner.state is RunState.COMPLETE and view.runner.done == 81
+
+
+def test_emergency_stop_during_a_run_stops_it(app: QApplication, tmp_path: Path) -> None:
+    view = _connected(app, tmp_path)
+    view.start_button.click()
+    runner = view.runner
+    assert runner is not None
+    _pump(app, lambda: runner.done >= 2 or not view._busy(), timeout=60.0)
+    view.emergency_stop()
+    _idle(app, view)
+    assert runner.state is RunState.ESTOP and runner.done < 81
+    assert any(p.state is ShotState.PENDING for p in runner.shots)
+
+
+def test_stop_then_finish_asks_about_gaps(app: QApplication, tmp_path: Path) -> None:
+    view = _connected(app, tmp_path)
+    runner_holder: list = []
+
+    def stop_after_three() -> None:
+        runner = view.runner
+        if runner is not None and runner.done == 3 and not runner_holder:
+            runner_holder.append(runner)
+            runner.stop()
+
+    view.start_button.click()
+    assert view.runner is not None
+    view.runner.on_change = lambda: (stop_after_three(), view._changed.emit())
+    _idle(app, view)
+    runner = view.runner
+    assert runner.state is RunState.STOPPED and runner.done >= 3
+    asked: list[str] = []
+    view.confirm_gaps = lambda text: asked.append(text) or False
+    view.finish_button.click()
+    assert len(asked) == 1 and "missing or failed" in asked[0]
+    assert runner.state is RunState.STOPPED  # no package without a yes
+    sent: list[str] = []
+    view.package_ready.connect(sent.append)
+    view.confirm_gaps = lambda text: True
+    view.finish_button.click()
+    _idle(app, view)
+    app.processEvents()
+    assert len(sent) == 1
+    run = read_station_run(Path(sent[0]))
+    assert run is not None and run.missing_shots == 81 - runner.done
+
+
+def test_the_real_rig_is_not_connected_without_its_profile(app: QApplication, tmp_path) -> None:
+    view = CaptureStationView(tmp_path / "runs")
+    view.rig_choice.setCurrentIndex(1)
+    assert "PL-0533" in view.profile_label.text()
+    view.connect_button.click()
+    assert view.rig is None and "measured station profile" in view.device_status.text()
+    view.camera_choice.setCurrentIndex(1)
+    assert view.folder_edit.isEnabled()
+    view.rig_choice.setCurrentIndex(0)
+    view.connect_button.click()
+    assert view.rig is None and "photo folder" in view.device_status.text()
+
+
+def test_a_finished_run_is_imported_into_capture_inbox(monkeypatch, tmp_path: Path) -> None:
+    from tests.studio.test_build_station import station_package
+
+    package = station_package(tmp_path / "pkg", name="station-run")
+    app, window, inbox, builds = _window(monkeypatch, tmp_path, FakeBackend())
+    try:
+        station = window.route_stack.views[Route.CAPTURE_STATION]
+        assert isinstance(station, CaptureStationView)
+        station.package_ready.emit(str(package))
+        app.processEvents()
+        # the import auto-builds and follows to Build 3D Model, as for a file import
+        assert window.navigation.current_route in (Route.CAPTURE_INBOX, Route.RECONSTRUCTION)
+        assert [e.capture_mode for e in inbox.session.entries()] == ["station"]
+        _pump(app, lambda: builds.result is not None)  # let the auto-build end before closing
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_every_page_string_has_a_turkish_entry() -> None:
+    source = Path(capture_station_view.__file__).read_text("utf-8")
+    calls = {"tr", "QPushButton", "QLabel", "QGroupBox", "addItem", "addRow", "WrapLabel"}
+    calls |= {"setPlaceholderText"}
+    texts = {
+        node.args[0].value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) in calls
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+        and node.args[0].value
+    }
+    texts |= set(STATE_TEXT.values()) | {SAFETY_NOTE, REAL_RIG_OFF, REAL_RIG_PROFILE}
+    texts |= set(ROUTE_TEXT[Route.CAPTURE_STATION][:2])
+    assert texts - set(i18n.TURKISH) == set()

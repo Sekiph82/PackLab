@@ -204,8 +204,13 @@ def write_station_package(
     rig: Mapping[str, object] | None = None,
     run_log: Sequence[Mapping[str, object]] = (),
     masks: Mapping[str, bytes] | None = None,
+    allow_gaps: bool = False,
 ) -> Path:
     """Write the run as one PackScan package; refuses incomplete or out-of-order runs.
+
+    ``allow_gaps`` (the operator accepted a partial run, PL-0531) lets shots be missing when
+    the ``run_log`` records each one as ``shot_failed`` or ``shot_skipped``; the records stay
+    in recipe order and the PL-0530 build asks again before building.
 
     ``masks`` ({shot_id: PNG}) are object masks (8-bit grayscale, 255 object, 0 background,
     the photo's pixel size), written as derived payloads ``masks/<image stem>.png``; a
@@ -219,10 +224,24 @@ def write_station_package(
     if not _CAPTURE_ID.fullmatch(capture_id):
         raise StationPackageError("capture_id_invalid")
     planned = recipe.shots()
-    if [r.shot.shot_id for r in records] != [s.shot_id for s in planned[: len(records)]]:
-        raise StationPackageError("records_out_of_recipe_order")
-    if len(records) != len(planned):
-        raise StationPackageError("run_incomplete", f"{len(records)} of {len(planned)} shots")
+    taken = [r.shot.shot_id for r in records]
+    if allow_gaps:
+        order = [s.shot_id for s in planned if s.shot_id in set(taken)]
+        if taken != order or len(set(taken)) != len(taken) or not taken:
+            raise StationPackageError("records_out_of_recipe_order")
+        logged = {
+            str(entry.get("shot_id"))
+            for entry in run_log
+            if entry.get("event") in {"shot_failed", "shot_skipped"}
+        }
+        unexplained = [s.shot_id for s in planned if s.shot_id not in set(taken) | logged]
+        if unexplained:
+            raise StationPackageError("run_incomplete", f"{unexplained[0]} is not in the run log")
+    else:
+        if taken != [s.shot_id for s in planned[: len(records)]]:
+            raise StationPackageError("records_out_of_recipe_order")
+        if len(records) != len(planned):
+            raise StationPackageError("run_incomplete", f"{len(records)} of {len(planned)} shots")
     payloads: dict[str, bytes] = {}
     entries: list[dict[str, object]] = []
     photos: list[dict[str, object]] = []

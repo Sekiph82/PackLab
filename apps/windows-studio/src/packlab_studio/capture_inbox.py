@@ -666,8 +666,15 @@ class CaptureInboxView(QWidget):
         chosen = self._choose_file(self)
         if not chosen:
             return
+        self.import_path(Path(chosen))
+
+    def import_path(self, path: Path) -> None:
+        """Import one package file (the file dialog, or a Capture Station run)."""
+        session = self.session
+        if session is None:
+            return
         # ponytail: runs on the UI thread; move to JobManager if large packages stall the UI.
-        result = session.import_file(Path(chosen))
+        result = session.import_file(Path(path))
         detail = f" ({result.error_code})" if result.error_code else ""
         self.status_label.setText(f"Import {result.source_name}: {result.state}{detail}")
         self.refresh_inbox()
