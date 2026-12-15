@@ -30,9 +30,7 @@ class ShutdownCoordinator(QObject):
     state_changed = Signal(str)
     finished = Signal(object)
 
-    def __init__(
-        self, manager: JobManager, *, timeout_seconds: float = 2.0, poll_ms: int = 20
-    ) -> None:
+    def __init__(self, manager: JobManager, *, timeout_seconds: float = 2.0, poll_ms: int = 20) -> None:
         super().__init__()
         self.manager = manager
         self.timeout_seconds = max(0.05, timeout_seconds)
@@ -41,9 +39,7 @@ class ShutdownCoordinator(QObject):
         self._deadline = 0.0
         self._callback: Callable[[ShutdownResult], None] | None = None
 
-    def begin(
-        self, callback: Callable[[ShutdownResult], None] | None = None
-    ) -> ShutdownResult | None:
+    def begin(self, callback: Callable[[ShutdownResult], None] | None = None) -> ShutdownResult | None:
         if self.state is ShutdownState.CANCELLING:
             return None
         active = self.manager.active_jobs()
@@ -68,14 +64,8 @@ class ShutdownCoordinator(QObject):
     def _poll(self) -> None:
         active = self.manager.active_jobs()
         if not active:
-            errors = tuple(
-                job.error or job.message
-                for job in self.manager.jobs()
-                if job.state is JobState.FAILED
-            )
-            result = ShutdownResult(
-                ShutdownState.FAILED if errors else ShutdownState.COMPLETED, errors
-            )
+            errors = tuple(job.error or job.message for job in self.manager.jobs() if job.state is JobState.FAILED)
+            result = ShutdownResult(ShutdownState.FAILED if errors else ShutdownState.COMPLETED, errors)
             self._publish(result)
             return
         if time.monotonic() >= self._deadline:

@@ -240,7 +240,8 @@ class HistoryManager:
             "operations": operations,
         }
         lines = "".join(
-            json.dumps(item, sort_keys=True, separators=(",", ":")) + "\n" for item in operations
+            json.dumps(item, sort_keys=True, separators=(",", ":")) + "\n"
+            for item in operations
         )
         self._atomic_text(self.path, lines)
         self._atomic_json(self.cursor_path, {"cursor": cursor})

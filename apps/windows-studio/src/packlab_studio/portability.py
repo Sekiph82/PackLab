@@ -68,9 +68,7 @@ class PortabilityReport:
             },
         }
 
-    def classifications(
-        self, classification: PortabilityClassification
-    ) -> tuple[PortabilityFinding, ...]:
+    def classifications(self, classification: PortabilityClassification) -> tuple[PortabilityFinding, ...]:
         return tuple(item for item in self.findings if item.classification is classification)
 
 
@@ -105,9 +103,7 @@ class PortabilityScanner:
 
         metadata_path = layout.path("working", "project.json")
         try:
-            metadata = ProjectMetadata.from_dict(
-                json.loads(metadata_path.read_text(encoding="utf-8"))
-            )
+            metadata = ProjectMetadata.from_dict(json.loads(metadata_path.read_text(encoding="utf-8")))
             project_id = metadata.project_id
             integrity["project_metadata"] = "pass"
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -121,9 +117,7 @@ class PortabilityScanner:
         for area in ("working", "history", "recovery", "derived", "cache"):
             area_root = layout.path(area)
             for path in sorted(area_root.rglob("*.json")):
-                if path.is_symlink() and not self._is_within(
-                    path.resolve(), project_root.resolve()
-                ):
+                if path.is_symlink() and not self._is_within(path.resolve(), project_root.resolve()):
                     findings.append(
                         self._finding(
                             PortabilityClassification.UNSAFE_LINK,
@@ -231,26 +225,13 @@ class PortabilityScanner:
         if is_absolute:
             candidate = Path(value)
             if not candidate.exists():
-                classification = (
-                    PortabilityClassification.REQUIRED_MISSING
-                    if required
-                    else PortabilityClassification.EXTERNAL_PRESENT
-                )
-                findings.append(
-                    self._finding(
-                        classification, value, record=record, required=required, exists=False
-                    )
-                )
+                classification = PortabilityClassification.REQUIRED_MISSING if required else PortabilityClassification.EXTERNAL_PRESENT
+                findings.append(self._finding(classification, value, record=record, required=required, exists=False))
                 return
             resolved = candidate.resolve(strict=False)
             if self._is_within(resolved, project_root.resolve()):
                 self._record_project_path(
-                    resolved,
-                    project_root,
-                    record,
-                    findings,
-                    required=required,
-                    regenerable=regenerable,
+                    resolved, project_root, record, findings, required=required, regenerable=regenerable
                 )
             else:
                 findings.append(
@@ -267,22 +248,9 @@ class PortabilityScanner:
         try:
             safe = safe_relative_path(value)
             area = safe.parts[0]
-            if area not in {
-                "raw",
-                "working",
-                "derived",
-                "cache",
-                "temp",
-                "export",
-                "history",
-                "recovery",
-            }:
+            if area not in {"raw", "working", "derived", "cache", "temp", "export", "history", "recovery"}:
                 return
-            candidate = (
-                layout.path(area, Path(*safe.parts[1:]))
-                if len(safe.parts) > 1
-                else layout.path(area)
-            )
+            candidate = layout.path(area, Path(*safe.parts[1:])) if len(safe.parts) > 1 else layout.path(area)
         except ProjectLayoutError:
             findings.append(
                 self._finding(
@@ -294,9 +262,7 @@ class PortabilityScanner:
                 )
             )
             return
-        if candidate.is_symlink() and not self._is_within(
-            candidate.resolve(strict=False), project_root.resolve()
-        ):
+        if candidate.is_symlink() and not self._is_within(candidate.resolve(strict=False), project_root.resolve()):
             findings.append(
                 self._finding(
                     PortabilityClassification.UNSAFE_LINK,
@@ -309,12 +275,7 @@ class PortabilityScanner:
             )
         elif candidate.exists():
             self._record_project_path(
-                candidate,
-                project_root,
-                record,
-                findings,
-                required=required,
-                regenerable=regenerable,
+                candidate, project_root, record, findings, required=required, regenerable=regenerable
             )
         elif required:
             findings.append(
@@ -340,15 +301,7 @@ class PortabilityScanner:
         try:
             relative = candidate.resolve(strict=False).relative_to(project_root.resolve())
         except ValueError:
-            findings.append(
-                self._finding(
-                    PortabilityClassification.EXTERNAL_PRESENT,
-                    str(candidate),
-                    record=record,
-                    required=required,
-                    exists=True,
-                )
-            )
+            findings.append(self._finding(PortabilityClassification.EXTERNAL_PRESENT, str(candidate), record=record, required=required, exists=True))
             return
         area = relative.parts[0] if relative.parts else ""
         classification = (
@@ -357,19 +310,10 @@ class PortabilityScanner:
             else PortabilityClassification.PORTABLE_PROJECT_OWNED
         )
         findings.append(
-            self._finding(
-                classification,
-                str(relative),
-                record=record,
-                required=required,
-                exists=candidate.exists(),
-                symlink=candidate.is_symlink(),
-            )
+            self._finding(classification, str(relative), record=record, required=required, exists=candidate.exists(), symlink=candidate.is_symlink())
         )
 
-    def _check_json_integrity(
-        self, layout: ProjectLayout, area: str, name: str, integrity: dict[str, str]
-    ) -> None:
+    def _check_json_integrity(self, layout: ProjectLayout, area: str, name: str, integrity: dict[str, str]) -> None:
         target = layout.path(area, f"{name}.json")
         if not target.exists():
             integrity[name] = "pass"
@@ -386,25 +330,7 @@ class PortabilityScanner:
         if PortabilityScanner._SECRET_PATTERN.search(key):
             return False
         normalized = value.replace("\\", "/")
-        return (
-            key.lower() in PortabilityScanner._REFERENCE_KEYS
-            or normalized.startswith(
-                tuple(
-                    f"{area}/"
-                    for area in (
-                        "raw",
-                        "working",
-                        "derived",
-                        "cache",
-                        "temp",
-                        "export",
-                        "history",
-                        "recovery",
-                    )
-                )
-            )
-            or normalized.lower().endswith(PortabilityScanner._PATH_SUFFIXES)
-        )
+        return key.lower() in PortabilityScanner._REFERENCE_KEYS or normalized.startswith(tuple(f"{area}/" for area in ("raw", "working", "derived", "cache", "temp", "export", "history", "recovery"))) or normalized.lower().endswith(PortabilityScanner._PATH_SUFFIXES)
 
     @staticmethod
     def _finding(
@@ -417,9 +343,7 @@ class PortabilityScanner:
         symlink: bool = False,
     ) -> PortabilityFinding:
         digest = hashlib.sha256(reference.encode("utf-8", errors="replace")).hexdigest()[:16]
-        return PortabilityFinding(
-            classification, f"ref-{digest}", record, required, exists, symlink
-        )
+        return PortabilityFinding(classification, f"ref-{digest}", record, required, exists, symlink)
 
     @staticmethod
     def _is_within(candidate: Path, root: Path) -> bool:
