@@ -30,7 +30,13 @@ from PySide6.QtWidgets import (
 
 from .autosave import AutosaveService
 from .branding import application_icon, set_window_taskbar_identity
-from .build_model import BuildBackend, BuildModelController, BuildModelView, BuildResult
+from .build_model import (
+    BuildBackend,
+    BuildModelController,
+    BuildModelError,
+    BuildModelView,
+    BuildResult,
+)
 from .capture_inbox import CaptureInboxView
 from .design_workbench import DesignWorkbench
 from .diagnostics import DiagnosticBundle, DiagnosticsBundleService
@@ -745,6 +751,11 @@ class StudioMainWindow(QMainWindow):
         self.confirm_scan_delete: Callable[[str], bool] = lambda text: (
             QMessageBox.question(self, tr("Delete scan"), text) == QMessageBox.StandardButton.Yes
         )
+        # PL-0530: building a station run with missing or failed shots needs a yes.
+        self.confirm_partial_station: Callable[[str], bool] = lambda text: (
+            QMessageBox.question(self, tr("Build a partial station run"), text)
+            == QMessageBox.StandardButton.Yes
+        )
         self.scan_deleter = ScanDeleter(self.project_manager, lambda: inbox.session, self)
         self.scan_deleter.finished.connect(self._scan_deleted)
         builds.delete_requested.connect(self.delete_scan)
@@ -983,7 +994,16 @@ class StudioMainWindow(QMainWindow):
             return None
         self.ensure_project()
         try:
-            job_id = self.build_model.build(package, capture_id, package_sha256)
+            try:
+                job_id = self.build_model.build(package, capture_id, package_sha256)
+            except BuildModelError as error:
+                if error.code != "station_run_incomplete" or not self.confirm_partial_station(
+                    str(error)
+                ):
+                    raise
+                job_id = self.build_model.build(
+                    package, capture_id, package_sha256, accept_partial=True
+                )
         except Exception as error:
             self._inbox_note(f"Build model could not start: {error}")
             return None

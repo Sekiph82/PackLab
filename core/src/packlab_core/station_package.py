@@ -63,6 +63,13 @@ _RECIPE_KEYS = frozenset(
 )  # fmt: skip
 
 
+def _is_grayscale_png(data: bytes) -> bool:
+    """8-bit, colour type 0 (grayscale, no alpha, no palette) per the IHDR chunk."""
+    return (
+        data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR" and data[24:26] == b"\x08\x00"
+    )
+
+
 class StationPackageError(ValueError):
     def __init__(self, code: str, detail: str = "") -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
@@ -196,9 +203,19 @@ def write_station_package(
     target_height_mm: float | None = None,
     rig: Mapping[str, object] | None = None,
     run_log: Sequence[Mapping[str, object]] = (),
+    masks: Mapping[str, bytes] | None = None,
 ) -> Path:
-    """Write the run as one PackScan package; refuses incomplete or out-of-order runs."""
+    """Write the run as one PackScan package; refuses incomplete or out-of-order runs.
+
+    ``masks`` ({shot_id: PNG}) are object masks (8-bit grayscale, 255 object, 0 background,
+    the photo's pixel size), written as derived payloads ``masks/<image stem>.png``; a
+    station build needs one per photo (PL-0530).
+    """
     settings = dict(settings or {})
+    masks = dict(masks or {})
+    unknown = sorted(set(masks) - {r.shot.shot_id for r in records})
+    if unknown:
+        raise StationPackageError("mask_for_unknown_shot", unknown[0])
     if not _CAPTURE_ID.fullmatch(capture_id):
         raise StationPackageError("capture_id_invalid")
     planned = recipe.shots()
@@ -243,6 +260,23 @@ def write_station_package(
             }
         )
         width, height = size
+        mask = masks.get(record.shot.shot_id)
+        if mask is not None:
+            if not _is_grayscale_png(mask) or image_size(mask) != size:
+                raise StationPackageError("mask_invalid", record.shot.label)
+            mask_path = f"masks/{sequence:04d}_{record.shot.label}.png"
+            payloads[mask_path] = mask
+            entries.append(
+                {
+                    "path": mask_path,
+                    "kind": "mask",
+                    "required": False,
+                    "authority": "derived",
+                    "size_bytes": len(mask),
+                    "sha256": hashlib.sha256(mask).hexdigest(),
+                    "media_type": "image/png",
+                }
+            )
         shape = "landscape" if width > height else "portrait" if height > width else "square"
         photos.append(
             {

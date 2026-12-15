@@ -146,8 +146,11 @@ def build_import_report(
         photo_metadata_count=photo_count,
         capture_mode=str(capture_mode_value.get("mode", "unknown")),
         part_role=manifest_part_role(manifest) if "part_role" in manifest else None,
+        # PL-0530: a capture-station camera has make and lens, no OS version.
         device_summary={
-            key: str(device_value.get(key, "")) for key in ("platform", "model", "os_version")
+            key: str(device_value.get(key, ""))
+            for key in ("platform", "model", "os_version")
+            + (("make", "lens") if device_value.get("platform") == "camera" else ())
         },
         calibration_profile_reference=calibration_ref,
         calibration_status="available" if calibration_ref else "owner_required",
