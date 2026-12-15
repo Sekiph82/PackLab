@@ -9,6 +9,7 @@ move.is_moving, refresh(), disconnect() and Error subclasses with a ``reason``.
 from __future__ import annotations
 
 import enum
+import math
 import os
 import subprocess
 import sys
@@ -402,3 +403,25 @@ def test_turntable_not_idle_on_connect_is_refused_and_released() -> None:
     with pytest.raises(Exception, match="unit_not_idle_on_connect"):
         transport.open(1.0)
     assert sdk.devices[HEADONE].connected is False
+
+
+def test_lowest_unit_battery_is_read_and_a_low_one_stops_before_moving() -> None:
+    sdk = FakeSdk()
+    rig = connect_edelkrone_station(
+        head_mac=HEAD, jib_mac=JIB, headone_mac=HEADONE, sdk=sdk, env=ON
+    )
+    rig.arm._sleep = _no_sleep  # type: ignore[attr-defined]  # noqa: SLF001
+    rig.turntable._t._sleep = _no_sleep  # type: ignore[attr-defined]  # noqa: SLF001
+    assert rig.arm.read().battery_percent is None  # mains or not reported
+    sdk.devices[HEAD].status.battery_percent = 64.0
+    sdk.devices[JIB].status.battery_percent = 12.0
+    assert rig.arm.read().battery_percent == 12.0
+    sdk.devices[HEAD].status.battery_percent = float("nan")  # no usable reading: refused too
+    assert math.isnan(rig.arm.read().battery_percent)
+    rig.home()
+    plan = plan_station_run(owner_recipe(), SYNTHETIC, BOTTLE_3L)
+    with pytest.raises(RigError) as stopped:
+        rig.execute(plan.steps[0])
+    assert stopped.value.code == "battery_low" and rig.state is RigState.FAULT
+    for unit in (HEAD, JIB):  # stopped, never sent anywhere
+        assert all("stop" in call for call in sdk.devices[unit].move.calls)

@@ -33,6 +33,7 @@ first. The units also have a physical stop button; the primary E-stop stays the 
 from __future__ import annotations
 
 import importlib
+import math
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -216,6 +217,7 @@ class EdelkroneArm:
         head, jib = self._require()
         pose: dict[str, float | None] = {}
         moving = False
+        batteries: list[float] = []
         for device, axes in ((head, _HEAD_AXES), (jib, _JIB_AXES)):
             try:
                 device.refresh()
@@ -225,9 +227,21 @@ class EdelkroneArm:
             if not getattr(status, "position_is_trusted", False):
                 raise RigError("position_not_trusted")
             pose.update({axis: getattr(status.pose, axis, None) for axis in axes})
+            level = getattr(status, "battery_percent", None)  # SDK 0.1.6 status field
+            if isinstance(level, (int, float)) and not isinstance(level, bool):
+                batteries.append(float(level))
             moving = moving or device.move.is_moving is not False  # None: no reading yet
         return ArmReading(
-            moving=moving, pose=pose, layout=EDELKRONE_ARM_LAYOUT, modules_responding=True
+            moving=moving,
+            pose=pose,
+            layout=EDELKRONE_ARM_LAYOUT,
+            modules_responding=True,
+            # lowest unit; a NaN (min() would skip it by order) stays NaN and is refused
+            battery_percent=(
+                (math.nan if any(math.isnan(b) for b in batteries) else min(batteries))
+                if batteries
+                else None
+            ),
         )
 
     def stop(self) -> None:

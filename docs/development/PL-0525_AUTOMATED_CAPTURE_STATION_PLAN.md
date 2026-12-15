@@ -205,8 +205,9 @@ Rules kept from the existing code:
   jib) instead of a jib-under-head set; targets are split per unit; every unit is stopped
   before it is disconnected and stopped on connect if still moving (fake SDK tests only).
 - Deferred, not done: the manual-elevation fallback (no longer expected: the vendor says the
-  jib is SDK-controllable on its own); the hash-pinned optional lock (SDK 0.1.6 is downloaded; bleak and its winrt packages still need
-  a licence review); Studio does
+  jib is SDK-controllable on its own); the optional lock is now `tools/packaging/edelkrone-sdk-win-amd64-cp312.lock.txt`
+  (hash-pinned, licences reviewed 2026-12-16: edelkrone, bleak 3.1.0, winrt-* MIT; typing-extensions
+  PSF-2.0; bleak 3.1.0 with SDK 0.1.6 is still to be confirmed on the rig); Studio does
   not import the adapter yet (PL-0531 adds the page and its flag-off import test). HOME is the
   HeadONE's own pan 0, not a reference sensor; continuous targets add up over a run, so the
   next HOME unwinds several turns and approaches from the other side: check on the rig and add
@@ -361,8 +362,16 @@ Build; RAW kept beside it if the camera writes both).
     16 stops, textured cylinder on a textured platter, plain backdrop and table, priors =
     true centres + 8 mm noise); the numbers are in the PR. This is not physical accuracy:
     the priors are planned kinematics until PL-0533 measures the rig.
-- Still not done: masks in OpenMVS (dense stage); Mask Correction saving station masks back
-  to the project; the station run writing `shot_failed`/`shot_skipped` to its log
+- Masks in OpenMVS (follow-up slice): after `image_undistorter` the masks COLMAP used are
+  warped with the same camera model (OpenCV `initUndistortRectifyMap`, nearest neighbour, COLMAP's
+  +0.5 pixel centre) into `<image stem>.mask.png` and passed to DensifyPointCloud as
+  `--mask-path ... --ignore-mask-label 0` (OpenMVS 2.4.0 ignores the pixels equal to the label;
+  file name `<folder>/<stem>.mask.png` per its source). Against real COLMAP 4.2.1 undistorting the
+  same mask as a photo (OPENCV k1 -0.18, 1200x800 -> 900x579): 50 of 521,100 pixels differ, all
+  on the 1-pixel edge (COLMAP interpolates bilinearly). A mask that cannot be warped leaves the
+  dense stage unmasked, noted in its log. The made-mask digest is recorded with the
+  feature-extraction stage result in the run manifest.
+- Still not done: Mask Correction saving station masks back to the project; the station run writing `shot_failed`/`shot_skipped` to its log
   (PL-0532); real backdrop, camera and rig evidence (PL-0533/PL-0534).
 
 ### PL-0531 Studio "Capture Station" page
@@ -404,6 +413,35 @@ Build; RAW kept beside it if the camera writes both).
   keep the run resumable from the last good shot.
 - Run audit log (JSONL): command, target, reported position, settle time, photo hash.
 - Software half only; behaviour on the real rig is accepted in PL-0533/PL-0534.
+- As built (software half; `rig_backend.py`, `station_run.py`, `edelkrone_rig.py`, Studio):
+  - Faults injected in the simulator (`SimulatedArmFaults`: link drop, stuck moving, stall,
+    layout lost, low battery from move N, unit held by another program on connect;
+    turntable `SimulatedFaults`: jam) and the hot-folder camera (photo missing). Each motion
+    fault stops every unit, latches FAULT, marks the shot being worked on failed and keeps the
+    run resumable: Recover reconnects a lost link or layout, checks the jib swing, re-homes,
+    returns the jib and head to the last planned position and the run continues; the failed
+    shot is taken again. A camera refusal or missing photo fails that shot only (Retry).
+    A Recover that cannot read the arm, cannot reconnect or finds the jib swing unsafe latches
+    the rig (FAULT) again, so no caller can move it before the next checked Recover.
+  - Low battery: `ArmReading.battery_percent` (edelkrone SDK 0.1.6 `status.battery_percent`,
+    lowest unit; None on mains); no step starts below 20 % (`battery_low`). What a unit on an
+    adapter or LP-E6 dummy battery reports is checked on the rig (PL-0533).
+  - A unit held by another program: the SDK's `already_connected`/`not_found` reasons map to
+    `sdk_*` codes; the page tells the operator what to do for each fault code.
+  - Audit log: `<run>.audit.jsonl` beside the run folder: every runner event, every move
+    (unit, target, reported position, settle time, samples) and every photo (SHA-256, size).
+    The rig's own records (connect, stop, e-stop, fault, acknowledge, reset), the operator's
+    e-stop while nothing runs and the gaps written at Finish are in it too; each line is synced
+    to disk.
+    A write failure is shown and logged but does not stop the units mid-run.
+  - Stop: an e-stop or stop asked after the last step, or while rejoining, is still honoured
+    (V03 L1); a first ring shot from park is rejoined at park (V03 L2).
+  - Every screen: once a station is connected the status bar shows a red "Stop station" button
+    on every page, and the Pause key stops it from any page (Esc/Space on its own page).
+  - Physical stop: Studio Setup now says to feed every unit through one switched power strip
+    within reach, and to test the power cut (start a move, switch off, every unit stops)
+    before the first real run; no unattended run before that test. The test itself is the
+    owner's, on the real rig (PL-0533/PL-0534).
 
 ### PL-0533 Station calibration (needs the real rig)
 - Measure jib/head geometry into the station profile; teach the platter centre (camera over

@@ -73,7 +73,8 @@ from .i18n import tr
 from .wrap_label import WrapLabel
 
 SAFETY_NOTE = (
-    "The Emergency stop button (or Esc / Space on this page) is a software stop: the units "
+    "The Emergency stop button (or Esc / Space on this page, Pause on any page) is a software "
+    "stop: the units "
     "stop within about 1.3 s. The power switch of the rig is the real emergency stop; keep "
     "it within reach."
 )
@@ -85,6 +86,46 @@ REAL_RIG_PROFILE = (
     "The real rig needs its measured station profile (jib and head geometry, platter centre), "
     "made on the rig in PL-0533. Until then only the simulated station runs."
 )
+# PL-0532: what to do after a fault, by code (prefix for turntable_ and sdk_ codes).
+FAULT_HELP = {
+    "not_connected": "A unit's Bluetooth link was lost or the unit is off. Check its power and "
+    "distance; Recover connects it again.",
+    "sdk_not_found": "A unit was not found. Check that it is on and near the PC; Recover "
+    "connects it again.",
+    "sdk_timed_out": "A unit did not answer in time. Check its power and distance; Recover "
+    "connects it again.",
+    "sdk_already_connected": "Another program (the edelkrone app) holds a unit. Close it, then "
+    "Recover.",
+    "sdk_": "The edelkrone link reported an error. Check the units' power and distance, then "
+    "Recover.",
+    "position_not_trusted": "A unit no longer trusts its position (moved by hand or restarted). "
+    "Home it in the edelkrone app, close the app, then Recover.",
+    "arm_position_unknown": "The arm's position cannot be read. Check the jib and head are on "
+    "and connected, then Recover.",
+    "settle_timeout": "A unit did not finish its move in time. Check that nothing blocks it.",
+    "position_error": "A unit stopped away from its target (blocked or slipping). Check the "
+    "station.",
+    "layout_lost": "The units no longer form the expected set. Recover connects them again.",
+    "layout_refused": "The units no longer form the expected set. Recover connects them again.",
+    "battery_low": "A unit's battery is low. Change or charge it, or use the mains adapter, "
+    "then Recover.",
+    "turntable_": "The turntable stopped with a fault. Check the platter and the load, then "
+    "Recover.",
+    "transit_": "The arm is too far from its planned position to move back safely. Move it by "
+    "hand near the planned position (or park), then Recover.",
+}
+
+
+def fault_help(code: str) -> str:
+    """The operator's next step for a fault code: an exact entry first, then a prefix."""
+    if code in FAULT_HELP:
+        return FAULT_HELP[code]
+    for key, text in FAULT_HELP.items():
+        if key.endswith("_") and code.startswith(key):
+            return text
+    return ""
+
+
 STATE_TEXT = {
     RunState.READY: "Ready: connect, check the setup, then Home.",
     RunState.RUNNING: "Running",
@@ -104,6 +145,7 @@ CURRENT_COLOUR = QColor(255, 193, 7)
 
 class CaptureStationView(QWidget):
     package_ready = Signal(str)
+    station_connected = Signal(bool)  # the shell shows its station stop button on every page
     _changed = Signal()
 
     def __init__(self, runs_root: Path | None = None) -> None:
@@ -331,6 +373,7 @@ class CaptureStationView(QWidget):
                 camera=self.camera_choice.currentText()
             )
         )
+        self.station_connected.emit(True)
         self.check_setup()
 
     def check_setup(self) -> bool:
@@ -454,9 +497,8 @@ class CaptureStationView(QWidget):
         self._estop_pending = False
         self.rig.emergency_stop()  # idle: latch at once so nothing can start
         runner = self.runner
-        if runner is not None and runner.state not in {RunState.FINISHED, RunState.ESTOP}:
-            runner.state, runner.fault_code = RunState.ESTOP, "emergency_stop"
-            runner.log.append({"event": "emergency_stop", "code": "emergency_stop"})
+        if runner is not None:
+            runner.record_emergency_stop()  # logged and audited like any stop
         self._refresh()
 
     def recover(self) -> None:
@@ -574,7 +616,12 @@ class CaptureStationView(QWidget):
             and runner.done > 0
             and state in {RunState.COMPLETE, RunState.STOPPED}
         )
-        text = tr(STATE_TEXT[state]).format(code=runner.fault_code if runner else "")
+        code = runner.fault_code if runner else ""
+        if latched and not code and self.rig is not None:
+            code = self.rig.fault_code or ""
+        text = tr(STATE_TEXT[state]).format(code=code)
+        if latched and fault_help(code):
+            text += "\n" + tr(fault_help(code))
         if runner is not None:
             text += " - " + tr("{done} of {total} shots").format(
                 done=runner.done, total=len(runner.shots)
@@ -583,6 +630,10 @@ class CaptureStationView(QWidget):
                 text += " " + tr("(dry run, no photos)")
         if busy and self._estop_pending:
             text += "\n" + tr("Emergency stop requested: waiting for the current step to end.")
+        if runner is not None and runner.audit_error:
+            text += "\n" + tr("The audit log cannot be written ({error}); the run goes on.").format(
+                error=runner.audit_error
+            )
         if self._message:
             text += "\n" + self._message
         self.state_label.setText(text)
