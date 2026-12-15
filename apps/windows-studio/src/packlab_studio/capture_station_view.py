@@ -237,7 +237,7 @@ class CaptureStationView(QWidget):
             "QPushButton { background: #c62828; color: white; font-size: 18px; font-weight: bold; }"
         )
         self.estop_button.clicked.connect(self.emergency_stop)
-        run_layout.addWidget(self.estop_button)
+        layout.insertWidget(1, self.estop_button)  # top of the page: seen without scrolling
         for key in (Qt.Key.Key_Escape, Qt.Key.Key_Space):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)

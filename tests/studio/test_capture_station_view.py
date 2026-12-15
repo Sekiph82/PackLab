@@ -241,3 +241,9 @@ def test_package_records_the_devices_as_connected(app: QApplication, tmp_path: P
         )
     assert "edelkrone" not in text and "Some other camera" not in text
     assert "Simulated camera (SYNTHETIC)" in text
+
+
+def test_emergency_stop_is_at_the_top_of_the_page(app: QApplication, tmp_path: Path) -> None:
+    view = CaptureStationView(tmp_path / "runs")
+    layout = view.layout()
+    assert layout.itemAt(1).widget() is view.estop_button  # right under the safety note
