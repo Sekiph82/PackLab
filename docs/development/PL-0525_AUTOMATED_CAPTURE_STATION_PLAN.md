@@ -205,8 +205,9 @@ Rules kept from the existing code:
   jib) instead of a jib-under-head set; targets are split per unit; every unit is stopped
   before it is disconnected and stopped on connect if still moving (fake SDK tests only).
 - Deferred, not done: the manual-elevation fallback (no longer expected: the vendor says the
-  jib is SDK-controllable on its own); the hash-pinned optional lock (SDK 0.1.6 is downloaded; bleak and its winrt packages still need
-  a licence review); Studio does
+  jib is SDK-controllable on its own); the optional lock is now `tools/packaging/edelkrone-sdk-win-amd64-cp312.lock.txt`
+  (hash-pinned, licences reviewed 2026-12-16: edelkrone, bleak 3.1.0, winrt-* MIT; typing-extensions
+  PSF-2.0; bleak 3.1.0 with SDK 0.1.6 is still to be confirmed on the rig); Studio does
   not import the adapter yet (PL-0531 adds the page and its flag-off import test). HOME is the
   HeadONE's own pan 0, not a reference sensor; continuous targets add up over a run, so the
   next HOME unwinds several turns and approaches from the other side: check on the rig and add
@@ -328,8 +329,16 @@ Build; RAW kept beside it if the camera writes both).
     16 stops, textured cylinder on a textured platter, plain backdrop and table, priors =
     true centres + 8 mm noise); the numbers are in the PR. This is not physical accuracy:
     the priors are planned kinematics until PL-0533 measures the rig.
-- Still not done: masks in OpenMVS (dense stage); Mask Correction saving station masks back
-  to the project; the station run writing `shot_failed`/`shot_skipped` to its log
+- Masks in OpenMVS (follow-up slice): after `image_undistorter` the masks COLMAP used are
+  warped with the same camera model (OpenCV `initUndistortRectifyMap`, nearest neighbour, COLMAP's
+  +0.5 pixel centre) into `<image stem>.mask.png` and passed to DensifyPointCloud as
+  `--mask-path ... --ignore-mask-label 0` (OpenMVS 2.4.0 ignores the pixels equal to the label;
+  file name `<folder>/<stem>.mask.png` per its source). Against real COLMAP 4.2.1 undistorting the
+  same mask as a photo (OPENCV k1 -0.18, 1200x800 -> 900x579): 50 of 521,100 pixels differ, all
+  on the 1-pixel edge (COLMAP interpolates bilinearly). A mask that cannot be warped leaves the
+  dense stage unmasked, noted in its log. The made-mask digest is recorded with the
+  feature-extraction stage result in the run manifest.
+- Still not done: Mask Correction saving station masks back to the project; the station run writing `shot_failed`/`shot_skipped` to its log
   (PL-0532); real backdrop, camera and rig evidence (PL-0533/PL-0534).
 
 ### PL-0531 Studio "Capture Station" page

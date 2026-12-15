@@ -13,6 +13,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 from tests.studio.test_build_fast_preset import _context, _plan
 from tests.studio.test_build_model import FakeBackend, _import, _pump, _window
 
@@ -412,3 +413,54 @@ def test_station_priors_go_to_the_database_and_select_the_pose_prior_mapper(
     stages, plain_commands = _plan(monkeypatch, tmp_path / "plain", "fast", plain)
     stages["sparse-mapping"].execute(_context([]))
     assert plain_commands["sparse-mapping"][0][1] == "mapper"
+
+
+def _camera(path: Path, model_id: int, width: int, height: int, params: list[float]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = struct.pack("<Q", 1) + struct.pack("<iiQQ", 1, model_id, width, height)
+    path.write_bytes(data + struct.pack(f"<{len(params)}d", *params))
+
+
+def test_station_masks_reach_openmvs_densify(monkeypatch, tmp_path: Path) -> None:
+    names = _station_inputs(tmp_path, 3)
+    facts = _station_facts(names)
+    stages, commands = _plan(monkeypatch, tmp_path, "fast", facts)
+    _real_copy(monkeypatch)
+    stages["feature-extraction"].execute(_context(names))
+    out = tmp_path / "outputs"
+    images = sorted(path.name for path in (out / "colmap/images").glob("*"))
+    facts["sparse_model"] = out / "colmap/sparse/0"
+    _camera(out / "colmap/sparse/0/cameras.bin", 4, 600, 450, [480, 480, 300, 225, 0, 0, 0, 0])
+    _camera(out / "dense/sparse/cameras.bin", 1, 600, 450, [480, 480, 300, 225])
+    (out / "dense/images").mkdir(parents=True)
+    for name in images:
+        (out / "dense/images" / name).write_bytes(b"x")
+
+    def run(stage_id, planned, cancel):
+        commands[stage_id] = [tuple(args) for args, _cwd in planned]
+        if stage_id == "openmvs-conversion":
+            (out / "mvs/scene.mvs").write_bytes(b"x")
+            return ReconstructionStageResult(stage_id, StageStatus.SUCCEEDED, 0, 0.0, "", "")
+        return ReconstructionStageResult(stage_id, StageStatus.FAILED, 1, 0.0, "", "")
+
+    monkeypatch.setattr(build_model, "_run_commands", run)
+    converted = stages["openmvs-conversion"].execute(_context([]))
+    assert "3 station masks undistorted for OpenMVS" in converted.stage_result.stdout
+    masks = sorted(path.name for path in (out / "mvs/masks").glob("*"))
+    assert masks == sorted(f"{Path(name).stem}.mask.png" for name in images)
+    stages["dense-point-cloud"].execute(_context([]))
+    densify = commands["dense-point-cloud"][0]
+    assert densify[densify.index("--mask-path") + 1] == "masks"  # run in mvs/
+    assert densify[densify.index("--ignore-mask-label") + 1] == "0"
+    # a mask that cannot be warped stops the build (the record says the build is masked)
+    first = sorted((out / "colmap/masks").glob("*.png"))[0]
+    first.write_bytes(b"")
+    with pytest.raises(build_model.BuildModelError) as stopped:
+        stages["openmvs-conversion"].execute(_context([]))
+    assert stopped.value.code == "station_masks_required"
+    # a build without station masks densifies as before
+    plain = tmp_path / "plain"
+    plain_names = _station_inputs(plain, 2)
+    stages, plain_commands = _plan(monkeypatch, plain, "fast", {"station_rings": {}})
+    stages["dense-point-cloud"].execute(_context(plain_names))
+    assert "--mask-path" not in plain_commands["dense-point-cloud"][0]
