@@ -197,21 +197,21 @@ def test_the_warp_follows_colmaps_camera_model_pixel_by_pixel(tmp_path: Path) ->
     truth = cv2.resize(truth, (600, 400), interpolation=cv2.INTER_NEAREST)  # 10 px blocks
     write_mask_png(truth, tmp_path / "a.jpg.png")
     old = [520.0, 505.0, 296.0, 207.0, -0.21, 0.04, 0.002, -0.003]
-    new = [400.0, 400.0, 260.0, 170.0]
+    new = [200.0, 200.0, 130.0, 85.0]  # 2.6x smaller: a missing +0.5 moves ~0.8 px
     _cameras_bin(tmp_path / "s/cameras.bin", 4, 600, 400, old)
-    _cameras_bin(tmp_path / "d/cameras.bin", 1, 520, 340, new)
+    _cameras_bin(tmp_path / "d/cameras.bin", 1, 260, 170, new)
     undistort_masks(
         tmp_path / "s/cameras.bin", tmp_path / "d/cameras.bin", tmp_path, ["a.jpg"], tmp_path
     )
     out = cv2.imread(str(tmp_path / "a.mask.png"), cv2.IMREAD_UNCHANGED)
-    assert out.shape == (340, 520)
+    assert out.shape == (170, 260)
     checked = 0
-    for y, x in zip(rng.integers(0, 340, 3000), rng.integers(0, 520, 3000), strict=True):
+    for y, x in zip(rng.integers(0, 170, 3000), rng.integers(0, 260, 3000), strict=True):
         sx, sy = _colmap_to_source(float(x), float(y), new, old)
         if not (1 <= sx < 598 and 1 <= sy < 398):
             continue
         # away from a block edge the nearest source pixel decides the label
-        if abs(sx - round(sx / 10) * 10 + 0.5) < 1.5 or abs(sy - round(sy / 10) * 10 + 0.5) < 1.5:
+        if abs(sx - round(sx / 10) * 10 + 0.5) < 0.5 or abs(sy - round(sy / 10) * 10 + 0.5) < 0.5:
             continue
         assert out[y, x] == truth[int(round(sy)), int(round(sx))], (x, y, sx, sy)
         checked += 1
