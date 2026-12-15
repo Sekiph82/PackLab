@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QPoint, QSettings, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QActionGroup, QCloseEvent, QGuiApplication, QKeySequence
+from PySide6.QtGui import QActionGroup, QCloseEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -774,6 +774,21 @@ class StudioMainWindow(QMainWindow):
                 inbox.import_path(Path(path))
 
             station.package_ready.connect(receive_station_run)
+            # PL-0532: a station stop reachable from every page while a station is connected
+            stop = QPushButton(tr("Stop station"))
+            stop.setObjectName("packlab.station-stop")
+            stop.setToolTip(tr("Emergency stop of the capture station (Pause key on any page)."))
+            stop.setStyleSheet(
+                "QPushButton { background: #c62828; color: white; font-weight: bold; }"
+            )
+            stop.setVisible(False)
+            stop.clicked.connect(station.emergency_stop)
+            self.statusBar().addPermanentWidget(stop)
+            station.station_connected.connect(stop.setVisible)
+            pause_key = QShortcut(QKeySequence(Qt.Key.Key_Pause), self)
+            pause_key.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            pause_key.activated.connect(station.emergency_stop)
+            self.station_stop_button = stop
         # Auto-build after an import: the page only follows when the owner is on the
         # import/build pages; a phone transfer must not pull them off Measure & Design.
         inbox.scan_imported.connect(

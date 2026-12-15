@@ -216,6 +216,7 @@ class EdelkroneArm:
         head, jib = self._require()
         pose: dict[str, float | None] = {}
         moving = False
+        batteries: list[float] = []
         for device, axes in ((head, _HEAD_AXES), (jib, _JIB_AXES)):
             try:
                 device.refresh()
@@ -225,9 +226,16 @@ class EdelkroneArm:
             if not getattr(status, "position_is_trusted", False):
                 raise RigError("position_not_trusted")
             pose.update({axis: getattr(status.pose, axis, None) for axis in axes})
+            level = getattr(status, "battery_percent", None)  # SDK 0.1.6 status field
+            if isinstance(level, (int, float)) and not isinstance(level, bool):
+                batteries.append(float(level))
             moving = moving or device.move.is_moving is not False  # None: no reading yet
         return ArmReading(
-            moving=moving, pose=pose, layout=EDELKRONE_ARM_LAYOUT, modules_responding=True
+            moving=moving,
+            pose=pose,
+            layout=EDELKRONE_ARM_LAYOUT,
+            modules_responding=True,
+            battery_percent=min(batteries) if batteries else None,
         )
 
     def stop(self) -> None:

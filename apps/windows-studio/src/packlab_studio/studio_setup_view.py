@@ -131,6 +131,12 @@ CONNECTIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     ("camera", "Camera", "Head", "edelkrone shutter cable (backup trigger)."),
     ("all", "Lights", "Mains power", "Not connected to the PC."),
+    (
+        "all",
+        "Rig units",
+        "One switched power strip",
+        "Within the operator's reach; switching it off is the emergency stop.",
+    ),
 )
 
 STEPS: tuple[tuple[str, str], ...] = (
@@ -153,7 +159,17 @@ STEPS: tuple[tuple[str, str], ...] = (
     ("all", "Measure the rig (pivot height, arm length, distance to the platter) once."),
     ("all", "Put the A4 scale mat on the turntable for scale."),
     ("all", "Take a test shot and check focus, exposure and background."),
-    ("all", "Start the 81-shot run on the Capture Station page (coming in a later version)."),
+    (
+        "all",
+        "Feed every unit through one switched power strip (adapters or Power Module, no "
+        "batteries) within the operator's reach.",
+    ),
+    (
+        "all",
+        "Test the power cut before the first real run: start a move, switch the strip off; "
+        "every unit must stop. No unattended run before this test.",
+    ),
+    ("all", "Start the 81-shot run on the Capture Station page."),
 )
 
 KINDS = (("iPhone", "iphone"), ("Camera", "camera"))
