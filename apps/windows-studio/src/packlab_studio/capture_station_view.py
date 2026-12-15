@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -130,7 +131,7 @@ class CaptureStationView(QWidget):
 
         layout = QVBoxLayout(self)
         layout.addWidget(WrapLabel(SAFETY_NOTE))
-        top = QHBoxLayout()
+        top = QVBoxLayout()  # stacked: the page must fit 1280 x 720 (TR texts are longer)
         layout.addLayout(top)
 
         devices = QGroupBox("Devices")
@@ -144,6 +145,11 @@ class CaptureStationView(QWidget):
         self.camera_choice.addItem("Simulated camera (SYNTHETIC pictures)", "simulated")
         self.camera_choice.addItem("Camera through digiCamControl (photo folder)", "hot-folder")
         self.camera_choice.currentIndexChanged.connect(lambda _i: self._refresh())
+        for combo in (self.rig_choice, self.camera_choice):
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(24)
         form.addRow("Camera", self.camera_choice)
         folder_row = QHBoxLayout()
         self.folder_edit = QLineEdit()
@@ -178,13 +184,13 @@ class CaptureStationView(QWidget):
         self.radius_spin.setSuffix(" mm")
         setup_form.addRow("Product height (approximate)", self.height_spin)
         setup_form.addRow("Product radius (approximate)", self.radius_spin)
-        self.profile_label = QLabel("")
+        self.profile_label = WrapLabel("")
         setup_form.addRow("Station profile", self.profile_label)
         recipe = owner_recipe()
         self.recipe = recipe
         setup_form.addRow(
             "Recipe",
-            QLabel(
+            WrapLabel(
                 f"{len(recipe.elevations_deg)} x {recipe.stops_per_ring} + 1 = "
                 f"{recipe.shot_count} {tr('shots')}"
             ),
@@ -198,7 +204,7 @@ class CaptureStationView(QWidget):
 
         run = QGroupBox("Run")
         run_layout = QVBoxLayout(run)
-        buttons = QHBoxLayout()
+        buttons = QGridLayout()  # three rows of three
         self.home_button = QPushButton("Home")
         self.dry_button = QPushButton("Dry run")
         self.start_button = QPushButton("Start")
@@ -208,19 +214,21 @@ class CaptureStationView(QWidget):
         self.recover_button = QPushButton("Recover")
         self.retry_button = QPushButton("Retry failed shot")
         self.finish_button = QPushButton("Finish to Capture Inbox")
-        for button, handler in (
-            (self.home_button, self.home),
-            (self.dry_button, lambda: self.start(dry_run=True)),
-            (self.start_button, lambda: self.start(dry_run=False)),
-            (self.pause_button, self.pause),
-            (self.resume_button, self.resume),
-            (self.stop_button, self.stop),
-            (self.recover_button, self.recover),
-            (self.retry_button, self.retry),
-            (self.finish_button, self.finish),
+        for index, (button, handler) in enumerate(
+            (
+                (self.home_button, self.home),
+                (self.dry_button, lambda: self.start(dry_run=True)),
+                (self.start_button, lambda: self.start(dry_run=False)),
+                (self.pause_button, self.pause),
+                (self.resume_button, self.resume),
+                (self.stop_button, self.stop),
+                (self.recover_button, self.recover),
+                (self.retry_button, self.retry),
+                (self.finish_button, self.finish),
+            )
         ):
             button.clicked.connect(handler)
-            buttons.addWidget(button)
+            buttons.addWidget(button, index // 3, index % 3)
         run_layout.addLayout(buttons)
         self.estop_button = QPushButton("EMERGENCY STOP")
         self.estop_button.setObjectName("packlab.capture_station.estop")
