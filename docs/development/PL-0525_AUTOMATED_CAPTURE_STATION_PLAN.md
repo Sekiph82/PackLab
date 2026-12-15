@@ -344,6 +344,22 @@ Build; RAW kept beside it if the camera writes both).
 - Long-running work in a JobManager job; UI never blocks; every string in i18n (TR/EN), with a
   test that every new UI string has a Turkish entry.
 - Owner real-app check (screenshots) is part of acceptance.
+- As built (`station_run.py`, `capture_station_view.py`):
+  - `StationRunner` drives a `StationRig` and a camera through a `KinematicPlan`: home (jib at
+    park), run with pause/stop between steps, a latched emergency stop (checked first; cleared
+    only by `recover`, which acknowledges, resets and re-homes), per-shot state, retry of a
+    failed shot (transit-checked from the current jib position), and finish to a station
+    package. A dry run moves without a camera and cannot be finished.
+  - Gaps: a stopped or partly failed run may be finished only after the operator agrees; the
+    package lists each missing shot as `shot_failed`/`shot_skipped` in its run log and must
+    keep recipe order (`write_station_package(allow_gaps=True)`); the build still sees it as
+    partial and asks again (PL-0530).
+  - The page runs the work on a background thread (not JobManager: one run at a time, its
+    own stop paths) and repaints from a Qt signal. Only the simulated station (SYNTHETIC rig
+    profile) connects; the edelkrone rig stays off until its measured profile exists
+    (PL-0533). Camera: simulated, or digiCamControl's photo folder. Esc/Space and the red
+    button latch the e-stop at once when idle. Closing Studio stops the units.
+  - Finish hands the package to Capture Inbox (`CaptureInboxView.import_path`).
 
 ### PL-0532 Safety and fault handling
 - Software e-stop on every screen state. It is not instantaneous (SDK `stop()` about 0.6-1.3 s

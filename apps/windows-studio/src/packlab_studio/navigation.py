@@ -47,6 +47,7 @@ from packlab_core.subprocess_runner import NO_WINDOW
 from .appearance import APPEARANCES
 from .build_model import DEFAULT_BUILD_QUALITY, SUPPORTED_COLMAP_VERSIONS, BuildModelView
 from .capture_inbox import CaptureInboxView
+from .capture_station_view import CaptureStationView
 from .design_library_view import DesignLibraryView
 from .design_workbench import DesignWorkbench
 from .engine_config import discover_engines
@@ -83,6 +84,7 @@ class Route(StrEnum):
     WAREHOUSE = "warehouse"
     DESIGN_LIBRARY = "design-library"
     STUDIO_SETUP = "studio-setup"
+    CAPTURE_STATION = "capture-station"
 
 
 # Navigation label / page title, one-line plain-language description, standard Qt icon.
@@ -96,6 +98,11 @@ ROUTE_TEXT: dict[Route, tuple[str, str, QStyle.StandardPixmap]] = {
         "Studio Setup",
         "What to buy, how it connects and how to set up the automatic photo station.",
         QStyle.StandardPixmap.SP_FileDialogInfoView,
+    ),
+    Route.CAPTURE_STATION: (
+        "Capture Station",
+        "Run the automatic photo station: connect, check, take the 81 photos, send to Capture Inbox.",
+        QStyle.StandardPixmap.SP_MediaPlay,
     ),
     Route.CAPTURE_INBOX: (
         "Capture Inbox",
@@ -176,6 +183,7 @@ NAVIGATION_GROUPS: tuple[tuple[str, tuple[Route, ...]], ...] = (
         "Scan",
         (
             Route.STUDIO_SETUP,
+            Route.CAPTURE_STATION,
             Route.CAPTURE_INBOX,
             Route.RECONSTRUCTION,
             Route.MODEL_VIEWER,
@@ -638,6 +646,7 @@ ROUTE_FACTORIES: dict[Route, RouteFactory] = {
     ),
     Route.SHIPPING_CASE: lambda s: ShippingCaseView(s.get("case_destination_provider")),
     Route.STUDIO_SETUP: lambda s: StudioSetupView(),
+    Route.CAPTURE_STATION: lambda s: CaptureStationView(s.get("station_runs_root")),
     Route.PACK_SUSTAINABILITY: lambda s: PackSustainabilityView(
         s.get("sustainability_save_provider"), s.get("sustainability_open_provider")
     ),

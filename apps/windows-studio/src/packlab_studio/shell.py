@@ -39,6 +39,7 @@ from .build_model import (
     BuildResult,
 )
 from .capture_inbox import CaptureInboxView
+from .capture_station_view import CaptureStationView
 from .design_workbench import DesignWorkbench
 from .diagnostics import DiagnosticBundle, DiagnosticsBundleService
 from .engineering_export import (
@@ -291,6 +292,9 @@ class StudioMainWindow(QMainWindow):
             job_manager=self.job_manager,
             # beside the diagnostics folder: tests with a temp diagnostics root stay isolated
             warehouse_data_root=None if diagnostics_root is None else Path(diagnostics_root).parent,
+            station_runs_root=None
+            if diagnostics_root is None
+            else Path(diagnostics_root).parent / "station-runs",
         )
         # PL-0505: the warehouse sync state stays visible on every page
         self.sync_indicator = QLabel("")
@@ -761,6 +765,15 @@ class StudioMainWindow(QMainWindow):
         )
         settings.concurrent_builds.valueChanged.connect(self.build_model.set_max_concurrent)
         inbox.build_requested.connect(self.start_build)
+        # PL-0531: a finished Capture Station run goes to Capture Inbox like an imported file
+        station = self.route_stack.views.get(Route.CAPTURE_STATION)
+        if isinstance(station, CaptureStationView):
+
+            def receive_station_run(path: str) -> None:
+                self.navigation.navigate(Route.CAPTURE_INBOX)
+                inbox.import_path(Path(path))
+
+            station.package_ready.connect(receive_station_run)
         # Auto-build after an import: the page only follows when the owner is on the
         # import/build pages; a phone transfer must not pull them off Measure & Design.
         inbox.scan_imported.connect(
@@ -1370,6 +1383,9 @@ class StudioMainWindow(QMainWindow):
         capture_inbox = self.route_stack.views[Route.CAPTURE_INBOX]
         if isinstance(capture_inbox, CaptureInboxView):
             capture_inbox.shutdown()
+        station = self.route_stack.views.get(Route.CAPTURE_STATION)
+        if isinstance(station, CaptureStationView):
+            station.shutdown()  # never leave a unit moving
         warehouse = self.route_stack.views.get(Route.WAREHOUSE)
         if isinstance(warehouse, WarehouseView):
             warehouse.mark_closed()  # stops in the background; a late sign-in is ignored

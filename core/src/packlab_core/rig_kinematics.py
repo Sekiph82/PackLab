@@ -337,6 +337,9 @@ def _check_transit(
             raise RigKinematicsError("transit_camera_too_low", label)
 
 
+check_transit = _check_transit  # public: a retake moves the jib outside the plan order
+
+
 @dataclass(frozen=True, slots=True)
 class KinematicPlan:
     recipe: StationRecipe
@@ -414,6 +417,7 @@ __all__ = [
     "ProductEnvelope",
     "RigKinematicsError",
     "StationGeometry",
+    "check_transit",
     "forward",
     "plan_station_run",
     "solve_shot",
