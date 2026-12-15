@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .appearance import status_color
 from .build_model import MainThreadInvoker, _MainThreadJobs, successful_builds
 from .capture_inbox import counted_role, local_time
 from .i18n import tr
@@ -275,7 +276,7 @@ def confirm_dialog(parent: QWidget | None, text: str) -> QDialog:
     )
     warning.setObjectName("packlab.scene.confirm_warning")
     warning.setWordWrap(True)
-    warning.setStyleSheet("color: #b00020; font-weight: bold;")
+    warning.setStyleSheet(f"color: {status_color('error').name()}; font-weight: bold;")
     layout.addWidget(warning)
     body = QLabel(text)
     body.setWordWrap(True)

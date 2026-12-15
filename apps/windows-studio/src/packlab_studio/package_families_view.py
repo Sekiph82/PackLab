@@ -37,6 +37,7 @@ from packlab_core.design_model import FeatureKind
 from packlab_core.oval_section_fit import SLICE_COUNT
 
 from . import package_families as pf
+from .appearance import on_paper
 from .closure_workflow import ClosureWorkflowController
 from .engineering_export import DesignModelExportSource
 from .i18n import tr
@@ -706,7 +707,7 @@ class PackageFamiliesView(QWidget):
             self._adopt(updated)
             pixmap = QPixmap(chosen)
             if not pixmap.isNull():
-                self.artwork_preview.setPixmap(pixmap.scaledToWidth(220))
+                self.artwork_preview.setPixmap(on_paper(pixmap.scaledToWidth(220)))
             asset = updated.extra["artwork"]["asset"]
             return (
                 f"artwork {str(asset.get('content_sha256', ''))[:12]}… pinned to the front panel "

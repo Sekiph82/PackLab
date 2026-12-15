@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QSize, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -42,6 +44,7 @@ from packlab_core.engine_probe import (
 )
 from packlab_core.subprocess_runner import NO_WINDOW
 
+from .appearance import APPEARANCES
 from .build_model import DEFAULT_BUILD_QUALITY, SUPPORTED_COLMAP_VERSIONS, BuildModelView
 from .capture_inbox import CaptureInboxView
 from .design_library_view import DesignLibraryView
@@ -425,9 +428,14 @@ class SettingsView(QWidget):
         self.language.setCurrentIndex(self.language.findData(language()))
         self.language_note = WrapLabel("", self)
         self.language_note.setObjectName("packlab.settings.language-note")
+        self.appearance = QComboBox(self)
+        self.appearance.setObjectName("packlab.settings.appearance")
+        for key, label in APPEARANCES.items():
+            self.appearance.addItem(label, key)
         language_form = QFormLayout()
         language_form.addRow(tr("Language"), self.language)
         language_form.addRow(self.language_note)
+        language_form.addRow("Appearance", self.appearance)
         language_form.addRow("Model builds at the same time", self.concurrent_builds)
         language_form.addRow("Build quality", self.build_quality)
         layout = QVBoxLayout(self)
@@ -486,6 +494,7 @@ class NavigationPanel(QWidget):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.list.setSpacing(2)
+        self.list.setItemDelegate(_HeadingDelegate(self.list))
         style = self.style()
         heading_font = QFont(self.list.font())
         heading_font.setPointSizeF(heading_font.pointSizeF() * 0.85)
@@ -497,13 +506,12 @@ class NavigationPanel(QWidget):
             heading = QListWidgetItem(text.upper())
             heading.setFlags(Qt.ItemFlag.NoItemFlags)  # a label: not selectable, no route
             heading.setFont(heading_font)
-            heading.setForeground(self.palette().placeholderText())
             self.list.addItem(heading)
             for route in routes:
                 title, description, icon = ROUTE_TEXT[route]
                 item = QListWidgetItem(style.standardIcon(icon), tr(title))
                 item.setToolTip(tr(description))
-                item.setData(0x0100, route.value)
+                item.setData(Qt.ItemDataRole.UserRole, route.value)
                 self.list.addItem(item)
         self.list.currentItemChanged.connect(self._on_item_changed)
         # screen readers and UI Automation select an item without making it current
@@ -548,13 +556,13 @@ class NavigationPanel(QWidget):
 
     def item_for(self, route: Route) -> QListWidgetItem:
         for index in range(self.list.count()):
-            if self.list.item(index).data(0x0100) == route.value:
+            if self.list.item(index).data(Qt.ItemDataRole.UserRole) == route.value:
                 return self.list.item(index)
         raise KeyError(route)
 
     def select_route(self, route: Route) -> None:
         for index in range(self.list.count()):
-            if self.list.item(index).data(0x0100) == route.value:
+            if self.list.item(index).data(Qt.ItemDataRole.UserRole) == route.value:
                 self.list.setCurrentRow(index)
                 return
 
@@ -562,13 +570,32 @@ class NavigationPanel(QWidget):
         self, current: QListWidgetItem | None, _previous: QListWidgetItem | None
     ) -> None:
         if current is not None:
-            self.route_requested.emit(str(current.data(0x0100)))
+            self.route_requested.emit(str(current.data(Qt.ItemDataRole.UserRole)))
 
     def _on_selection_changed(self) -> None:
         selected = self.list.selectedItems()
         if len(selected) == 1 and selected[0] is not self.list.currentItem():
-            if selected[0].data(0x0100) is not None:  # a page, never a group heading
+            if (
+                selected[0].data(Qt.ItemDataRole.UserRole) is not None
+            ):  # a page, never a group heading
                 self.list.setCurrentItem(selected[0])
+
+
+class _HeadingDelegate(QStyledItemDelegate):
+    """Draws group headings in the live palette's secondary text colour (PL-0538).
+
+    Headings have no item flags, so Qt would paint them as disabled text, which is nearly
+    invisible on a dark background; a fixed foreground brush would not follow a light/dark
+    switch either.
+    """
+
+    def initStyleOption(self, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
+        super().initStyleOption(option, index)
+        if index.data(Qt.ItemDataRole.UserRole) is None:  # a group heading, not a page
+            option.state |= QStyle.StateFlag.State_Enabled
+            colour = option.palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText)
+            colour.setAlphaF(0.7)
+            option.palette.setColor(QPalette.ColorRole.Text, colour)
 
 
 RouteFactory = Callable[[dict[str, Any]], QWidget]
