@@ -32,3 +32,20 @@
 
 ## Acceptance note
 The code review of PL-0531 is PASS_WITH_FOLLOWUPS (L1 and L2 can go to PL-0532). The task still needs the owner's real-app check per TASKS. All runs here are SYNTHETIC/simulated; no hardware evidence is claimed. This file is not committed by me.
+
+## V03 addendum - delta dbf914c4..3d25701a (reviewer, 2026-12-15)
+- Verdict for the delta: **PASS** (layout and wording only; no behaviour or safety regression). Overall PL-0531 code review stays **PASS_WITH_FOLLOWUPS** (L1 and L2 above).
+- Commits: b8aca0fd (TASKS entry and V03 file; PL-0531 stays `[ ]`), 973041e7 (fit 1280x720), 3d25701a (EMERGENCY STOP at the top).
+- Tests run by me at 3d25701a: `tests/studio/test_capture_station_view.py`, `tests/core/test_station_run.py`, `tests/studio/test_studio_visual_polish.py::test_every_page_fits_1280x720_without_horizontal_overflow`: **23 passed in 46.5 s**. Basetemp deleted. I did not check the CI result myself; the coordinator reports it green.
+- Behaviour:
+  - The nine run buttons keep the same handlers in the same order (only `addWidget(button, index // 3, index % 3)` changed). The enable logic in `_refresh` is untouched.
+  - The Devices/Setup stacking, the combo size policy and `QLabel` -> `WrapLabel` for the profile and recipe labels are presentation only.
+  - No change in `station_run.py` or the core.
+- Safety:
+  - The e-stop button is still a child of the page, wired to `emergency_stop` with the same style. It now sits at layout index 1, right under the safety note, so it is visible without scrolling at 1280x720. That is an improvement over its previous place below the run buttons.
+  - The Esc/Space shortcuts are still on the page (`WidgetWithChildrenShortcut`, parent `self`), so the move out of the Run group does not change their reach.
+  - New test `test_emergency_stop_is_at_the_top_of_the_page` pins the position.
+- TR texts:
+  - "Finish to Capture Inbox" -> "Bitir, Inbox'a gönder" ("Finish, send to Inbox"): the same meaning. Other TR texts on this page keep "Capture Inbox", but the page name is clear in context. OK.
+  - "Retry failed shot" -> "Çekimi yinele" ("Retry the shot"): this drops "failed". It is acceptable because the button is enabled only when a failed shot exists and only re-takes the selected failed shot. Optional: "Hatalı çekimi yinele" if it still fits.
+- Info: the button grid puts EMERGENCY STOP apart from Stop/Pause. This is intended; the red button is the single e-stop affordance.

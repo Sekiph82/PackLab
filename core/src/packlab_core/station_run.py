@@ -17,12 +17,20 @@ photo with a PL-0528 ``CameraBackend``. It is what the Studio "Capture Station" 
   ``shot_failed``, shots never reached ``shot_skipped``; a package with gaps is written only
   when the operator accepts them (``accept_gaps``), and the PL-0530 build asks again.
 
+PL-0532: a rig fault or e-stop stops every unit, marks the shot being worked on failed (it
+is taken again when the run continues) and keeps the run resumable from the last good shot;
+``recover`` reconnects a lost link first. Every event, move (target, reported position,
+settle time) and photo (SHA-256) is appended to a JSONL audit log beside the run folder
+(``<run>.audit.jsonl``).
+
 Software only: proven on the simulated arm, turntable and FakeCamera, not on the real rig
 (PL-0533/PL-0534). The software e-stop is not the primary safety; the rig's power cut is.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -35,6 +43,7 @@ from packlab_core.rig_backend import RigError, RigState, SimulatedArm, StationRi
 from packlab_core.rig_kinematics import (
     KinematicPlan,
     MotionStep,
+    RigKinematicsError,
     StationGeometry,
     check_transit,
 )
@@ -131,17 +140,76 @@ class StationRunner:
     _stop: threading.Event = field(default_factory=threading.Event)
     _estop: threading.Event = field(default_factory=threading.Event)
     _joints: dict[str, float] = field(default_factory=dict)
+    audit_path: Path | None = None  # default: <run_dir>.audit.jsonl (the run folder stays empty)
+    audit_error: str = ""
     _rejoin: tuple[MotionStep, ...] = ()  # set by recover, run first on resume
+    _rig_seen: int = 0  # rig log records already in the audit log
 
     def __post_init__(self) -> None:
         if self.camera is None and not self.dry_run:
             raise StationRunError("camera_required")
         self.shots = [ShotProgress(pose.shot) for pose in self.plan.poses]
+        if self.audit_path is None:
+            self.audit_path = self.run_dir.with_name(self.run_dir.name + ".audit.jsonl")
+        rig_log = getattr(self.rig, "log", None)  # audit the rig's records from here on
+        self._rig_seen = len(rig_log) if isinstance(rig_log, list) else 0
 
     # -- helpers ---------------------------------------------------------------------
     def _event(self, event: str, **detail: object) -> None:
-        self.log.append({"event": event, "at": round(self.clock(), 3), **detail})
+        entry = {"event": event, "at": round(self.clock(), 3), **detail}
+        self._audit_rig()
+        self.log.append(entry)
+        self._audit(entry)
         self._changed()
+
+    def _audit_rig(self) -> None:
+        """The rig's own records (connect, stop, fault, acknowledge, reset) since the last.
+
+        Its move records are left out: each move is audited with its timing by the runner.
+        """
+        log = getattr(self.rig, "log", None)
+        if not isinstance(log, list):
+            return
+        at = round(self.clock(), 3)
+        for record in log[self._rig_seen :]:
+            if record.get("event") == "move":
+                continue
+            self._audit({**record, "event": f"rig_{record.get('event')}", "at": at})
+        self._rig_seen = len(log)
+
+    def record_emergency_stop(self) -> None:
+        """The operator latched the rig while nothing ran (page, status bar or Pause key)."""
+        if self.state in {RunState.FINISHED, RunState.ESTOP}:
+            return
+        self.state, self.fault_code = RunState.ESTOP, "emergency_stop"
+        self._event("emergency_stop", code="emergency_stop", step=self._cursor, shot_id=None)
+
+    def _audit(self, entry: Mapping[str, object]) -> None:
+        """Append one JSON line; a write failure is kept (shown, logged) but stops nothing."""
+        assert self.audit_path is not None
+        try:
+            self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.audit_path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(json.dumps(dict(entry), sort_keys=True, default=str) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())  # a power cut (the e-stop) must not lose the line
+        except OSError as error:
+            if not self.audit_error:
+                self.audit_error = type(error).__name__
+                self.log.append({"event": "audit_write_failed", "error": self.audit_error})
+
+    def _audit_move(self, step: MotionStep, result: object) -> None:
+        self._audit(
+            {
+                "event": "move",
+                "at": round(self.clock(), 3),
+                "unit": step.unit,
+                "target": dict(step.target),
+                "reported": dict(getattr(result, "reported", {})),
+                "settle_s": round(float(getattr(result, "elapsed_s", 0.0)), 3),
+                "samples": getattr(result, "samples", None),
+            }
+        )
 
     def _changed(self) -> None:
         if self.on_change is not None:
@@ -165,11 +233,31 @@ class StationRunner:
     def steps_left(self) -> int:
         return len(self.plan.steps) - self._cursor
 
-    def _rig_stopped(self, error: RigError) -> None:
+    def _next_shot(self) -> str | None:
+        """The shot the plan is working towards: the next capture at or after the cursor."""
+        steps = self.plan.steps[self._cursor :]
+        return next((s.then_capture for s in steps if s.then_capture), None)
+
+    def _rig_stopped(self, error: RigError, shot_id: str | None) -> None:
+        """The rig stopped every unit; mark the shot being worked on failed (retaken on resume).
+
+        ``shot_id`` is that shot: the next capture of the plan, the shot being retried, or
+        None (homing) - never a shot that was not being worked on.
+        """
         estop = self.rig.state is RigState.ESTOP_LATCHED or error.code == "emergency_stop"
         self.state = RunState.ESTOP if estop else RunState.FAULT
         self.fault_code = error.code
-        self._event("emergency_stop" if estop else "fault", code=error.code)
+        current = self._progress(shot_id) if shot_id else None
+        if current is not None and current.state is not ShotState.DONE:
+            current.state, current.error = ShotState.FAILED, error.code
+        else:
+            current = None
+        self._event(
+            "emergency_stop" if estop else "fault",
+            code=error.code,
+            step=self._cursor,
+            shot_id=current.shot.shot_id if current else None,
+        )
 
     # -- control (any thread) --------------------------------------------------------
     def pause(self) -> None:
@@ -190,7 +278,7 @@ class StationRunner:
             self.rig.home({"jib_tilt_deg": self.plan.geometry.park_jib_tilt_deg})
         except RigError as error:
             if self.rig.state in {RigState.FAULT, RigState.ESTOP_LATCHED}:
-                self._rig_stopped(error)
+                self._rig_stopped(error, None)
             raise
         self._event("homed")
 
@@ -201,12 +289,34 @@ class StationRunner:
         the last planned position (so the next photos are taken, and recorded, where the plan
         says); the jib swing from its reading to there, or to the next planned jib target (park
         when none is left) at the start of a run, is checked against the product first. An
-        unsafe swing keeps the latch: move the arm by hand, then retry.
+        unsafe swing, an unknown position or a failed reconnect latches the rig (FAULT) again:
+        move the arm by hand or fix the link, then recover again.
         """
         if self.state not in {RunState.FAULT, RunState.ESTOP}:
             raise StationRunError("nothing_to_recover", self.state)
-        reading = self.rig.arm.read().pose.get("jib_tilt_deg")
+        latched = {RigState.FAULT, RigState.ESTOP_LATCHED}
+        try:
+            arm = self.rig.arm.read()
+            if (arm.layout or "").lower() != self.rig.arm.expected_layout.lower() or (
+                arm.modules_responding is False
+            ):
+                raise RigError("layout_lost")
+            reading = arm.pose.get("jib_tilt_deg")
+        except RigError:  # link or layout lost: reconnect (the units were stopped at the fault)
+            if self.rig.state in latched:
+                self.rig.disconnect()
+                self.rig.reset(self.rig.acknowledge(operator_id))
+            elif self.rig.state is not RigState.DISCONNECTED:
+                self.rig.disconnect()
+            try:
+                self.rig.connect()
+                self._event("reconnected", operator=operator_id)
+                reading = self.rig.arm.read().pose.get("jib_tilt_deg")
+            except Exception as error:  # the reset above must not leave the rig unlatched
+                self._refuse_recover(str(getattr(error, "code", "reconnect_failed")), None)
+                raise
         if reading is None:
+            self._refuse_recover("arm_position_unknown", None)
             raise StationRunError("arm_position_unknown")
         geometry = self.plan.geometry
         done = self.plan.steps[: self._cursor]
@@ -214,6 +324,10 @@ class StationRunner:
             unit: next((s for s in reversed(done) if s.unit == unit), None)
             for unit in ("jib", "head")
         }
+        if last["jib"] is None and self._cursor > 0:  # first ring at park: no jib step yet
+            last["jib"] = MotionStep(
+                "jib", {"jib_tilt_deg": geometry.park_jib_tilt_deg, "jib_pan_deg": 0.0}
+            )
         rejoin = tuple(s for s in (last["jib"], last["head"]) if s is not None)
         if last["jib"] is not None:  # mid-run: back to the last planned jib angle
             target = float(last["jib"].target["jib_tilt_deg"])
@@ -226,8 +340,12 @@ class StationRunner:
                 ),
                 geometry.park_jib_tilt_deg,
             )
-        check_transit(geometry, self.plan.product, float(reading), target, "recover")
-        if self.rig.state in {RigState.FAULT, RigState.ESTOP_LATCHED}:
+        try:
+            check_transit(geometry, self.plan.product, float(reading), target, "recover")
+        except RigKinematicsError as error:
+            self._refuse_recover(error.code, float(reading))
+            raise
+        if self.rig.state in latched:
             self.rig.reset(self.rig.acknowledge(operator_id))
         self.rig.home()
         self._estop.clear()
@@ -235,6 +353,13 @@ class StationRunner:
         self._rejoin = rejoin
         self.state, self.fault_code = RunState.PAUSED, ""
         self._event("recovered", operator=operator_id)
+
+    def _refuse_recover(self, code: str, jib_tilt_deg: float | None) -> None:
+        """Recover refused: the rig stays (or is again) latched, so nothing can move."""
+        if self.rig.state is not RigState.ESTOP_LATCHED:
+            self.rig.latch_fault(code)
+        self.fault_code = code
+        self._event("recover_refused", code=code, jib_tilt_deg=jib_tilt_deg)
 
     def run(self) -> RunState:
         """Run (or continue) the plan; returns when done, paused, stopped or faulted."""
@@ -255,20 +380,23 @@ class StationRunner:
             try:
                 result = self.rig.execute(self._rejoin[0])
             except RigError as error:
-                self._rig_stopped(error)
+                self._rig_stopped(error, self._next_shot())
                 return self.state
+            self._audit_move(self._rejoin[0], result)
             self._joints.update({k: float(v) for k, v in result.reported.items()})
             self._rejoin = self._rejoin[1:]
-        while self._cursor < len(self.plan.steps):
+        while True:
             if self._estop.is_set():  # requested between steps: latch, never just stop
                 self.rig.emergency_stop()
-                self._rig_stopped(RigError("emergency_stop"))
+                self._rig_stopped(RigError("emergency_stop"), self._next_shot())
                 return self.state
             if self._stop.is_set():
                 self.rig.stop()
                 self.state = RunState.STOPPED
                 self._event("run_stopped", step=self._cursor)
                 return self.state
+            if self._cursor >= len(self.plan.steps):
+                break
             if self._pause.is_set():
                 self.state = RunState.PAUSED
                 self._event("run_paused", step=self._cursor)
@@ -277,8 +405,9 @@ class StationRunner:
             try:
                 result = self.rig.execute(step)
             except RigError as error:
-                self._rig_stopped(error)
+                self._rig_stopped(error, self._next_shot())
                 return self.state
+            self._audit_move(step, result)
             if step.unit != "platter":
                 self._joints.update({f"{k}": float(v) for k, v in result.reported.items()})
             self._cursor += 1  # the move is done; a failed photo does not repeat it
@@ -311,7 +440,9 @@ class StationRunner:
             pose=pose,
         )
         progress.state, progress.error = ShotState.DONE, ""
-        self._event("shot_taken", shot_id=shot_id)
+        self._event(
+            "shot_taken", shot_id=shot_id, photo_sha256=photo.sha256, size_bytes=photo.size_bytes
+        )
 
     def retry(self, shot_id: str) -> None:
         """Re-take one failed shot after the plan ran to its end or was stopped."""
@@ -344,12 +475,13 @@ class StationRunner:
         try:
             for step in steps:
                 result = self.rig.execute(step)
+                self._audit_move(step, result)
                 if step.unit != "platter":
                     self._joints.update({k: float(v) for k, v in result.reported.items()})
                 if step.then_capture:
                     self._capture(shot_id, result.reported.get("platter_deg"))
         except RigError as error:
-            self._rig_stopped(error)
+            self._rig_stopped(error, shot_id)
             return
         self.state = state
 
@@ -375,7 +507,13 @@ class StationRunner:
         log = list(self.log)
         for progress in missing:
             event = "shot_failed" if progress.state is ShotState.FAILED else "shot_skipped"
-            log.append({"event": event, "shot_id": progress.shot.shot_id, "code": progress.error})
+            entry: dict[str, object] = {
+                "event": event,
+                "shot_id": progress.shot.shot_id,
+                "code": progress.error,
+            }
+            log.append(entry)
+            self._audit({**entry, "at": round(self.clock(), 3)})
         records = [p.record for p in self.shots if p.record is not None]
         package = write_station_package(
             destination,

@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QPoint, QSettings, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QActionGroup, QCloseEvent, QGuiApplication, QKeySequence
+from PySide6.QtGui import QActionGroup, QCloseEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -160,6 +160,18 @@ class RecoveryDialog(QDialog):
             self.accept()
 
 
+def _station_runs_root(
+    diagnostics_root: str | Path | None, default_project_root: str | Path | None
+) -> Path | None:
+    """Station runs beside the diagnostics folder (tests) or in the app's data folder
+    (``<data>/projects/default`` -> ``<data>/station-runs``), never the working folder."""
+    if diagnostics_root is not None:
+        return Path(diagnostics_root).parent / "station-runs"
+    if default_project_root is not None:
+        return Path(default_project_root).parent.parent / "station-runs"
+    return None
+
+
 class StudioMainWindow(QMainWindow):
     """The single top-level PackLab Studio window."""
 
@@ -292,9 +304,7 @@ class StudioMainWindow(QMainWindow):
             job_manager=self.job_manager,
             # beside the diagnostics folder: tests with a temp diagnostics root stay isolated
             warehouse_data_root=None if diagnostics_root is None else Path(diagnostics_root).parent,
-            station_runs_root=None
-            if diagnostics_root is None
-            else Path(diagnostics_root).parent / "station-runs",
+            station_runs_root=_station_runs_root(diagnostics_root, default_project_root),
         )
         # PL-0505: the warehouse sync state stays visible on every page
         self.sync_indicator = QLabel("")
@@ -774,6 +784,21 @@ class StudioMainWindow(QMainWindow):
                 inbox.import_path(Path(path))
 
             station.package_ready.connect(receive_station_run)
+            # PL-0532: a station stop reachable from every page while a station is connected
+            stop = QPushButton(tr("Stop station"))
+            stop.setObjectName("packlab.station-stop")
+            stop.setToolTip(tr("Emergency stop of the capture station (Pause key on any page)."))
+            stop.setStyleSheet(
+                "QPushButton { background: #c62828; color: white; font-weight: bold; }"
+            )
+            stop.setVisible(False)
+            stop.clicked.connect(station.emergency_stop)
+            self.statusBar().addPermanentWidget(stop)
+            station.station_connected.connect(stop.setVisible)
+            pause_key = QShortcut(QKeySequence(Qt.Key.Key_Pause), self)
+            pause_key.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            pause_key.activated.connect(station.emergency_stop)
+            self.station_stop_button = stop
         # Auto-build after an import: the page only follows when the owner is on the
         # import/build pages; a phone transfer must not pull them off Measure & Design.
         inbox.scan_imported.connect(
