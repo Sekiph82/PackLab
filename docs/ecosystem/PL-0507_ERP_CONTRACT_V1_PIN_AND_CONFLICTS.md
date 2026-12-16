@@ -3,7 +3,29 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Current pin: 1.7.0 (2026-12-16)
+## Current pin: 1.8.0 (2026-12-16)
+
+| Field | Value |
+|---|---|
+| Version | `1.8.0` |
+| content_sha256 | `b730ae4c286458564ce699a0a0c54e675483cdec0f3dc3784a6bcf10efe452a2` (recomputed by PackLab's `release_hash` from the vendored files) |
+| Source | `Sekiph82/fmcg-erp-system` 846fba0c |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.8.0/` (`RELEASE.json` and `v1/` from ERP 846fba0c `contracts/` via `git archive`; 1.7.0 stays in Git history) |
+
+1.8.0 is additive and closes the gap PackLab raised on 1.7.0: ERP now runs an approver's checks
+when a `bom.propose_draft` arrives (no writes). A proposal no approver could approve gets
+`command_result` `rejected` at once, not retryable, with a contract code: new
+`packaging_spec_not_approved` (a packaging line's item has PackLab specs but none ERP-approved,
+or `source_ref` names a revision ERP has not approved), `validation_failed`, `not_found` or
+`unit_mismatch`. A waiting proposal stays `pending_approval` until a person decides: approval
+gives `applied` with the DRAFT BOM id as `record_id`, a refusal `rejected` with `forbidden`, and
+if the checks fail at that approval (e.g. the spec is no longer approved) ERP closes it as
+`rejected` with the mapped code; sending the same command again (same idempotency key) returns
+the stored result. `ErpClient.propose_bom` raises `ErpCommandRejected` with that code.
+`stability_study_result_payload.supersedes_study_id` is FormuLab-only. ERP's RELEASE.json records
+1.7.0 at erp_commit `a0a8d0b8` (same content_sha256 PackLab pinned from 4ce46fc7).
+
+## Pin 1.7.0 (2026-12-16, superseded by 1.8.0)
 
 | Field | Value |
 |---|---|
@@ -17,16 +39,13 @@ Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED
 - `bom.propose_draft` (ERP M60 INT-125): a `packaging_item` line names its spec revision in
   `source_ref` = the `source.revision_id` of a packaging_spec_release ERP imported and APPROVED
   for that item (`packaging_bom_proposal` line tuple's optional 5th item; the publisher writes
-  revision ids as `<asset id>:<revision>`). ERP answers `pending_approval`; it checks the spec
-  link only when a person approves. A failed check (`packaging_spec_not_approved`, not a contract
-  error code) is shown to that approver and the proposal stays pending: ERP 4ce46fc7 sends
-  PackLab no reason. PackLab sees `applied` with the DRAFT BOM id as `record_id`, `rejected` (a
-  reviewer refused) or `version_conflict`. Without `source_ref` ERP links the item's latest
-  approved spec. `ErpClient.propose_bom` sends it. Gap raised with ERP: PackLab cannot learn
-  why an approval failed.
-- error code `unit_mismatch` (stock quantity unit not convertible to the ERP stock unit) belongs
-  to the stock commands, which PackLab does not send (raw-material ones wait for a manager:
-  `pending_approval`).
+  revision ids as `<asset id>:<revision>`). In 1.7.0 ERP checked the spec link only when a
+  person approved and the failure stayed with that approver (gap raised with ERP, closed in
+  1.8.0 above). Without `source_ref` ERP links the item's latest approved spec.
+  `ErpClient.propose_bom` sends it.
+- error code `unit_mismatch` (quantity unit not convertible to the ERP unit): for stock
+  commands, which PackLab does not send (raw-material ones wait for a manager:
+  `pending_approval`), and since 1.8.0 also for BOM proposals.
 - feed: `lot` gains retest_date, retest_overdue, qc_status; `stock_balance` gains qc_status. The
   generic projection stores them; no PackLab view reads them yet. `cursor_expired` (410, also
   after an ERP restore) already leads to a fresh snapshot (`erp_sync`). The feed ack endpoint is

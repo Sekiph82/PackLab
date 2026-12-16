@@ -21,9 +21,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 CONTRACT_NAME = "povu-ecosystem"
-CONTRACT_VERSION = "1.7.0"
-CONTRACT_CONTENT_SHA256 = "0f1767cf537d54a2148a60c2fda57f32c2aa3f19127c914cfffeb6ce91fedfef"
-CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release 1.7.0 at 4ce46fc7)"
+CONTRACT_VERSION = "1.8.0"
+CONTRACT_CONTENT_SHA256 = "b730ae4c286458564ce699a0a0c54e675483cdec0f3dc3784a6bcf10efe452a2"
+CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release 1.8.0 at 846fba0c)"
 CONTRACT_DIRNAME = f"{CONTRACT_NAME}-{CONTRACT_VERSION}"
 
 UNITS = frozenset(
@@ -421,9 +421,10 @@ def packaging_bom_proposal(
 
     Contract 1.7.0 (ERP M60 INT-125): the spec revision of a ``packaging_item`` line goes in
     ``source_ref`` = the ``source.revision_id`` of a packaging_spec_release ERP imported and
-    APPROVED for that item. ERP checks it when a person approves the proposal and refuses that
-    approval (to the approver, ``packaging_spec_not_approved``) otherwise; without it ERP links
-    the item's latest approved spec. PackLab's publisher writes revision ids as
+    APPROVED for that item; without it ERP links the item's latest approved spec. Since 1.8.0 ERP
+    checks this when the proposal arrives and rejects it at once with
+    ``packaging_spec_not_approved``; if the spec is no longer approved when a person tries to
+    approve the waiting proposal, ERP closes it as rejected with that code. PackLab's publisher writes revision ids as
     ``<asset id>:<revision>``."""
     if type(basis_pcs) is not int or basis_pcs < 1:
         raise ErpContractError("bom_basis_must_be_a_positive_count")
