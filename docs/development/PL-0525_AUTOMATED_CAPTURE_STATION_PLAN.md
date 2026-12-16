@@ -368,11 +368,25 @@ Build; RAW kept beside it if the camera writes both).
   `--mask-path ... --ignore-mask-label 0` (OpenMVS 2.4.0 ignores the pixels equal to the label;
   file name `<folder>/<stem>.mask.png` per its source). Against real COLMAP 4.2.1 undistorting the
   same mask as a photo (OPENCV k1 -0.18, 1200x800 -> 900x579): 50 of 521,100 pixels differ, all
-  on the 1-pixel edge (COLMAP interpolates bilinearly). A mask that cannot be warped leaves the
-  dense stage unmasked, noted in its log. The made-mask digest is recorded with the
+  on the 1-pixel edge (COLMAP interpolates bilinearly). A mask that cannot be warped stops the
+  build (`station_masks_required`): the record says the build is masked. The made-mask digest is recorded with the
   feature-extraction stage result in the run manifest.
-- Still not done: Mask Correction saving station masks back to the project; the station run writing `shot_failed`/`shot_skipped` to its log
-  (PL-0532); real backdrop, camera and rig evidence (PL-0533/PL-0534).
+- Mask Correction for station photos (follow-up slice, `station_mask_corrections.py`,
+  `station_mask_editor.py`): a station build's result offers "Correct station masks"
+  (Reconstruction page); the Mask Correction page lists the scan's photos, the ones the build
+  could not mask first, each with where its mask comes from. The operator paints the object or
+  erases to the background with a round brush on the full-size mask (undo, 5 steps) and saves
+  it into the project: `derived/station-masks/<package sha256>/<image stem>.png` plus
+  `corrections.json` (schema `packlab.station-mask-corrections.v1`: mask SHA-256 and size,
+  origin `package`/`made`/`blank` with its SHA-256, editor label, time). The package is never
+  changed. The next build uses a correction before the package's mask and before a made one;
+  the corrections are checked when the build starts (a file that no longer matches its
+  SHA-256, or a photo not in the run, refuses the build with `station_masks_required`) and
+  again when the masks are written; the feature stage log counts them with a digest and the
+  run record keeps `station_mask_corrections` and the manifest's SHA-256. Deleting the scan
+  deletes its corrections. "Use automatic mask" drops one photo's correction.
+- Still not done: real backdrop, camera and rig evidence (PL-0533/PL-0534); the corrected
+  masks are SYNTHETIC-tested only.
 
 ### PL-0531 Studio "Capture Station" page
 - New route under SCAN, before Capture Inbox. Panels:

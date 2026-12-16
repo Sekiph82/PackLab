@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, replace
@@ -839,6 +840,10 @@ class StudioMainWindow(QMainWindow):
         mask = self.route_stack.views[Route.MASK_CORRECTION]
         if isinstance(mask, MaskCorrectionView):
             mask.route_requested.connect(self.navigation.navigate)
+            builds.station_masks_requested.connect(self.open_station_masks)
+            mask.station_build_requested.connect(
+                lambda capture_id, digest: self.start_build(capture_id, digest)
+            )
         measure = self.route_stack.views[Route.MEASURE_DESIGN]
         if isinstance(measure, MeasureDesignView):
             # Next-step buttons hand the just-built model to Measure & Design. A model the
@@ -1082,6 +1087,29 @@ class StudioMainWindow(QMainWindow):
         if navigate:
             self.navigation.navigate(Route.RECONSTRUCTION)
         return job_id
+
+    def open_station_masks(
+        self, capture_id: str, package: Path, flagged: tuple[str, ...] = ()
+    ) -> bool:
+        """PL-0530: open a station scan's photo masks on the Mask Correction page."""
+        mask = self.route_stack.views[Route.MASK_CORRECTION]
+        layout = self.project_manager.layout
+        builds = self.route_stack.views[Route.RECONSTRUCTION]
+        assert isinstance(builds, BuildModelView)
+        if not isinstance(mask, MaskCorrectionView) or layout is None:
+            builds.status.setText(tr("Open the project before correcting station masks."))
+            return False
+        try:
+            mask.open_station_scan(
+                package, capture_id, package.stem, layout.path("derived"), flagged
+            )
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            builds.status.setText(
+                tr("The station masks cannot be opened: {error}").format(error=error)
+            )
+            return False
+        self.navigation.navigate(Route.MASK_CORRECTION)
+        return True
 
     def delete_scan(self, capture_id: str, package_sha256: str) -> bool:
         """Delete a received scan after the owner confirms; True when the deletion started."""

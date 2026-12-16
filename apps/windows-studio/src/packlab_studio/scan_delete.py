@@ -172,6 +172,9 @@ class ScanDeleter(QObject):
                 ProvenanceManager(layout).forget_input(raw_copy)
                 files += [layout.root / item for item in forgotten["files"]]
                 files += [*builds, layout.root / raw_copy]
+                masks = layout.root / "derived" / "station-masks" / sha  # PL-0530 corrections
+                if masks.is_dir():
+                    files.append(masks)
             session = self.session()
             if session is not None:
                 index = session.receiver.ingest.index

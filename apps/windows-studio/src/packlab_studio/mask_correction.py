@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
@@ -20,6 +22,8 @@ from packlab_core.manual_mask_correction import (
 )
 from packlab_core.segmentation import MaskArtifact, MaskRaster
 
+from .i18n import tr
+from .station_mask_editor import StationMaskEditor
 from .wrap_label import WrapLabel
 
 
@@ -121,20 +125,53 @@ class MaskCorrectionView(QWidget):
         idle_row = QHBoxLayout()
         idle_row.addWidget(self.idle_help, 1)
         idle_row.addWidget(self.measure_button, 0, Qt.AlignmentFlag.AlignTop)
+        # PL-0530: a capture-station scan's photo masks are corrected here too
+        self.station = StationMaskEditor(self)
+        self.station.closed.connect(self.close_station)
+        self.station_build_requested = self.station.build_requested
+        self.pixel_page = QWidget(self)
+        pixel = QVBoxLayout(self.pixel_page)
+        pixel.setContentsMargins(0, 0, 0, 0)
+        pixel.addLayout(idle_row)
+        pixel.addWidget(self.canvas, 1)
+        pixel.addLayout(actions)
+        pixel.addWidget(self.status)
         layout = QVBoxLayout(self)
-        layout.addLayout(idle_row)
-        layout.addWidget(self.canvas, 1)
-        layout.addLayout(actions)
-        layout.addWidget(self.status)
+        layout.addWidget(self.pixel_page, 1)
+        layout.addWidget(self.station, 1)
+        self.station.setVisible(False)
         self.canvas.pixel_clicked.connect(self.add_pixel_edit)
         self.undo_button.clicked.connect(self.undo)
         self.submit_button.clicked.connect(self.submit)
         self.cancel_button.clicked.connect(self.cancel)
         self._set_session_enabled(False)
 
+    def open_station_scan(
+        self,
+        package: Path,
+        capture_id: str,
+        package_sha256: str,
+        derived_root: Path,
+        flagged: tuple[str, ...] = (),
+    ) -> None:
+        """Show a capture-station scan's photos for mask correction (PL-0530)."""
+        self.station.open_scan(package, capture_id, package_sha256, derived_root, flagged=flagged)
+        self.pixel_page.setVisible(False)
+        self.station.setVisible(True)
+
+    def close_station(self) -> None:
+        if self.station.dirty and not self.station.confirm_discard(
+            tr("Drop the unsaved changes to this photo's mask?")
+        ):
+            return
+        self.station.setVisible(False)
+        self.pixel_page.setVisible(True)
+
     def begin(self, parent: MaskArtifact, *, editor_id: str, created_at: str) -> None:
         if parent.raster is None:
             raise ValueError("mask correction requires an in-memory raster")
+        self.station.setVisible(False)
+        self.pixel_page.setVisible(True)
         self._parent_artifact = parent
         self._editor_id = editor_id
         self._created_at = created_at
