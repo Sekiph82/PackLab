@@ -103,8 +103,8 @@ def test_a_bom_proposal_waits_for_a_person_in_erp() -> None:
 
 
 def test_what_packlab_sees_of_an_approved_or_refused_proposal() -> None:
-    """ERP 4ce46fc7 checks spec revisions only when a person approves; PackLab then reads the
-    stored result: applied with the draft BOM id, or rejected by the reviewer."""
+    """After a person decides, a replay of the same command reads the stored result: applied
+    with the draft BOM id, or rejected (forbidden) by the reviewer."""
     command = _command()
     applied = {
         "command_id": command["command_id"],
@@ -137,18 +137,52 @@ def test_a_proposal_no_approver_could_approve_is_rejected_at_once(code: str) -> 
     rejected = {
         "command_id": command["command_id"],
         "status": "rejected",
-        "error": {
-            "error": "proposal_refused",
+        "error": {  # ERP 846fba0c's shape: message twice, the command id as correlation id
+            "error": "SYNTHETIC refusal",
             "code": code,
             "detail": "SYNTHETIC refusal",
             "retryable": False,
-            "correlation_id": "synthetic-correlation-1",
+            "correlation_id": command["command_id"],
         },
     }
     assert _valid("command_result", rejected)
     with pytest.raises(ErpCommandRejected) as caught:
         _client((200, rejected))[0].propose_bom(command)
-    assert (caught.value.code, caught.value.retryable) == (code, False)
+    error = caught.value
+    assert (error.code, error.retryable, error.status) == (code, False, 422)
+    assert error.detail == "SYNTHETIC refusal" and error.correlation_id == command["command_id"]
+
+
+def test_a_waiting_proposal_is_read_again_by_replay() -> None:
+    """Pending first; the same command later returns the stored rejection (checks failed when a
+    person tried to approve)."""
+    command = _command()
+    answers = [
+        {"command_id": command["command_id"], "status": "pending_approval"},
+        {
+            "command_id": command["command_id"],
+            "status": "rejected",
+            "error": {
+                "error": "spec no longer approved",
+                "code": "packaging_spec_not_approved",
+                "detail": "spec no longer approved",
+                "retryable": False,
+                "correlation_id": command["command_id"],
+            },
+        },
+    ]
+    sent: list[bytes] = []
+
+    def opener(request: Any, timeout: float) -> _Response:
+        sent.append(request.data)
+        return _Response(200, answers.pop(0))
+
+    client = ErpClient("https://erp.example", lambda: "synthetic-token", opener=opener)
+    assert client.propose_bom(command)["status"] == "pending_approval"
+    with pytest.raises(ErpCommandRejected) as caught:
+        client.propose_bom(command)
+    assert caught.value.code == "packaging_spec_not_approved"
+    assert sent[0] == sent[1]  # the very same command: ERP keys it by its idempotency key
 
 
 def test_contract_1_7_0_additions_packlab_reads() -> None:
@@ -159,7 +193,7 @@ def test_contract_1_7_0_additions_packlab_reads() -> None:
     text = defs["entity"]["description"]
     for field in ("retest_date", "retest_overdue", "qc_status"):
         assert field in text, field
-    # 1.6.x payloads stay valid: the old fixtures are still in the 1.7.0 tree
+    # earlier payloads stay valid: the old fixtures are still in the pinned tree
     fixtures = ec.contract_root(REPO) / "v1" / "fixtures" / "valid"
     for name in ("bom_propose_draft_payload", "packaging_spec_release", "command"):
         doc = json.loads((fixtures / f"{name}.json").read_text("utf-8"))

@@ -17,9 +17,11 @@ when a `bom.propose_draft` arrives (no writes). A proposal no approver could app
 `command_result` `rejected` at once, not retryable, with a contract code: new
 `packaging_spec_not_approved` (a packaging line's item has PackLab specs but none ERP-approved,
 or `source_ref` names a revision ERP has not approved), `validation_failed`, `not_found` or
-`unit_mismatch`. If the spec stops being approved before an approver decides, ERP closes the
-proposal as `rejected` with `packaging_spec_not_approved`; sending the same command again (same
-idempotency key) returns it. `ErpClient.propose_bom` raises `ErpCommandRejected` with that code.
+`unit_mismatch`. A waiting proposal stays `pending_approval` until a person decides: approval
+gives `applied` with the DRAFT BOM id as `record_id`, a refusal `rejected` with `forbidden`, and
+if the checks fail at that approval (e.g. the spec is no longer approved) ERP closes it as
+`rejected` with the mapped code; sending the same command again (same idempotency key) returns
+the stored result. `ErpClient.propose_bom` raises `ErpCommandRejected` with that code.
 `stability_study_result_payload.supersedes_study_id` is FormuLab-only. ERP's RELEASE.json records
 1.7.0 at erp_commit `a0a8d0b8` (same content_sha256 PackLab pinned from 4ce46fc7).
 
@@ -41,9 +43,9 @@ idempotency key) returns it. `ErpClient.propose_bom` raises `ErpCommandRejected`
   person approved and the failure stayed with that approver (gap raised with ERP, closed in
   1.8.0 above). Without `source_ref` ERP links the item's latest approved spec.
   `ErpClient.propose_bom` sends it.
-- error code `unit_mismatch` (stock quantity unit not convertible to the ERP stock unit) belongs
-  to the stock commands, which PackLab does not send (raw-material ones wait for a manager:
-  `pending_approval`).
+- error code `unit_mismatch` (quantity unit not convertible to the ERP unit): for stock
+  commands, which PackLab does not send (raw-material ones wait for a manager:
+  `pending_approval`), and since 1.8.0 also for BOM proposals.
 - feed: `lot` gains retest_date, retest_overdue, qc_status; `stock_balance` gains qc_status. The
   generic projection stores them; no PackLab view reads them yet. `cursor_expired` (410, also
   after an ERP restore) already leads to a fresh snapshot (`erp_sync`). The feed ack endpoint is

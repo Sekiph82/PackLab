@@ -110,7 +110,15 @@ class ErpCommandRejected(ErpRequestError):
     ``status`` is a code mapped from the contract code (409/422/403), not the wire status: the
     ERP answered this stored ``rejected`` result with HTTP 200."""
 
-    _STATUS = {"version_conflict": 409, "validation_failed": 422, "forbidden": 403}
+    _STATUS = {
+        "version_conflict": 409,
+        "validation_failed": 422,
+        "forbidden": 403,
+        # ERP raises these as 422 too (BOM proposal checks, contract 1.8.0)
+        "not_found": 422,
+        "unit_mismatch": 422,
+        "packaging_spec_not_approved": 422,
+    }
 
     def __init__(self, result: Mapping[str, Any], code: str, reason: str) -> None:
         error = result.get("error") or {}
@@ -399,9 +407,10 @@ class ErpClient:
         retryable) with ``packaging_spec_not_approved`` (a packaging line's spec revision is not
         ERP-approved), ``validation_failed``, ``not_found`` or ``unit_mismatch``. Otherwise the
         answer is ``pending_approval``; send the same command again (same idempotency key) to
-        read the stored result: ``applied`` with the DRAFT BOM id as ``record_id``, or
-        ``rejected`` (a reviewer refused, or the spec stopped being approved meanwhile:
-        ``packaging_spec_not_approved``)."""
+        read the stored result: still ``pending_approval`` until a person decides, then
+        ``applied`` with the DRAFT BOM id as ``record_id``, ``rejected`` with ``forbidden`` (the
+        person refused) or ``rejected`` with one of the four codes above (the checks failed when
+        the person tried to approve, e.g. the spec is no longer approved)."""
         return self.submit_command(_typed(command, "bom.propose_draft"))
 
     def send_qc_result(self, command: Mapping[str, Any]) -> dict[str, Any]:
