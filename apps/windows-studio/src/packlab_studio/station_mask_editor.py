@@ -211,11 +211,13 @@ class StationMaskEditor(QWidget):
         tools.addWidget(QLabel("Size", self))
         tools.addWidget(self.brush_size)
         tools.addWidget(self.undo_button)
-        tools.addWidget(self.save_button)
-        tools.addWidget(self.remove_button)
         tools.addStretch(1)
-        tools.addWidget(self.build_button)
-        tools.addWidget(self.close_button)
+        actions = QHBoxLayout()  # a second row: one row is wider than the page at 100 %
+        actions.addWidget(self.save_button)
+        actions.addWidget(self.remove_button)
+        actions.addStretch(1)
+        actions.addWidget(self.build_button)
+        actions.addWidget(self.close_button)
         body = QHBoxLayout()
         body.addWidget(self.photos)
         body.addWidget(self.canvas, 1)
@@ -224,6 +226,7 @@ class StationMaskEditor(QWidget):
         layout.addWidget(self.title)
         layout.addLayout(body, 1)
         layout.addLayout(tools)
+        layout.addLayout(actions)
         layout.addWidget(self.status)
         self.photos.currentItemChanged.connect(self._selected)
         self.canvas.stroke_started.connect(self._begin_stroke)
@@ -259,7 +262,7 @@ class StationMaskEditor(QWidget):
         self._masks_in_package = set(run.masked_images)
         self.title.setText(
             tr("Station masks of scan {scan}: red is ignored by the build.").format(
-                scan=capture_id[:8]
+                scan=capture_id if len(capture_id) <= 24 else capture_id[:8]
             )
         )
         self.photos.blockSignals(True)
