@@ -179,3 +179,138 @@ def test_station_mask_texts_are_translated() -> None:
     assert all(text in i18n.TURKISH for text in texts)
     assert "{origin}" in i18n.TURKISH[texts[2]] and "{photo}" in i18n.TURKISH[texts[3]]
     assert build_model.STATION_MASKS.startswith("object masks corrected on the Mask Correction")
+
+
+def test_a_correction_beats_the_package_mask_and_must_be_the_photo_size(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import zipfile
+
+    names = _station_inputs(tmp_path, 2)
+    keys = [f"images/{name}" for name in names]
+    package = tmp_path / "masks.packscan"
+    with zipfile.ZipFile(package, "w") as archive:
+        for key in keys:
+            full = np.full((450, 600), 255, np.uint8)
+            archive.writestr(f"masks/{Path(key).stem}.png", cv2.imencode(".png", full)[1].tobytes())
+    folder = corrections_dir(tmp_path / "derived", "d" * 64)
+    saved = save_correction(
+        folder,
+        image_path=keys[0],
+        mask=_object_mask(),
+        base="package",
+        base_sha256=None,
+        editor_id="studio-operator",
+        created_at=WHEN,
+    )
+    corrected = {keys[0]: (str(folder / saved.mask_file), saved.mask_sha256)}
+    masks = {key: f"masks/{Path(key).stem}.png" for key in keys}
+    facts = _station_facts(
+        names,
+        station_masks=masks,
+        station_package=str(package),
+        station_corrected_masks=corrected,
+    )
+    stages, _commands = _plan(monkeypatch, tmp_path, "fast", facts)
+    _real_copy(monkeypatch)
+    result = stages["feature-extraction"].execute(_context(names))
+    assert "1 corrected by the operator" in result.stage_result.stdout
+    assert "1 from the package, 0 made" in result.stage_result.stdout
+    written = sorted((tmp_path / "outputs/colmap/masks").glob("*.png"))
+    assert len(written) == 2
+    assert np.array_equal(cv2.imread(str(written[0]), cv2.IMREAD_UNCHANGED), _object_mask())
+    assert cv2.imread(str(written[1]), cv2.IMREAD_UNCHANGED).min() == 255  # the package's
+    # a correction of another size never reaches COLMAP
+    small = save_correction(
+        folder,
+        image_path=keys[0],
+        mask=_object_mask()[:300, :400],
+        base="package",
+        base_sha256=None,
+        editor_id="studio-operator",
+        created_at=WHEN,
+    )
+    facts["station_corrected_masks"] = {keys[0]: (str(folder / small.mask_file), small.mask_sha256)}
+    with pytest.raises(BuildModelError) as stopped:
+        stages["feature-extraction"].execute(_context(names))
+    assert "not the size" in str(stopped.value) and facts["station_unmaskable"] == [keys[0]]
+
+
+def test_the_canvas_maps_widget_points_to_photo_pixels(monkeypatch) -> None:
+    from packlab_studio.app import create_application
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    create_application(["packlab-canvas-test"])
+    canvas = station_mask_editor.StationMaskCanvas()
+    canvas.resize(400, 400)
+    canvas.set_photo(np.zeros((100, 200, 3), np.uint8))  # shown 400 x 200, 100 px down
+    assert canvas.to_photo(QPoint(0, 100)) == QPoint(0, 0)
+    assert canvas.to_photo(QPoint(399, 299)) == QPoint(199, 99)
+    assert canvas.to_photo(QPoint(200, 150)) == QPoint(100, 25)
+    assert canvas.to_photo(QPoint(200, 50)) is None  # above the photo
+
+
+def test_a_damaged_correction_is_fixed_in_the_editor_and_unsaved_strokes_are_kept(
+    monkeypatch, tmp_path: Path
+) -> None:
+    package = make_station_package(tmp_path / "pkg", masked=False)
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    app, window, inbox, builds = _window(monkeypatch, tmp_path, FakeBackend())
+    try:
+        _import(inbox, package)
+        _pump(app, lambda: builds.result is not None)
+        _pump(app, lambda: not window.job_manager.active_jobs())
+        layout = window.project_manager.layout
+        folder = corrections_dir(layout.path("derived"), digest)
+        # a correction for a photo that is not in the run: the build refuses at start and
+        # the operator lands on Mask Correction
+        save_correction(
+            folder,
+            image_path="images/not-in-run.png",
+            mask=_object_mask(),
+            base="blank",
+            base_sha256=None,
+            editor_id="studio-operator",
+            created_at=WHEN,
+        )
+        assert window.start_build("station-run", digest) is None
+        assert "is not a photo of this run" in inbox.status_label.text()
+        assert window.navigation.current_route is Route.MASK_CORRECTION
+        page = window.route_stack.views[Route.MASK_CORRECTION]
+        editor = page.station
+        assert page.station.isVisibleTo(page)
+        first = str(editor.photos.item(0).data(station_mask_editor._ROLE))
+        saved = save_correction(
+            folder,
+            image_path=first,
+            mask=np.full((72, 96), 255, np.uint8),
+            base="made",
+            base_sha256=None,
+            editor_id="studio-operator",
+            created_at=WHEN,
+        )
+        (folder / saved.mask_file).write_bytes(b"edited elsewhere")
+        editor.photos.setCurrentRow(1)
+        editor.photos.setCurrentRow(0)  # the damaged correction still opens the photo
+        assert editor._mask is not None and "cannot be used" in editor.status.text()
+        assert editor.remove_button.isEnabled()
+        editor.remove()
+        assert first not in load_corrections(folder)
+        # a damaged manifest: the photos open, Use automatic mask clears everything
+        (folder / "corrections.json").write_text("{broken", "utf-8")
+        editor.photos.setCurrentRow(1)
+        assert editor._mask is not None and "cannot be read" in editor.status.text()
+        editor.remove()
+        assert load_corrections(folder) == {} and not list(folder.glob("*.png"))
+        # unsaved strokes: Build again and reopening ask first
+        editor._begin_stroke()
+        editor._stroke(QPoint(5, 5), QPoint(20, 20))
+        asked: list[str] = []
+        editor.confirm_discard = lambda text: asked.append(text) or False
+        jobs = len(window.job_manager.jobs())
+        editor.build_button.click()
+        editor.open_scan(package, "station-run", digest, layout.path("derived"))
+        assert len(asked) == 2 and editor.dirty and len(window.job_manager.jobs()) == jobs
+    finally:
+        window.close()
+        app.processEvents()

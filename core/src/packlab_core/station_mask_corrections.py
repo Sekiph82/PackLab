@@ -35,7 +35,7 @@ SCHEMA = "packlab.station-mask-corrections.v1"
 MANIFEST = "corrections.json"
 BASES = ("package", "made", "blank")
 MIN_OBJECT = 0.001  # of the photo: a corrected mask must keep some object
-_IMAGE = re.compile(r"^images/[^/\\]{1,200}$")
+_IMAGE = re.compile(r"^images/[^/\\:]{1,200}$")  # no NTFS streams
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -187,6 +187,17 @@ def remove_correction(folder: Path, image_path: str) -> bool:
     _save_manifest(folder, corrections)
     (folder / correction.mask_file).unlink(missing_ok=True)
     return True
+
+
+def reset_corrections(folder: Path) -> int:
+    """Drop every correction of a scan, also a damaged manifest; returns files removed."""
+    removed = 0
+    if folder.is_dir():
+        for path in folder.iterdir():
+            if path.is_file() and (path.name == MANIFEST or path.suffix == ".png"):
+                path.unlink()
+                removed += 1
+    return removed
 
 
 def brush(

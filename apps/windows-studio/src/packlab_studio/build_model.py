@@ -933,7 +933,10 @@ class ColmapOpenMvsBackend:
                 try:
                     if keys[position] in corrected_of:  # the operator's correction first
                         file, sha256 = corrected_of[keys[position]]
-                        data = Path(file).read_bytes()
+                        try:
+                            data = Path(file).read_bytes()
+                        except OSError as error:
+                            raise StationMaskError("the corrected mask is missing") from error
                         if hashlib.sha256(data).hexdigest() != sha256:
                             raise StationMaskError("the corrected mask changed since it was saved")
                         if suffix in COPY_SUFFIXES:
@@ -951,7 +954,7 @@ class ColmapOpenMvsBackend:
                         raise StationMaskError("HEIC photos need a mask in the package")
                     data = write_mask_png(backdrop_mask(read_image(images / name)), target)
                     made.append(f"{name} {hashlib.sha256(data).hexdigest()}")
-                except (OSError, StationMaskError) as error:
+                except StationMaskError as error:
                     unmaskable_keys.append(keys[position])  # Mask Correction opens these
                     unmaskable.append(f"{Path(keys[position]).name} ({tr(str(error))})")
             if archive is not None:
@@ -1476,6 +1479,12 @@ class BuildModelController(QObject):
                     "station_masks_required",
                 ) from error
             if saved:
+                # the run record counts what the build will use, corrections first
+                packaged = set(station.masked_images)
+                station_facts["station_masks_from_package"] = len(packaged - set(saved))
+                station_facts["station_masks_to_make"] = len(
+                    set(station.unmasked_images) - set(saved)
+                )
                 station_facts["station_mask_corrections"] = len(saved)
                 station_facts["station_mask_corrections_sha256"] = manifest_sha256(folder)
         backend = self._backend or ColmapOpenMvsBackend.discover()

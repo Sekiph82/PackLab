@@ -383,8 +383,15 @@ Build; RAW kept beside it if the camera writes both).
   the corrections are checked when the build starts (a file that no longer matches its
   SHA-256, or a photo not in the run, refuses the build with `station_masks_required`) and
   again when the masks are written; the feature stage log counts them with a digest and the
-  run record keeps `station_mask_corrections` and the manifest's SHA-256. Deleting the scan
-  deletes its corrections. "Use automatic mask" drops one photo's correction.
+  run record keeps `station_mask_corrections`, the manifest's SHA-256 and package/made counts
+  net of the corrections. A refusal at build start opens Mask Correction; a correction that no
+  longer matches its SHA-256 opens from its origin mask and is replaced by Save or dropped by
+  "Use automatic mask", which also clears a damaged manifest. Unsaved strokes are only dropped
+  (another photo, reopening, Build again) after a yes. Deleting the scan deletes its
+  corrections.
+- Limit: HEIC station photos (the iPhone, PL-0535) cannot be opened in the editor (no HEIF
+  decoder in the bundled OpenCV): their masks must come in the package. Their package masks
+  are size-checked only when OpenMVS masks are prepared, not before COLMAP feature extraction.
 - Still not done: real backdrop, camera and rig evidence (PL-0533/PL-0534); the corrected
   masks are SYNTHETIC-tested only.
 

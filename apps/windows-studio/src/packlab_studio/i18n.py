@@ -491,6 +491,10 @@ TURKISH: dict[str, str] = {
     "Save mask": "Maskeyi kaydet",
     "Use automatic mask": "Otomatik maskeyi kullan",
     "Build again": "Yeniden oluştur",
+    "HEIC photos cannot be corrected here yet; the package must bring their masks": "HEIC fotoğraflar burada henüz düzeltilemiyor; maskeleri pakette gelmeli",
+    "Your saved correction cannot be used ({error}); save a new one or use the automatic mask.": "Kaydettiğiniz düzeltme kullanılamıyor ({error}); yenisini kaydedin veya otomatik maskeyi kullanın.",
+    "The saved mask corrections of this scan cannot be read ({error}). Use automatic mask clears them all; then save the masks again.": "Bu taramanın kayıtlı maske düzeltmeleri okunamıyor ({error}). Otomatik maskeyi kullan hepsini temizler; sonra maskeleri yeniden kaydedin.",
+    "Build without the unsaved changes to this photo's mask?": "Bu fotoğrafın maskesindeki kaydedilmemiş değişiklikler olmadan oluşturulsun mu?",
     "The capture-station record in this scan cannot be read ({detail}); it is not built with guessed rings.": "Bu taramadaki çekim istasyonu kaydı okunamıyor ({detail}); tahmini halkalarla oluşturulmaz.",
     "Delete scan: wait until the running builds and Combine steps finish.": (
         "Taramayı sil: çalışan model oluşturma ve birleştirme işleri bitene kadar bekleyin."

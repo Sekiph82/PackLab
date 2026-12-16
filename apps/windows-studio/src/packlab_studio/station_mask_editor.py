@@ -39,6 +39,7 @@ from packlab_core.station_mask_corrections import (
     load_corrections,
     read_corrected_mask,
     remove_correction,
+    reset_corrections,
     save_correction,
 )
 from packlab_core.station_masks import StationMaskError, backdrop_mask
@@ -47,6 +48,7 @@ from .i18n import tr
 from .wrap_label import WrapLabel
 
 EDITOR_ID = "studio-operator"
+HEIC_SUFFIXES = (".heic", ".heif")  # OpenCV here cannot decode them
 UNDO_LIMIT = 5  # full-size mask copies (a 12 MP photo is 12 MB each)
 _ROLE = Qt.ItemDataRole.UserRole
 
@@ -181,6 +183,7 @@ class StationMaskEditor(QWidget):
         self._dirty = False
         self._corrected: set[str] = set()
         self._flagged: set[str] = set()  # photos the build could not make a mask for
+        self._damaged: str | None = None  # why the saved corrections cannot be read
         # unsaved strokes are only dropped after a yes (tests replace this)
         self.confirm_discard: Callable[[str], bool] = lambda text: (
             QMessageBox.question(self, tr("Unsaved mask"), text) == QMessageBox.StandardButton.Yes
@@ -234,9 +237,7 @@ class StationMaskEditor(QWidget):
         self.undo_button.clicked.connect(self.undo)
         self.save_button.clicked.connect(self.save)
         self.remove_button.clicked.connect(self.remove)
-        self.build_button.clicked.connect(
-            lambda: self.build_requested.emit(self._capture_id, self._package_sha256)
-        )
+        self.build_button.clicked.connect(self._build_again)
         self.close_button.clicked.connect(self.closed.emit)
         self._update_buttons()
 
@@ -252,10 +253,15 @@ class StationMaskEditor(QWidget):
         flagged: tuple[str, ...] = (),
     ) -> None:
         """List a station scan's photos; ``flagged`` ones (no mask could be made) come first."""
+        if self._dirty and not self.confirm_discard(
+            tr("Drop the unsaved changes to this photo's mask?")
+        ):
+            return
         run = read_station_run(package)
         if run is None:
             raise StationMaskError("this scan is not a capture-station run")
         self._package = package
+        self._dirty = False
         self._folder = corrections_dir(derived_root, package_sha256)
         self._capture_id = capture_id
         self._package_sha256 = package_sha256
@@ -283,8 +289,17 @@ class StationMaskEditor(QWidget):
                 self.photos.setCurrentRow(row)
                 break
 
+    def _saved(self) -> dict:
+        """The scan's saved corrections; a damaged manifest reads as none (and is noted)."""
+        self._damaged = None
+        try:
+            return load_corrections(self._folder) if self._folder is not None else {}
+        except StationMaskError as error:
+            self._damaged = str(error)
+            return {}
+
     def _refresh_labels(self) -> None:
-        corrected = load_corrections(self._folder) if self._folder is not None else {}
+        corrected = self._saved()
         self._corrected = set(corrected)
         for row in range(self.photos.count()):
             item = self.photos.item(row)
@@ -313,37 +328,65 @@ class StationMaskEditor(QWidget):
                 self.photos.blockSignals(False)
                 return
         image = str(current.data(_ROLE))
+        note = ""
         try:
+            if Path(image).suffix.lower() in HEIC_SUFFIXES:
+                raise StationMaskError(
+                    "HEIC photos cannot be corrected here yet; the package must bring their masks"
+                )
             with zipfile.ZipFile(self._package) as archive:
                 photo = _decode(archive.read(image), cv2.IMREAD_COLOR)
-                corrected = load_corrections(self._folder).get(image)
+                saved = self._saved()
+                self._corrected = set(saved)
+                corrected = saved.get(image)
+                mask: np.ndarray | None = None
                 if corrected is not None:
-                    data = read_corrected_mask(self._folder, corrected)
-                    mask, base, note = _decode(data, cv2.IMREAD_GRAYSCALE), "corrected", ""
-                    base_sha = corrected.base_sha256
-                    self._base = corrected.base
-                elif image in self._masks_in_package:
-                    data = archive.read(mask_path(image))
-                    mask, base, note = _decode(data, cv2.IMREAD_GRAYSCALE), "package", ""
-                    base_sha = hashlib.sha256(data).hexdigest()
-                else:
                     try:
-                        mask, base, note = backdrop_mask(photo), "made", ""
+                        data = read_corrected_mask(self._folder, corrected)
+                        mask, base = _decode(data, cv2.IMREAD_GRAYSCALE), "corrected"
+                        base_sha = corrected.base_sha256
+                        self._base = corrected.base
+                    except StationMaskError as error:  # shown from its origin; save replaces it
+                        note = tr(
+                            "Your saved correction cannot be used ({error}); save a new one or "
+                            "use the automatic mask."
+                        ).format(error=tr(str(error)))
+                if mask is None and image in self._masks_in_package:
+                    data = archive.read(mask_path(image))
+                    mask, base = _decode(data, cv2.IMREAD_GRAYSCALE), "package"
+                    base_sha = hashlib.sha256(data).hexdigest()
+                elif mask is None:
+                    try:
+                        mask, base = backdrop_mask(photo), "made"
                         # the digest of the PNG the build would write for this made mask
                         base_sha = hashlib.sha256(
                             cv2.imencode(".png", mask)[1].tobytes()
                         ).hexdigest()
                     except StationMaskError as error:  # start blank: everything ignored
                         mask, base, base_sha = np.zeros(photo.shape[:2], np.uint8), "blank", None
-                        note = tr("No mask could be made ({error}); paint the object.").format(
-                            error=tr(str(error))
-                        )
-        except (OSError, KeyError, zipfile.BadZipFile, StationMaskError, ValueError) as error:
-            self.status.setText(tr("This photo cannot be opened: {error}").format(error=error))
+                        note = note or tr(
+                            "No mask could be made ({error}); paint the object."
+                        ).format(error=tr(str(error)))
+        except (
+            OSError,
+            KeyError,
+            zipfile.BadZipFile,
+            StationMaskError,
+            ValueError,
+            cv2.error,
+        ) as error:
+            self.status.setText(
+                tr("This photo cannot be opened: {error}").format(error=tr(str(error)))
+            )
             self._image = self._photo = self._mask = None
             self.canvas.set_photo(None)
             self._update_buttons()
             return
+        if self._damaged is not None:
+            note = tr(
+                "The saved mask corrections of this scan cannot be read ({error}). Use automatic "
+                "mask clears them all; then save the masks again."
+            ).format(error=self._damaged)
         if mask.shape != photo.shape[:2]:
             mask = cv2.resize(
                 mask, (photo.shape[1], photo.shape[0]), interpolation=cv2.INTER_NEAREST
@@ -425,8 +468,31 @@ class StationMaskEditor(QWidget):
         self.saved.emit(self._image)
         return True
 
+    def _build_again(self) -> None:
+        if self._dirty and not self.confirm_discard(
+            tr("Build without the unsaved changes to this photo's mask?")
+        ):
+            return
+        self.build_requested.emit(self._capture_id, self._package_sha256)
+
     def remove(self) -> None:
-        if self._image is None or self._folder is None:
+        if self._folder is None:
+            return
+        if self._damaged is not None:  # a damaged manifest: start the scan's corrections over
+            try:
+                reset_corrections(self._folder)
+            except OSError as error:
+                self.status.setText(
+                    tr("The correction was not removed: {error}").format(error=error)
+                )
+                return
+            self._dirty = False
+            self._refresh_labels()
+            current = self.photos.currentItem()
+            if current is not None:
+                self._selected(current)
+            return
+        if self._image is None:
             return
         try:
             removed = remove_correction(self._folder, self._image)
@@ -446,7 +512,10 @@ class StationMaskEditor(QWidget):
         self.canvas.setEnabled(has)
         self.undo_button.setEnabled(has and bool(self._undo))
         self.save_button.setEnabled(has and self._dirty)
-        self.remove_button.setEnabled(self._image is not None and self._image in self._corrected)
+        self.remove_button.setEnabled(
+            self._damaged is not None
+            or (self._image is not None and self._image in self._corrected)
+        )
         self.build_button.setEnabled(bool(self._package_sha256))
 
     @property

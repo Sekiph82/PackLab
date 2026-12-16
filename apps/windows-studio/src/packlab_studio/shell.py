@@ -1081,6 +1081,12 @@ class StudioMainWindow(QMainWindow):
                 job_id = self.build_model.build(
                     package, capture_id, package_sha256, accept_partial=True
                 )
+        except BuildModelError as error:
+            self._inbox_note(f"Build model could not start: {error}")
+            if error.code == "station_masks_required" and navigate:
+                # PL-0530: a saved correction that cannot be used is fixed on Mask Correction
+                self.open_station_masks(capture_id, package, (), package_sha256)
+            return None
         except Exception as error:
             self._inbox_note(f"Build model could not start: {error}")
             return None
@@ -1089,7 +1095,11 @@ class StudioMainWindow(QMainWindow):
         return job_id
 
     def open_station_masks(
-        self, capture_id: str, package: Path, flagged: tuple[str, ...] = ()
+        self,
+        capture_id: str,
+        package: Path,
+        flagged: tuple[str, ...] = (),
+        package_sha256: str | None = None,
     ) -> bool:
         """PL-0530: open a station scan's photo masks on the Mask Correction page."""
         mask = self.route_stack.views[Route.MASK_CORRECTION]
@@ -1101,7 +1111,11 @@ class StudioMainWindow(QMainWindow):
             return False
         try:
             mask.open_station_scan(
-                package, capture_id, package.stem, layout.path("derived"), flagged
+                package,
+                capture_id,
+                package_sha256 or package.stem,
+                layout.path("derived"),
+                flagged,
             )
         except (OSError, ValueError, zipfile.BadZipFile) as error:
             builds.status.setText(
