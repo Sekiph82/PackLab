@@ -421,9 +421,10 @@ def packaging_bom_proposal(
 
     Contract 1.7.0 (ERP M60 INT-125): the spec revision of a ``packaging_item`` line goes in
     ``source_ref`` = the ``source.revision_id`` of a packaging_spec_release ERP imported and
-    APPROVED for that item; otherwise the approval is refused with ``packaging_spec_not_approved``.
-    Without it ERP links the item's latest approved spec (refused when the item has PackLab
-    specs but none approved)."""
+    APPROVED for that item. ERP checks it when a person approves the proposal and refuses that
+    approval (to the approver, ``packaging_spec_not_approved``) otherwise; without it ERP links
+    the item's latest approved spec. PackLab's publisher writes revision ids as
+    ``<asset id>:<revision>``."""
     if type(basis_pcs) is not int or basis_pcs < 1:
         raise ErpContractError("bom_basis_must_be_a_positive_count")
     out_lines = []

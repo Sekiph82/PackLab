@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 import threading
 import time
 import urllib.error
@@ -393,10 +394,12 @@ class ErpClient:
         return result
 
     def propose_bom(self, command: Mapping[str, Any]) -> dict[str, Any]:
-        """``bom.propose_draft``: usually answered ``pending_approval``; when a person approves
-        it ERP creates a DRAFT BOM (its id is the result's record_id). A packaging line whose
-        spec revision is not ERP-approved is refused then with ``packaging_spec_not_approved``,
-        a quantity unit ERP cannot convert with ``unit_mismatch`` (contract 1.7.0)."""
+        """``bom.propose_draft``: ERP answers ``pending_approval``. When a person approves it,
+        ERP creates a DRAFT BOM and the stored result turns ``applied`` with its id as
+        ``record_id``; a reviewer's refusal reads ``rejected``. ERP checks the packaging lines'
+        spec revisions (``source_ref``) only at that approval: a failed check is shown to the
+        approver (``packaging_spec_not_approved``) and the proposal stays pending; ERP 4ce46fc7
+        sends PackLab no reason for it."""
         return self.submit_command(_typed(command, "bom.propose_draft"))
 
     def send_qc_result(self, command: Mapping[str, Any]) -> dict[str, Any]:
@@ -632,7 +635,8 @@ def _exchange_full(
         return status, {"detail": raw[:200].decode("utf-8", "replace")}, headers
 
 
-# glTF extensions ERP's 3D viewer refuses (contract 1.7.0 note): compressed geometry/textures
+# ERP's 3D viewer check (fmcg-erp-system frontend/src/lib/artifact_view.ts glbCheck, M60
+# INT-127 at 4ce46fc7): compressed geometry/textures load their decoders from a third-party host
 GLB_UNVIEWABLE_EXTENSIONS = frozenset(
     {
         "KHR_draco_mesh_compression",
@@ -641,34 +645,45 @@ GLB_UNVIEWABLE_EXTENSIONS = frozenset(
         "KHR_texture_basisu",
     }
 )
+GLB_VIEW_MAX_JSON_BYTES = 4_000_000
 
 
 def glb_view_problems(path: Path) -> list[str]:
-    """Why ERP's 3D viewer would refuse this GLB (empty = a plain, self-contained GLB):
-    compressed geometry or KTX2 textures, or a buffer/image that points outside the file."""
-    with Path(path).open("rb") as handle:
-        header = handle.read(20)
-        if len(header) < 20 or header[:4] != b"glTF":
-            return ["not_a_glb"]
-        version = int.from_bytes(header[4:8], "little")
-        chunk_length = int.from_bytes(header[12:16], "little")
-        if version != 2 or header[16:20] != b"JSON" or chunk_length > 64 * 1024**2:
-            return ["not_a_glb"]
-        raw = handle.read(chunk_length)
-    try:
-        document = json.loads(raw.decode("utf-8"))
+    """Why ERP's 3D viewer would not show this GLB (empty = it would); the same rules as ERP's
+    ``glbCheck``: a binary glTF 2.0 whose header length is the file size, a first JSON chunk of
+    at most 4 MB, no Draco/meshopt/KTX2 extension and no buffer or image URI other than
+    ``data:``. ERP still stores and offers such a file for download."""
+    data = Path(path).read_bytes()
+    if len(data) < 20:
+        return ["not_a_glb"]
+    magic, version, length, chunk, kind = struct.unpack_from("<4sIII4s", data)
+    if magic != b"glTF" or version != 2 or length != len(data):
+        return ["not_a_glb"]
+    if kind != b"JSON" or chunk > GLB_VIEW_MAX_JSON_BYTES or 20 + chunk > len(data):
+        return ["not_a_glb"]
+    try:  # TextDecoder in the browser drops a UTF-8 BOM
+        document = json.loads(data[20 : 20 + chunk].decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError):
         return ["not_a_glb"]
     if not isinstance(document, dict):
         return ["not_a_glb"]
-    problems = []
-    used = set(document.get("extensionsUsed") or ()) | set(document.get("extensionsRequired") or ())
-    problems += sorted(f"extension:{name}" for name in used & GLB_UNVIEWABLE_EXTENSIONS)
-    for kind in ("buffers", "images"):
-        for item in document.get(kind) or ():
-            if isinstance(item, dict) and "uri" in item:
-                problems.append(f"external_{kind[:-1]}")
-                break
+
+    def listed(key: str) -> list[Any]:
+        value = document.get(key)
+        return value if isinstance(value, list) else []
+
+    names = {
+        e for e in (*listed("extensionsUsed"), *listed("extensionsRequired")) if isinstance(e, str)
+    }
+    problems = sorted(f"extension:{name}" for name in names & GLB_UNVIEWABLE_EXTENSIONS)
+    for key in ("buffers", "images"):
+        if any(
+            isinstance(item, dict)
+            and isinstance(item.get("uri"), str)
+            and not item["uri"].startswith("data:")
+            for item in listed(key)
+        ):
+            problems.append(f"external_{key[:-1]}")
     return problems
 
 

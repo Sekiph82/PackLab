@@ -16,20 +16,28 @@ Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED
 
 - `bom.propose_draft` (ERP M60 INT-125): a `packaging_item` line names its spec revision in
   `source_ref` = the `source.revision_id` of a packaging_spec_release ERP imported and APPROVED
-  for that item (`packaging_bom_proposal` line tuple's optional 5th item). ERP checks it when a
-  person approves the proposal and refuses with `packaging_spec_not_approved` otherwise; without
-  `source_ref` ERP links the item's latest approved spec. On approval ERP creates a DRAFT BOM and
-  returns its id as `record_id`. `ErpClient.propose_bom` sends it; a refusal keeps its code
-  (`ErpCommandRejected` / `ErpRequestError`).
-- error code `unit_mismatch` (quantity unit not convertible to the ERP stock unit) reaches the
-  caller by code. Stock commands (`pending_approval` for raw materials): PackLab sends none.
+  for that item (`packaging_bom_proposal` line tuple's optional 5th item; the publisher writes
+  revision ids as `<asset id>:<revision>`). ERP answers `pending_approval`; it checks the spec
+  link only when a person approves. A failed check (`packaging_spec_not_approved`, not a contract
+  error code) is shown to that approver and the proposal stays pending: ERP 4ce46fc7 sends
+  PackLab no reason. PackLab sees `applied` with the DRAFT BOM id as `record_id`, `rejected` (a
+  reviewer refused) or `version_conflict`. Without `source_ref` ERP links the item's latest
+  approved spec. `ErpClient.propose_bom` sends it. Gap raised with ERP: PackLab cannot learn
+  why an approval failed.
+- error code `unit_mismatch` (stock quantity unit not convertible to the ERP stock unit) belongs
+  to the stock commands, which PackLab does not send (raw-material ones wait for a manager:
+  `pending_approval`).
 - feed: `lot` gains retest_date, retest_overdue, qc_status; `stock_balance` gains qc_status. The
   generic projection stores them; no PackLab view reads them yet. `cursor_expired` (410, also
   after an ERP restore) already leads to a fresh snapshot (`erp_sync`). The feed ack endpoint is
   not used.
-- ERP's 3D viewer refuses Draco/meshopt/KTX2 or external-buffer GLBs (download still works):
-  `ErpClient.upload_artifact` refuses such a GLB before upload (`glb_view_problems`); PackLab's
-  own GLB writers (design model, closure thread, Blender export with Draco off) write plain GLBs.
+- ERP's 3D viewer (frontend `artifact_view.ts` glbCheck, INT-127) shows a GLB only when its
+  header length is the file size, its JSON chunk is at most 4 MB, it uses no Draco/meshopt/KTX2
+  extension and no buffer or image URI other than `data:`; ERP still stores and offers others for
+  download. `glb_view_problems` applies the same rules and `ErpClient.upload_artifact` refuses
+  such a GLB before upload (stricter than ERP, so the release fails instead of carrying an
+  unviewable model); PackLab's own GLB writers (design model, closure thread, Blender export
+  with Draco off and no URIs) write plain GLBs.
 - FormuLab-side entities (product_release_spec, pilot_batch_result, formula_release_decision,
   coa_result, stability results) are not used by PackLab.
 

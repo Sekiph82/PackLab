@@ -1,7 +1,7 @@
 """ERP contract 1.7.0 additions PackLab uses (ERP 4ce46fc7, M60). All values are SYNTHETIC.
 
 * a packaging BOM line names its approved spec revision in ``source_ref``;
-* ``unit_mismatch`` and ``packaging_spec_not_approved`` refusals reach the caller by code;
+* a BOM proposal waits for a person in ERP; its stored result is what PackLab sees;
 * lot / stock_balance carry the QC status; ERP's 3D viewer takes plain GLBs only.
 """
 
@@ -102,22 +102,30 @@ def test_a_bom_proposal_waits_for_a_person_in_erp() -> None:
         client.propose_bom({**command, "type": "packaging_spec.qc_result"})
 
 
-@pytest.mark.parametrize("code", ["packaging_spec_not_approved", "unit_mismatch"])
-def test_refusals_keep_their_code(code: str) -> None:
+def test_what_packlab_sees_of_an_approved_or_refused_proposal() -> None:
+    """ERP 4ce46fc7 checks spec revisions only when a person approves; PackLab then reads the
+    stored result: applied with the draft BOM id, or rejected by the reviewer."""
     command = _command()
+    applied = {
+        "command_id": command["command_id"],
+        "status": "applied",
+        "entity": "bom",
+        "record_id": "00000000-0000-4000-8000-0000000000b1",
+    }
+    client, _ = _client((200, applied))
+    assert client.propose_bom(command)["record_id"] == applied["record_id"]
     rejected = {
         "command_id": command["command_id"],
         "status": "rejected",
-        "error": {"code": code, "detail": "SYNTHETIC refusal", "retryable": False},
+        "error": {"code": "forbidden", "detail": "SYNTHETIC reviewer refusal", "retryable": False},
     }
     with pytest.raises(ErpCommandRejected) as caught:
         _client((200, rejected))[0].propose_bom(command)
-    assert caught.value.code == code and not caught.value.retryable
-    # the same refusal before acceptance (HTTP 422, ERP's detail object)
-    client, _ = _client((422, {"detail": {"code": code, "message": "SYNTHETIC"}}))
-    with pytest.raises(ErpRequestError) as early:
-        client.propose_bom(command)
-    assert (early.value.status, early.value.code, early.value.retryable) == (422, code, False)
+    assert caught.value.code == "forbidden" and not caught.value.retryable
+    stale = {"code": "version_conflict", "detail": "SYNTHETIC stale", "retryable": False}
+    with pytest.raises(ErpRequestError) as early:  # the commands endpoint's error envelope
+        _client((409, stale))[0].propose_bom(command)
+    assert (early.value.status, early.value.code) == (409, "version_conflict")
 
 
 def test_contract_1_7_0_additions_packlab_reads() -> None:
@@ -134,8 +142,8 @@ def test_contract_1_7_0_additions_packlab_reads() -> None:
         assert _valid(doc.get("$def", name), doc.get("document", doc))
 
 
-def _glb(document: dict[str, Any], path: Path) -> Path:
-    body = json.dumps(document).encode()
+def _glb(document: Any, path: Path, bom: bool = False) -> Path:
+    body = (b"\xef\xbb\xbf" if bom else b"") + json.dumps(document).encode()
     body += b" " * (-len(body) % 4)
     data = struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(body))
     data += struct.pack("<I4s", len(body), b"JSON") + body
@@ -158,6 +166,19 @@ def test_only_plain_glbs_go_to_the_erp_viewer(tmp_path: Path) -> None:
     assert erp_client.glb_view_problems(external) == ["external_buffer"]
     (tmp_path / "d.glb").write_bytes(b"not a glb at all, just text")
     assert erp_client.glb_view_problems(tmp_path / "d.glb") == ["not_a_glb"]
+    inline = _glb(  # a data: URI stays inside the file: ERP shows it
+        {"asset": {"version": "2.0"}, "images": [{"uri": "data:image/png;base64,AAAA"}]},
+        tmp_path / "e.glb",
+    )
+    assert erp_client.glb_view_problems(inline) == []
+    bom = _glb({"asset": {"version": "2.0"}}, tmp_path / "f.glb", bom=True)
+    assert erp_client.glb_view_problems(bom) == []  # the browser's decoder drops the BOM
+    padded = tmp_path / "g.glb"
+    padded.write_bytes(plain.read_bytes() + b"\0\0\0\0")  # header length != file size
+    assert erp_client.glb_view_problems(padded) == ["not_a_glb"]
+    for odd in ({"extensionsUsed": [{}], "buffers": 5}, {"images": [None, 3]}, [1, 2]):
+        odd_path = _glb(odd, tmp_path / "h.glb")
+        assert erp_client.glb_view_problems(odd_path) in ([], ["not_a_glb"])  # never crashes
     client = ErpClient("https://erp.example", lambda: "t", opener=lambda *a, **k: None)
     with pytest.raises(ec.ErpContractError, match="glb_not_viewable_in_erp"):
         client.upload_artifact(draco, "model/gltf-binary", "model_3d")
