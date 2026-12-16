@@ -21,9 +21,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 CONTRACT_NAME = "povu-ecosystem"
-CONTRACT_VERSION = "1.6.0"
-CONTRACT_CONTENT_SHA256 = "45ffcb341de84586280cf4bc29d632424fe4276df158f8b2d9a85f4e88a17bd4"
-CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release 1.6.0 at 2ce2e06b)"
+CONTRACT_VERSION = "1.7.0"
+CONTRACT_CONTENT_SHA256 = "0f1767cf537d54a2148a60c2fda57f32c2aa3f19127c914cfffeb6ce91fedfef"
+CONTRACT_SOURCE = "Sekiph82/fmcg-erp-system contracts/ (release 1.7.0 at 4ce46fc7)"
 CONTRACT_DIRNAME = f"{CONTRACT_NAME}-{CONTRACT_VERSION}"
 
 UNITS = frozenset(
@@ -408,28 +408,45 @@ def packaging_bom_proposal(
     *,
     parent: Mapping[str, str],
     basis_pcs: int,
-    lines: Iterable[tuple[str, Mapping[str, str], float, str]],
+    lines: Iterable[
+        tuple[str, Mapping[str, str], float, str]
+        | tuple[str, Mapping[str, str], float, str, str | None]
+    ],
     source_revision_id: str,
     notes: str | None = None,
 ) -> dict[str, Any]:
     """Payload of ``bom.propose_draft`` for a packaging BOM. ``lines``: (item_kind, ERP ref,
-    quantity, unit) with item_kind ``packaging_item`` or ``material``. ERP keeps it a DRAFT."""
+    quantity, unit[, spec revision]) with item_kind ``packaging_item`` or ``material``. ERP
+    keeps it a DRAFT and returns the draft BOM's id when a person approves the proposal.
+
+    Contract 1.7.0 (ERP M60 INT-125): the spec revision of a ``packaging_item`` line goes in
+    ``source_ref`` = the ``source.revision_id`` of a packaging_spec_release ERP imported and
+    APPROVED for that item; otherwise the approval is refused with ``packaging_spec_not_approved``.
+    Without it ERP links the item's latest approved spec (refused when the item has PackLab
+    specs but none approved)."""
     if type(basis_pcs) is not int or basis_pcs < 1:
         raise ErpContractError("bom_basis_must_be_a_positive_count")
     out_lines = []
-    for number, (kind, ref, amount, unit) in enumerate(lines, start=1):
+    for number, line in enumerate(lines, start=1):
+        kind, ref, amount, unit = line[:4]
+        spec_revision = line[4] if len(line) > 4 else None
         if kind not in ("packaging_item", "material"):
             raise ErpContractError("bom_line_item_kind_invalid")
         if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not amount > 0:
             raise ErpContractError("bom_line_quantity_must_be_positive")
-        out_lines.append(
-            {
-                "line_no": number,
-                "item_kind": kind,
-                "item": dict(ref),
-                "quantity": quantity(amount, unit),
-            }
-        )
+        out_line: dict[str, Any] = {
+            "line_no": number,
+            "item_kind": kind,
+            "item": dict(ref),
+            "quantity": quantity(amount, unit),
+        }
+        if spec_revision is not None:
+            if kind != "packaging_item":
+                raise ErpContractError("bom_line_spec_revision_only_for_packaging_items")
+            if not isinstance(spec_revision, str) or not 1 <= len(spec_revision) <= 200:
+                raise ErpContractError("bom_line_spec_revision_invalid")
+            out_line["source_ref"] = spec_revision
+        out_lines.append(out_line)
     if not out_lines:
         raise ErpContractError("bom_lines_required")
     payload: dict[str, Any] = {

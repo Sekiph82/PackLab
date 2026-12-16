@@ -280,6 +280,10 @@ class ErpClient:
         Safe to call again after any failure: the ERP answers ``already_stored`` for a digest it
         holds (also when an earlier upload succeeded but its answer was lost)."""
         name = announced_file_name(file_name or Path(path).name, media_type)
+        if media_type == "model/gltf-binary":
+            problems = glb_view_problems(Path(path))
+            if problems:  # ERP stores it but refuses to show it in its 3D viewer
+                raise ErpContractError("glb_not_viewable_in_erp: " + ", ".join(problems))
         size = Path(path).stat().st_size
         if size > self.max_artifact_bytes:
             raise ErpContractError("artifact_too_large_for_erp")
@@ -387,6 +391,13 @@ class ErpClient:
         if refusal is not None:
             raise ErpCommandRejected(result, *refusal)
         return result
+
+    def propose_bom(self, command: Mapping[str, Any]) -> dict[str, Any]:
+        """``bom.propose_draft``: usually answered ``pending_approval``; when a person approves
+        it ERP creates a DRAFT BOM (its id is the result's record_id). A packaging line whose
+        spec revision is not ERP-approved is refused then with ``packaging_spec_not_approved``,
+        a quantity unit ERP cannot convert with ``unit_mismatch`` (contract 1.7.0)."""
+        return self.submit_command(_typed(command, "bom.propose_draft"))
 
     def send_qc_result(self, command: Mapping[str, Any]) -> dict[str, Any]:
         """PL-0520: ``packaging_spec.qc_result``. The answer names the ERP's
@@ -619,6 +630,46 @@ def _exchange_full(
         return status, (json.loads(raw) if raw else {}), headers
     except ValueError:
         return status, {"detail": raw[:200].decode("utf-8", "replace")}, headers
+
+
+# glTF extensions ERP's 3D viewer refuses (contract 1.7.0 note): compressed geometry/textures
+GLB_UNVIEWABLE_EXTENSIONS = frozenset(
+    {
+        "KHR_draco_mesh_compression",
+        "EXT_meshopt_compression",
+        "KHR_meshopt_compression",
+        "KHR_texture_basisu",
+    }
+)
+
+
+def glb_view_problems(path: Path) -> list[str]:
+    """Why ERP's 3D viewer would refuse this GLB (empty = a plain, self-contained GLB):
+    compressed geometry or KTX2 textures, or a buffer/image that points outside the file."""
+    with Path(path).open("rb") as handle:
+        header = handle.read(20)
+        if len(header) < 20 or header[:4] != b"glTF":
+            return ["not_a_glb"]
+        version = int.from_bytes(header[4:8], "little")
+        chunk_length = int.from_bytes(header[12:16], "little")
+        if version != 2 or header[16:20] != b"JSON" or chunk_length > 64 * 1024**2:
+            return ["not_a_glb"]
+        raw = handle.read(chunk_length)
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return ["not_a_glb"]
+    if not isinstance(document, dict):
+        return ["not_a_glb"]
+    problems = []
+    used = set(document.get("extensionsUsed") or ()) | set(document.get("extensionsRequired") or ())
+    problems += sorted(f"extension:{name}" for name in used & GLB_UNVIEWABLE_EXTENSIONS)
+    for kind in ("buffers", "images"):
+        for item in document.get(kind) or ():
+            if isinstance(item, dict) and "uri" in item:
+                problems.append(f"external_{kind[:-1]}")
+                break
+    return problems
 
 
 def announced_file_name(name: str, media_type: str) -> str:
