@@ -1341,6 +1341,19 @@ public final class AVFoundationCameraControlComposition {
     public func configureWhiteBalance() { do { controls.setWhiteBalance(try AVFoundationWhiteBalanceAdapter.configure(driver: coordinator.driver, coordinator: coordinator)) } catch { controls.setWhiteBalance(.failed); controls.setMessage("White balance unavailable") } }
     public func observeWhiteBalance() { do { controls.setWhiteBalance(try AVFoundationWhiteBalanceAdapter.observe(driver: coordinator.driver, coordinator: coordinator)) } catch { controls.setWhiteBalance(.failed); controls.setMessage("White balance unavailable") } }
     public func lockWhiteBalance() { do { controls.setWhiteBalance(try AVFoundationWhiteBalanceAdapter.lock(driver: coordinator.driver, coordinator: coordinator)) } catch { controls.setWhiteBalance(.failed); controls.setMessage("White balance is still stabilizing") } }
+    /// PL-0535 station mode: keep focus and exposure where they settled for the first shot.
+    /// Focus first; exposure is locked only when focus locked, so a failure leaves both on
+    /// auto. The result is the applied state (ARKit drives this device; it is not read back).
+    public func lockForStation() -> StationCameraLockState {
+        observeFocus(); lockFocus()
+        guard controls.state.focus == .locked else { return .failed }
+        lockExposure()
+        guard controls.state.exposure == .locked else {
+            configureFocus() // back to auto focus: never half locked
+            return .failed
+        }
+        return .lockApplied
+    }
     public func acceptedMetadata(_ base: PhotoCaptureMetadata) throws -> PhotoCaptureMetadata {
         let exposure = try ExposureCaptureBinding(reading: AVFoundationExposureAdapter.observedReading(driver: coordinator.driver, coordinator: coordinator), state: .locked)
         guard let temperature = AVFoundationWhiteBalanceAdapter.observedTemperatureKelvin(driver: coordinator.driver) else { throw WhiteBalanceCaptureBindingError.invalidReading }

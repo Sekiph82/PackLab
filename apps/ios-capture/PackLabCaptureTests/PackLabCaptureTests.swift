@@ -4723,6 +4723,259 @@ final class PackLabCaptureTests: XCTestCase {
         }
     }
 
+    // MARK: PL-0535 station mode
+
+    private static let stationShotID = "station-shot:" + String(repeating: "a", count: 64)
+
+    /// PL-0535: a command without `station` decodes exactly as the PL-0429 request; a station
+    /// command carries its fields; a malformed station value is flagged instead of failing
+    /// the long-poll decode; the encoded command omits `station` when there is none.
+    func testPL0535RemoteCommandDecodesOldAndStationWire() throws {
+        let old = try JSONDecoder().decode(RemoteCommand.self, from: Data(#"{"action":"capture","command_id":"0123456789abcdef0123456789abcdef","expires_in_ms":9990,"message":"remote_command"}"#.utf8))
+        XCTAssertEqual(old, RemoteCommand(commandID: "0123456789abcdef0123456789abcdef", action: .capture, expiresInMs: 9990))
+        XCTAssertNil(old.station); XCTAssertFalse(old.stationMalformed); XCTAssertTrue(old.stationFieldsAreUsable)
+        let oldWire = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+        XCTAssertEqual(Set(oldWire.keys), ["command_id", "action", "expires_in_ms"])
+
+        let wire = #"{"action":"capture","command_id":"0123456789abcdef0123456789abcdef","expires_in_ms":9990,"message":"remote_command","station":{"shot_id":"\#(Self.stationShotID)","ring_index":2,"stop_index":15,"platter_deg":337.5,"top_down":false}}"#
+        let station = try JSONDecoder().decode(RemoteCommand.self, from: Data(wire.utf8))
+        XCTAssertEqual(station.station, RemoteStationShot(shotID: Self.stationShotID, ringIndex: 2, stopIndex: 15, platterDegrees: 337.5, topDown: false))
+        XCTAssertTrue(station.stationFieldsAreUsable)
+        let roundTrip = try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(station))
+        XCTAssertEqual(roundTrip, station)
+
+        let malformed = try JSONDecoder().decode(RemoteCommand.self, from: Data(#"{"action":"capture","command_id":"0123456789abcdef0123456789abcdef","expires_in_ms":9990,"station":"ring 2"}"#.utf8))
+        XCTAssertTrue(malformed.stationMalformed); XCTAssertNil(malformed.station); XCTAssertFalse(malformed.stationFieldsAreUsable)
+        for bad in [RemoteStationShot(shotID: "Bad Shot", ringIndex: 0, stopIndex: 0, platterDegrees: 0, topDown: false),
+                    RemoteStationShot(shotID: Self.stationShotID, ringIndex: 65, stopIndex: 0, platterDegrees: 0, topDown: false),
+                    RemoteStationShot(shotID: Self.stationShotID, ringIndex: 0, stopIndex: 1024, platterDegrees: 0, topDown: false),
+                    RemoteStationShot(shotID: Self.stationShotID, ringIndex: 0, stopIndex: 0, platterDegrees: 360, topDown: false),
+                    RemoteStationShot(shotID: Self.stationShotID, ringIndex: 0, stopIndex: 0, platterDegrees: .nan, topDown: false),
+                    RemoteStationShot(shotID: String(repeating: "s", count: 97), ringIndex: 0, stopIndex: 0, platterDegrees: 0, topDown: false)] {
+            XCTAssertFalse(bad.isValid, "\(bad)")
+            XCTAssertFalse(RemoteCommand(commandID: "c", action: .capture, expiresInMs: 1, station: bad).stationFieldsAreUsable)
+        }
+        let good = RemoteStationShot(shotID: Self.stationShotID, ringIndex: 5, stopIndex: 0, platterDegrees: 0, topDown: true)
+        XCTAssertTrue(good.isValid)
+        XCTAssertFalse(RemoteCommand(commandID: "c", action: .finish, expiresInMs: 1, station: good).stationFieldsAreUsable, "station fields go with capture only")
+    }
+
+    /// PL-0535: only a station command's result carries `shot_id` (and, when captured,
+    /// `photo_id`); every other result keeps the PL-0429 five keys.
+    func testPL0535ResultEchoesShotOnlyForStationCommands() throws {
+        let shot = RemoteStationShot(shotID: Self.stationShotID, ringIndex: 1, stopIndex: 3, platterDegrees: 67.5, topDown: false)
+        let captured = RemoteCommandResult(commandID: String(repeating: "a", count: 32), action: .capture, outcome: .captured, message: "photo accepted", photoID: "5F2C0E1A-0000-4000-8000-000000000001")
+        let plain = captured.answering(RemoteCommand(commandID: captured.commandID, action: .capture, expiresInMs: 1))
+        let plainKeys = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(plain)) as? [String: Any])
+        XCTAssertEqual(Set(plainKeys.keys), ["command_id", "action", "outcome", "reasons", "message"])
+        let answered = captured.answering(RemoteCommand(commandID: captured.commandID, action: .capture, expiresInMs: 1, station: shot))
+        let keys = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(answered)) as? [String: Any])
+        XCTAssertEqual(keys["shot_id"] as? String, Self.stationShotID)
+        XCTAssertEqual(keys["photo_id"] as? String, "5F2C0E1A-0000-4000-8000-000000000001")
+        let refused = RemoteCommandResult(commandID: captured.commandID, action: .capture, outcome: .refused, reasons: ["station_sharpness_reject"], photoID: "X1").answering(RemoteCommand(commandID: captured.commandID, action: .capture, expiresInMs: 1, station: shot))
+        XCTAssertEqual(refused.shotID, Self.stationShotID); XCTAssertNil(refused.photoID, "no photo id without a photo")
+        XCTAssertNil(RemoteCommandResult(commandID: "c", action: .capture, outcome: .captured, photoID: "../etc").photoID)
+        XCTAssertNil(RemoteCommandResult(commandID: "c", action: .capture, outcome: .captured, shotID: "Not A Shot").shotID)
+    }
+
+    /// PL-0535: the phone refuses unusable station fields before the capture path and hands
+    /// valid ones to it; results are answered with the shot id.
+    @MainActor
+    func testPL0535ControllerGatesStationFields() async throws {
+        let controller = RemoteCaptureController(credential: { nil })
+        let box = RemoteTestBox()
+        box.snapshot = RemoteScanSnapshot(scanName: "Bottle", coverageCaptured: 0, coverageTotal: 16, instruction: "")
+        controller.scan = { box.snapshot }
+        @MainActor final class Stations { var seen: [RemoteStationShot?] = [] }
+        let stations = Stations()
+        controller.perform = { command in
+            box.performed.append(command.commandID)
+            stations.seen.append(command.station)
+            return RemoteCommandResult(commandID: command.commandID, action: command.action, outcome: .captured, message: "photo accepted", photoID: "PHOTO-1")
+        }
+        controller.enabled = true
+        let malformed = try JSONDecoder().decode(RemoteCommand.self, from: Data(#"{"action":"capture","command_id":"\#(String(repeating: "1", count: 32))","expires_in_ms":9000,"station":{"shot_id":7}}"#.utf8))
+        let refused = await controller.handle(malformed)
+        XCTAssertEqual(refused.reasons, ["station_fields_invalid"]); XCTAssertNil(refused.shotID)
+        let shot = RemoteStationShot(shotID: Self.stationShotID, ringIndex: 0, stopIndex: 4, platterDegrees: 90, topDown: false)
+        let onFinish = await controller.handle(RemoteCommand(commandID: String(repeating: "2", count: 32), action: .finish, expiresInMs: 9000, station: shot))
+        XCTAssertEqual(onFinish.reasons, ["station_fields_invalid"])
+        XCTAssertTrue(box.performed.isEmpty, "unusable station fields never reach the capture path")
+        let accepted = await controller.handle(RemoteCommand(commandID: String(repeating: "3", count: 32), action: .capture, expiresInMs: 9000, station: shot))
+        XCTAssertEqual(accepted.outcome, .captured)
+        XCTAssertEqual(accepted.shotID, Self.stationShotID); XCTAssertEqual(accepted.photoID, "PHOTO-1")
+        XCTAssertEqual(controller.currentStatus.lastResult, accepted)
+        let plain = await controller.handle(RemoteCommand(commandID: String(repeating: "4", count: 32), action: .capture, expiresInMs: 9000))
+        XCTAssertNil(plain.shotID); XCTAssertNil(plain.photoID, "a PL-0429 command gets the PL-0429 result")
+        XCTAssertEqual(stations.seen, [shot, nil])
+    }
+
+    /// PL-0535: station mode is entered only by a station command or the operator setting;
+    /// it turns the AR coverage gate off, asks for the camera lock exactly once (after the
+    /// first accepted shot) and blocks on the station sharpness band.
+    func testPL0535StationModeGating() {
+        var mode = StationCaptureMode()
+        XCTAssertFalse(mode.enter(stationCommand: false, operatorSetting: false), "a plain command or tap never enters it")
+        XCTAssertFalse(mode.isActive); XCTAssertTrue(mode.appliesARCoverageGate)
+        XCTAssertEqual(mode.sharpnessThresholds, .provisional)
+        XCTAssertFalse(mode.recordAcceptedShot()); XCTAssertNil(mode.record(shot: nil, sharpness: nil))
+        XCTAssertEqual(mode.blockingReasons(sharpness: SharpnessAnalyzer.analyze(normalizedLaplacianVariance: 0, sampleCount: 1)), [])
+
+        XCTAssertTrue(mode.enter(stationCommand: true, operatorSetting: false))
+        XCTAssertEqual(mode.entry, .stationCommand); XCTAssertFalse(mode.appliesARCoverageGate)
+        XCTAssertFalse(mode.enter(stationCommand: true, operatorSetting: true), "already on: not announced twice")
+        mode.operatorSettingChanged(false)
+        XCTAssertEqual(mode.entry, .stationCommand, "the setting cannot end a mode a station command started")
+        XCTAssertEqual(mode.sharpnessThresholds, StationSharpnessPolicy.thresholds)
+        XCTAssertTrue(mode.recordAcceptedShot(), "lock after the first accepted shot")
+        mode.recordCameraLock(.failed)
+        XCTAssertTrue(mode.recordAcceptedShot(), "a failed lock is tried again after the next accepted shot")
+        mode.recordCameraLock(.lockApplied)
+        XCTAssertFalse(mode.recordAcceptedShot()); XCTAssertEqual(mode.acceptedShots, 3)
+        let shot = RemoteStationShot(shotID: Self.stationShotID, ringIndex: 0, stopIndex: 1, platterDegrees: 22.5, topDown: false)
+        XCTAssertEqual(mode.record(shot: shot, sharpness: 0.02), StationShotRecord(shot: shot, entry: .stationCommand, cameraLock: .lockApplied, sharpness: 0.02))
+        XCTAssertEqual(mode.blockingReasons(sharpness: SharpnessAnalyzer.analyze(normalizedLaplacianVariance: 0.003, sampleCount: 1, thresholds: mode.sharpnessThresholds)), ["station_sharpness_reject"])
+        XCTAssertEqual(mode.blockingReasons(sharpness: SharpnessAnalyzer.analyze(normalizedLaplacianVariance: 0.005, sampleCount: 1, thresholds: mode.sharpnessThresholds)), [], "warn band is a warning, not a block")
+        XCTAssertEqual(mode.blockingReasons(sharpness: SharpnessAnalyzer.analyze(.unavailable)), ["sharpness_unavailable"])
+        mode.end()
+        XCTAssertEqual(mode, StationCaptureMode())
+
+        mode.operatorSettingChanged(true)
+        XCTAssertEqual(mode.entry, .operatorSetting)
+        mode.operatorSettingChanged(false)
+        XCTAssertFalse(mode.isActive)
+    }
+
+    /// PL-0535 / PL-0481 F1: the station bands come from the calibration harness with
+    /// placeholder labels; they are recorded as provisional and uncalibrated, never as an
+    /// owner/device calibration.
+    func testPL0535StationSharpnessThresholdsAreProvisionalAndUncalibrated() {
+        XCTAssertEqual(StationSharpnessPolicy.calibration.calibrationStatus, "provisional_test_calibrated")
+        XCTAssertNotEqual(StationSharpnessPolicy.calibration.calibrationStatus, "owner_device_labelled")
+        XCTAssertEqual(StationSharpnessPolicy.thresholdStatus, "provisional_uncalibrated_pl0481_f1")
+        XCTAssertEqual(StationSharpnessPolicy.thresholds, SharpnessThresholds(acceptMinimum: 0.012, warnMinimum: 0.004))
+        XCTAssertLessThan(StationSharpnessPolicy.thresholds.acceptMinimum, SharpnessThresholds.provisional.acceptMinimum)
+        XCTAssertEqual(SharpnessAnalyzer.analyze(normalizedLaplacianVariance: 0.013, sampleCount: 1, thresholds: StationSharpnessPolicy.thresholds).band, .accept)
+        XCTAssertEqual(SharpnessAnalyzer.analyze(normalizedLaplacianVariance: 0.013, sampleCount: 1).band, .warn)
+        XCTAssertEqual(StationShotRecord(shot: nil, entry: .operatorSetting, cameraLock: .notRequested).sharpnessThresholdStatus, StationSharpnessPolicy.thresholdStatus)
+    }
+
+    /// PL-0535: the station lock is the AVFoundation focus + exposure lock on the selected
+    /// device; a focus that has not settled leaves it `failed`, not silently locked.
+    @MainActor
+    func testPL0535StationLockUsesAVFoundationFocusAndExposureLock() {
+        let lens = CameraLensIdentity(identifier: "selected", position: .back, kind: .wideAngle)
+        let driver = FakeCameraDeviceControlDriver(uniqueID: "selected")
+        let composition = AVFoundationCameraControlComposition(driver: driver, selectedLens: lens)
+        composition.configureFocus(); composition.configureExposure(bias: 0)
+        XCTAssertEqual(driver.focusMode, .continuousAutoFocus); XCTAssertEqual(driver.exposureMode, .continuousAutoExposure)
+        XCTAssertEqual(composition.lockForStation(), .lockApplied)
+        XCTAssertEqual(driver.focusMode, .locked); XCTAssertEqual(driver.exposureMode, .locked)
+        XCTAssertEqual(driver.configurationDepth, 0, "every device configuration lock is released")
+
+        let busy = FakeCameraDeviceControlDriver(uniqueID: "selected")
+        busy.isAdjustingFocus = true
+        let unsettled = AVFoundationCameraControlComposition(driver: busy, selectedLens: lens)
+        XCTAssertEqual(unsettled.lockForStation(), .failed)
+        XCTAssertNotEqual(busy.focusMode, .locked)
+        XCTAssertNotEqual(busy.exposureMode, .locked, "no half lock: exposure stays on auto when focus fails")
+
+        let noExposureLock = FakeCameraDeviceControlDriver(uniqueID: "selected")
+        noExposureLock.supportsLockedExposure = false
+        let half = AVFoundationCameraControlComposition(driver: noExposureLock, selectedLens: lens)
+        half.configureFocus(); half.configureExposure(bias: 0)
+        XCTAssertEqual(half.lockForStation(), .failed)
+        XCTAssertEqual(noExposureLock.focusMode, .continuousAutoFocus, "focus goes back to auto when exposure cannot lock")
+    }
+
+    /// PL-0535 end to end on the view model (no AR world, no object center): a station
+    /// command puts the scan in station mode and its shot is stored with the photo; a
+    /// blurred frame is refused by the station sharpness gate; a plain tap without the
+    /// setting stays in the hand-held flow; an old record without `stationShot` decodes.
+    @MainActor
+    func testPL0535StationCaptureStoresShotWithoutARCoverageGate() async throws {
+        struct Backend: TimestampedStillPhotoBackend, Sendable {
+            let bytes: Data
+            func requestOriginalStill() async throws -> (bytes: Data, dimensions: CaptureDimensions) { (bytes, CaptureDimensions(width: 8, height: 6)) }
+            func lastCaptureMonotonicTimestamp() async -> TimeInterval? { 20.0 }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func makeScan(_ id: String) async throws -> (CaptureRuntimeViewModel, SessionStorageLayout) {
+            let vm = CaptureRuntimeViewModel(trackingService: FoundationARTrackingService(isAvailable: false), motionService: FoundationMotionService(), healthMonitor: DeviceHealthMonitor(provider: UnavailableDeviceHealthProvider()))
+            let draft = NewScanDraft(sessionID: id, packageName: "Bottle", packageType: .bottle, captureMode: .freehand, presetID: .turntable)
+            let layout = SessionStorageLayout(root: root, sessionID: id)
+            try await ScanSessionStore(layout: layout).create(draft)
+            vm.configureM04QualityRuntime(preset: PackagingPresetCatalog.turntable, layout: layout)
+            await vm.bindStillCaptureBackend(Backend(bytes: try XCTUnwrap(makeJPEGFixture(width: 8, height: 6))))
+            return (vm, layout)
+        }
+        func feed(_ vm: CaptureRuntimeViewModel, sharp: Bool, at timestamp: TimeInterval = 19.9) async throws {
+            let buffer = try XCTUnwrap(makeLumaPixelBuffer(width: 128, height: 96, format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) { x, y in sharp ? ((x / 8 + y / 8) % 2 == 0 ? 60 : 190) : 128 })
+            let frame = LiveQualityFrameSampler.qualityFrame(from: buffer)
+            vm.bindLiveCandidateSources(frame: { (frame: frame, timestamp: timestamp) }, poses: { PoseBuffer() })
+            let evaluation = await vm.analyzeLiveCandidateFrame()
+            XCTAssertNotNil(evaluation)
+        }
+        let (vm, layout) = try await makeScan("station-a")
+        XCTAssertFalse(vm.stationMode.isActive, "a new scan is never in station mode by itself")
+        let shot = RemoteStationShot(shotID: Self.stationShotID, ringIndex: 1, stopIndex: 4, platterDegrees: 90, topDown: false)
+
+        try await feed(vm, sharp: false)
+        let blurred = await vm.requestManualCapture(captureID: "station-blurred", monotonicTimestamp: 20.0, station: shot)
+        XCTAssertEqual(blurred.decision.blockingReasons, ["station_sharpness_reject"])
+        XCTAssertEqual(vm.stationMode.entry, .stationCommand, "the station command entered (and announced) station mode")
+        XCTAssertEqual(vm.stationMode.acceptedShots, 0)
+
+        // A preview frame 1 s old (fine for a hand-held tap) is too old on the station.
+        try await feed(vm, sharp: true, at: 19.0)
+        let stale = await vm.requestManualCapture(captureID: "station-stale", monotonicTimestamp: 20.0, station: shot)
+        XCTAssertEqual(stale.decision.blockingReasons, ["live_frame_stale"])
+
+        try await feed(vm, sharp: true)
+        let first = await vm.requestManualCapture(captureID: "station-1", monotonicTimestamp: 20.0, station: shot)
+        XCTAssertTrue(first.decision.allowed, "\(first.decision.blockingReasons)")
+        XCTAssertNotNil(first.still, "no AR pose and no object center are needed on the station")
+        XCTAssertEqual(vm.stationMode.cameraLock, .unavailable, "no ARKit camera device in the test: the lock is recorded as unavailable")
+        let second = await vm.requestManualCapture(captureID: "station-2", monotonicTimestamp: 20.0, station: RemoteStationShot(shotID: Self.stationShotID, ringIndex: 1, stopIndex: 5, platterDegrees: 112.5, topDown: false))
+        XCTAssertNotNil(second.still)
+        let records = try ["station-1", "station-2"].map { try JSONDecoder().decode(AcceptedCaptureRecord.self, from: Data(contentsOf: layout.photoRecords.appendingPathComponent("\($0).json"))) }
+        XCTAssertEqual(records[0].stationShot?.shot, shot)
+        XCTAssertEqual(records[0].stationShot?.entry, .stationCommand)
+        XCTAssertEqual(records[0].stationShot?.cameraLock, .notRequested, "the first photo is taken before the lock")
+        XCTAssertEqual(records[1].stationShot?.cameraLock, .unavailable)
+        XCTAssertEqual(records[1].stationShot?.shot?.stopIndex, 5)
+        XCTAssertEqual(records[0].stationShot?.sharpnessThresholdStatus, "provisional_uncalibrated_pl0481_f1")
+        XCTAssertGreaterThan(try XCTUnwrap(records[0].stationShot?.sharpness), StationSharpnessPolicy.thresholds.acceptMinimum)
+        XCTAssertEqual(records[0].stationShot?.sharpnessFrameTimestamp, 19.9)
+        let encoded = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: layout.photoRecords.appendingPathComponent("station-1.json"))) as? [String: Any])
+        let stored = try XCTUnwrap((encoded["stationShot"] as? [String: Any])?["shot"] as? [String: Any])
+        XCTAssertEqual(stored["shot_id"] as? String, Self.stationShotID); XCTAssertEqual(stored["platter_deg"] as? Double, 90)
+        vm.endActiveSession(sessionID: "station-a")
+        XCTAssertFalse(vm.stationMode.isActive, "station mode ends with the scan")
+
+        // Hand-held scan, no setting: a plain tap keeps the AR coverage gate.
+        let (handheld, _) = try await makeScan("handheld-b")
+        handheld.configureM04QualityRuntime(preset: PackagingPresetCatalog.matteHDPE, layout: SessionStorageLayout(root: root, sessionID: "handheld-b"))
+        try await feed(handheld, sharp: true)
+        let tap = await handheld.requestManualCapture(captureID: "tap-1", monotonicTimestamp: 20.0)
+        XCTAssertTrue(tap.decision.blockingReasons.contains("object_center_unset"), "\(tap.decision.blockingReasons)")
+        XCTAssertFalse(handheld.stationMode.isActive)
+        // The explicit setting is the other way in.
+        handheld.setStationModeSetting(true)
+        XCTAssertEqual(handheld.stationMode.entry, .operatorSetting)
+        let settingTap = await handheld.requestManualCapture(captureID: "tap-2", monotonicTimestamp: 20.0)
+        XCTAssertNotNil(settingTap.still, "\(settingTap.decision.blockingReasons)")
+        handheld.setStationModeSetting(false)
+        XCTAssertFalse(handheld.stationMode.isActive)
+
+        // Records written before PL-0535 decode with no station fields.
+        let old = AcceptedCaptureRecord(captureID: "old", sequence: 0, sourceFilename: "old.heic", metadataFilename: "old.json")
+        var legacy = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+        XCTAssertNil(legacy["stationShot"]); legacy.removeValue(forKey: "stationShot")
+        XCTAssertNil(try JSONDecoder().decode(AcceptedCaptureRecord.self, from: JSONSerialization.data(withJSONObject: legacy)).stationShot)
+    }
+
 }
 
 #endif

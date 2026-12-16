@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from packlab_core.camera_backend import CameraRefusal, StationShotFields
 from packlab_core.transfer_protocol import TransferProtocolError
 
 ACTIONS = ("capture", "finish")
@@ -47,6 +48,10 @@ _STATUS_KEYS = {
     "last_result",
 }
 _RESULT_KEYS = {"command_id", "action", "outcome", "reasons", "message"}
+#: PL-0535: a phone answering a station command echoes the shot id and names its photo.
+_RESULT_OPTIONAL_KEYS = {"shot_id", "photo_id"}
+_PHOTO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_STATION_KEYS = {"shot_id", "ring_index", "stop_index", "platter_deg", "top_down"}
 
 
 class RemoteControlError(TransferProtocolError):
@@ -60,14 +65,19 @@ class RemoteCommand:
     action: str
     issued_at: float
     expires_at: float
+    #: PL-0535 station fields (capture only); None keeps the PL-0429 wire unchanged.
+    station: StationShotFields | None = None
 
     def wire(self, now: float) -> dict[str, object]:
-        return {
+        body: dict[str, object] = {
             "message": "remote_command",
             "command_id": self.command_id,
             "action": self.action,
             "expires_in_ms": max(0, int((self.expires_at - now) * 1000)),
         }
+        if self.station is not None:
+            body["station"] = self.station.wire()
+        return body
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +87,8 @@ class CommandResult:
     outcome: str
     reasons: tuple[str, ...]
     message: str
+    shot_id: str | None = None
+    photo_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +122,34 @@ def _bool(value: object, name: str) -> bool:
     return value
 
 
+def _station_shot_id(value: object) -> bool:
+    try:
+        StationShotFields(value, 0, 0, 0.0, False)  # type: ignore[arg-type]
+    except CameraRefusal:
+        return False
+    return True
+
+
+def parse_station(value: object) -> StationShotFields:
+    """Strict parse of a capture command's station fields (PL-0535)."""
+    if isinstance(value, StationShotFields):
+        return value
+    if not isinstance(value, dict) or set(value) != _STATION_KEYS:
+        raise RemoteControlError("bad_request", "station keys are not recognised")
+    try:
+        return StationShotFields(
+            value["shot_id"],
+            value["ring_index"],
+            value["stop_index"],
+            value["platter_deg"],
+            value["top_down"],
+        )
+    except CameraRefusal as error:
+        raise RemoteControlError(
+            "bad_request", f"station {error.detail} is out of bounds"
+        ) from error
+
+
 def parse_status(value: dict[str, object], *, received_at: float) -> DeviceControlStatus:
     """Strict, bounded parse of a phone status report (unknown keys refused)."""
     if set(value) - _STATUS_KEYS or not {"scan_active", "control_enabled"} <= set(value):
@@ -117,9 +157,12 @@ def parse_status(value: dict[str, object], *, received_at: float) -> DeviceContr
     result = value.get("last_result")
     parsed: CommandResult | None = None
     if result is not None:
-        if not isinstance(result, dict) or set(result) != _RESULT_KEYS:
+        if not isinstance(result, dict) or not (
+            _RESULT_KEYS <= set(result) <= _RESULT_KEYS | _RESULT_OPTIONAL_KEYS
+        ):
             raise RemoteControlError("bad_request", "last_result keys are not recognised")
         reasons = result["reasons"]
+        shot_id, photo_id = result.get("shot_id"), result.get("photo_id")
         if (
             not isinstance(result["command_id"], str)
             or not _COMMAND_ID.fullmatch(result["command_id"])
@@ -128,6 +171,11 @@ def parse_status(value: dict[str, object], *, received_at: float) -> DeviceContr
             or not isinstance(reasons, list)
             or len(reasons) > 8
             or any(not isinstance(r, str) or not _REASON.fullmatch(r) for r in reasons)
+            or (shot_id is not None and not _station_shot_id(shot_id))
+            or (
+                photo_id is not None
+                and not (isinstance(photo_id, str) and _PHOTO_ID.fullmatch(photo_id))
+            )
         ):
             raise RemoteControlError("bad_request", "last_result is malformed")
         parsed = CommandResult(
@@ -136,6 +184,8 @@ def parse_status(value: dict[str, object], *, received_at: float) -> DeviceContr
             str(result["outcome"]),
             tuple(reasons),
             _text(result["message"], "message", 256),
+            shot_id,
+            photo_id,
         )
     return DeviceControlStatus(
         scan_active=_bool(value["scan_active"], "scan_active"),
@@ -212,9 +262,10 @@ class RemoteControlHub:
         with self._cond:
             return self._status.get(device_id)
 
-    def issue(self, device_id: str, action: str) -> RemoteCommand:
+    def issue(self, device_id: str, action: str, *, station: object | None = None) -> RemoteCommand:
+        """Queue ``action``; ``station`` (capture only) adds the PL-0535 station fields."""
         try:
-            return self._issue(device_id, action)
+            return self._issue(device_id, action, station)
         finally:
             self._flush()
 
@@ -237,9 +288,14 @@ class RemoteControlHub:
         finally:
             self._flush()
 
-    def _issue(self, device_id: str, action: str) -> RemoteCommand:
+    def _issue(self, device_id: str, action: str, station: object | None) -> RemoteCommand:
         if action not in ACTIONS:
             raise RemoteControlError("bad_request", "unknown remote action")
+        fields = None
+        if station is not None:
+            if action != "capture":
+                raise RemoteControlError("bad_request", "station fields go with capture only")
+            fields = parse_station(station)
         with self._cond:
             now = self._clock()
             if not self._is_active(device_id):
@@ -252,10 +308,11 @@ class RemoteControlHub:
                 # One at a time: a double click must not become two captures.
                 raise RemoteControlError("command_pending", "a command is still waiting")
             command = RemoteCommand(
-                uuid.uuid4().hex, device_id, action, now, now + COMMAND_TTL_SECONDS
+                uuid.uuid4().hex, device_id, action, now, now + COMMAND_TTL_SECONDS, fields
             )
             self._pending[device_id] = command
-            self._record("issued", device_id, command_id=command.command_id, action=action)
+            extra = {} if fields is None else {"shot_id": fields.shot_id}
+            self._record("issued", device_id, command_id=command.command_id, action=action, **extra)
             self._cond.notify_all()
             return command
 
@@ -313,6 +370,15 @@ class RemoteControlHub:
                     raise RemoteControlError("unknown_command", "result for an unknown command")
                 if known[0].action != result.action:
                     raise RemoteControlError("bad_request", "result action does not match")
+                expected = None if known[0].station is None else known[0].station.shot_id
+                if result.shot_id is not None and result.shot_id != expected:
+                    self._record(
+                        "rejected_result",
+                        device_id,
+                        command_id=result.command_id,
+                        reason="shot_mismatch",
+                    )
+                    raise RemoteControlError("bad_request", "result shot does not match")
                 if known[1] is None:  # first report of this result; repeats are not re-logged
                     self._delivered[result.command_id] = (known[0], result)
                     self._record(
@@ -322,6 +388,14 @@ class RemoteControlHub:
                         action=result.action,
                         outcome=result.outcome,
                         reasons=list(result.reasons),
+                        **{
+                            key: value
+                            for key, value in (
+                                ("shot_id", result.shot_id),
+                                ("photo_id", result.photo_id),
+                            )
+                            if value is not None
+                        },
                     )
             self._status[device_id] = status
             return status

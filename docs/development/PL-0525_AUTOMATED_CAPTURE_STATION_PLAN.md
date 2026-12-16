@@ -255,6 +255,39 @@ pairing time (`detail.captured_at_is`); the per-shot quality verdict moves to PL
 checks); the phone result has no photo id, so matching phone photos to shots needs a photo id
 or sequence in the PL-0535 result protocol.
 
+PL-0535 as built (software half; not yet on a device or the rig):
+- Protocol: a `capture` command may carry `station` = {`shot_id`, `ring_index`, `stop_index`,
+  `platter_deg`, `top_down`}; Studio sends it only from a station run
+  (`StationRunner._capture` -> `PhoneRemoteCamera.set_station_shot` -> `RemoteControlHub.issue`),
+  using the platter angle the rig reported (the planned one for top-down). Bounds are checked
+  by the hub before queueing and again on the phone. A command without `station` is the
+  PL-0429 command unchanged; an older app ignores the key.
+- The phone answers a station command with `shot_id` echoed and `photo_id` (its capture id) on
+  a captured photo; other results keep the five PL-0429 keys. Studio refuses a captured result
+  without the echo (`phone_station_mode_unsupported`: the app has no station mode) and an echo
+  of another shot. This closes the photo-id gap noted under PL-0528.
+- Station mode on the phone: entered only by a station command or the operator's "Station
+  mode" setting (never persisted), shown on screen while on, ended with the scan. It turns off
+  the ARKit coverage gate (object centre, view angle, strict-order wedge, AR pose evidence),
+  locks focus and then exposure through AVFoundation after the first accepted shot (on the
+  device ARKit drives; never half locked: a failure leaves both on auto, is recorded and is
+  retried after the next accepted shot; `lock_applied` is the applied state, not read back
+  from the device; after an AR camera restart the lock is tried again and usually records
+  `failed` while focus re-settles), and blocks a shot whose preview frame the station
+  sharpness band rejects. That frame is analysed when the request arrives and may be at most
+  0.5 s old (hand-held: 2 s), so a frame from mid-turn is not judged. Each photo's accepted
+  record carries `stationShot` (Studio's fields, entry, lock state, the preview frame's
+  sharpness and timestamp, and the threshold status).
+- Station sharpness bands (accept 0.012, warn 0.004) come from `SharpnessCalibrationHarness`
+  with placeholder labels: provisional and uncalibrated (PL-0481 F1,
+  `provisional_uncalibrated_pl0481_f1`), to be replaced by labelled rig photos (PL-0533).
+- Known limit: an app without station mode that receives a station command takes the photo
+  (it ignores the fields) before Studio refuses it for the missing echo, so that phone package
+  holds a photo without station fields; update the app before a station run. A capability
+  flag in the status is not possible: a PL-0429 Studio refuses unknown status keys.
+- Open (owner gates): device install and a run on the real rig; whether ARKit keeps the
+  AVFoundation lock on the owner's iPhone is unverified.
+
 Camera settings recorded per run (all backends): lens, focal length, aperture, ISO, shutter,
 white balance, focus mode (manual, locked after the first ring), image format (JPEG/HEIC for
 Build; RAW kept beside it if the camera writes both).

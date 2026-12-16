@@ -200,6 +200,114 @@ public enum SharpnessCalibrationHarness {
     }
 }
 
+// MARK: - PL-0535 station (turntable) capture mode
+
+/// Sharpness bands for a phone fixed on the capture station.
+///
+/// PROVISIONAL AND UNCALIBRATED (PL-0481 F1): the three labelled values below are placeholders
+/// chosen for the code path, not owner- or device-measured captures. Reasoning only: on the
+/// station the whole product and part of the platter stay in frame at every ring, so the
+/// product covers fewer cells of the fixed 48x48 analysis grid than in a hand-held close-up
+/// and the same focus scores lower; with no hand shake the remaining blur causes are focus
+/// and a platter that has not settled. Replace them with `SharpnessCalibrationHarness` output
+/// from labelled photos taken on the real rig (PL-0533) with `ownerDeviceVerified: true`.
+public enum StationSharpnessPolicy {
+    public static let placeholderSamples: [SharpnessCalibrationSample] = [
+        SharpnessCalibrationSample(label: .blurred, metric: 0.004),
+        SharpnessCalibrationSample(label: .usable, metric: 0.008),
+        SharpnessCalibrationSample(label: .sharp, metric: 0.012)
+    ]
+    public static let calibration = SharpnessCalibrationHarness.suggestThresholds(from: placeholderSamples, ownerDeviceVerified: false)
+    public static var thresholds: SharpnessThresholds { calibration.thresholds }
+    /// Recorded with every station photo so no one reads these bands as measured.
+    public static let thresholdStatus = "provisional_uncalibrated_pl0481_f1"
+}
+
+/// How the station mode was entered. There is no third way: a plain command or a tap never
+/// switches it on.
+public enum StationModeEntry: String, Codable, Sendable, Equatable { case stationCommand = "station_command", operatorSetting = "operator_setting" }
+
+/// Focus/exposure lock on the station: none until the first accepted shot. `lockApplied`
+/// means AVFoundation accepted the focus and exposure lock on the device ARKit drives; it is
+/// the applied state, not read back from the device (whether ARKit keeps it is unverified on
+/// a phone). `failed`: focus did not lock, so neither did exposure (both stay on auto) and the
+/// lock is tried again after the next accepted shot. `unavailable`: no controllable device.
+public enum StationCameraLockState: String, Codable, Sendable, Equatable { case notRequested = "not_requested", lockApplied = "lock_applied", failed, unavailable }
+
+/// Stored with each photo taken in station mode (accepted record, `stationShot`).
+public struct StationShotRecord: Codable, Sendable, Equatable {
+    /// Studio's fields for this shot; nil for a tap in station mode entered by the setting.
+    public let shot: RemoteStationShot?
+    public let entry: StationModeEntry
+    /// The lock state when this photo was taken (the first photo is always on auto).
+    public let cameraLock: StationCameraLockState
+    public let sharpnessThresholdStatus: String
+    /// Sharpness of the live preview frame the gate judged (taken after the request arrived,
+    /// at most `StationCaptureMode.maximumFrameAge` before it was judged), not of the still.
+    public let sharpness: Double?
+    /// Uptime timestamp of that preview frame.
+    public let sharpnessFrameTimestamp: Double?
+    public init(shot: RemoteStationShot?, entry: StationModeEntry, cameraLock: StationCameraLockState, sharpnessThresholdStatus: String = StationSharpnessPolicy.thresholdStatus, sharpness: Double? = nil, sharpnessFrameTimestamp: Double? = nil) { self.shot = shot; self.entry = entry; self.cameraLock = cameraLock; self.sharpnessThresholdStatus = sharpnessThresholdStatus; self.sharpness = sharpness; self.sharpnessFrameTimestamp = sharpnessFrameTimestamp }
+}
+
+/// PL-0535 station mode: the phone is fixed and the product turns, so the ARKit coverage
+/// gate (object center, view angle, strict-order wedge, AR pose evidence) does not apply,
+/// focus and exposure lock after the first accepted shot, and a remote shot is refused when
+/// the station sharpness band rejects it (there is no operator to override a blurred photo).
+public struct StationCaptureMode: Sendable, Equatable {
+    public private(set) var entry: StationModeEntry?
+    public private(set) var acceptedShots = 0
+    public private(set) var cameraLock: StationCameraLockState = .notRequested
+    public init() {}
+    public var isActive: Bool { entry != nil }
+    /// A station shot is judged on a preview frame at most this old (seconds); the platter has
+    /// just stopped, so the hand-held 2 s allowance could judge a frame taken mid-turn.
+    public static let maximumFrameAge: TimeInterval = 0.5
+
+    /// Enters on a station command or with the operator's setting on; returns true only when
+    /// this call switched it on (the caller announces it on screen).
+    @discardableResult
+    public mutating func enter(stationCommand: Bool, operatorSetting: Bool) -> Bool {
+        guard entry == nil else { return false }
+        if stationCommand { entry = .stationCommand } else if operatorSetting { entry = .operatorSetting }
+        return entry != nil
+    }
+
+    /// Switching the setting off ends a mode it started; a station-command mode ends with the scan.
+    public mutating func operatorSettingChanged(_ on: Bool) {
+        if on { enter(stationCommand: false, operatorSetting: true) } else if entry == .operatorSetting { self = StationCaptureMode() }
+    }
+
+    public mutating func end() { self = StationCaptureMode() }
+
+    public var appliesARCoverageGate: Bool { !isActive }
+    public var sharpnessThresholds: SharpnessThresholds { isActive ? StationSharpnessPolicy.thresholds : .provisional }
+
+    /// Blocking reasons for a station shot from the live frame's sharpness.
+    public func blockingReasons(sharpness: SharpnessMetric) -> [String] {
+        guard isActive else { return [] }
+        switch sharpness.band {
+        case .reject: return ["station_sharpness_reject"]
+        case .unavailable: return ["sharpness_unavailable"]
+        case .accept, .warn: return []
+        }
+    }
+
+    /// Counts an accepted station photo; true when the camera should lock now: after the
+    /// first accepted shot, and again after a later one while the lock has failed.
+    public mutating func recordAcceptedShot() -> Bool {
+        guard isActive else { return false }
+        acceptedShots += 1
+        return cameraLock == .failed || (acceptedShots == 1 && cameraLock == .notRequested)
+    }
+
+    public mutating func recordCameraLock(_ state: StationCameraLockState) { if isActive { cameraLock = state } }
+
+    public func record(shot: RemoteStationShot?, sharpness: Double?, frameTimestamp: Double? = nil) -> StationShotRecord? {
+        entry.map { StationShotRecord(shot: shot, entry: $0, cameraLock: cameraLock, sharpness: sharpness, sharpnessFrameTimestamp: frameTimestamp) }
+    }
+}
+
 public enum MotionBlurRisk: String, Codable, Sendable, Equatable {
     case none
     case warning

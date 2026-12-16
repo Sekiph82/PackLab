@@ -51,6 +51,12 @@ final class CaptureRuntimeViewModel: ObservableObject {
     @Published private(set) var m04ReflectionGuidance: [String] = []
     @Published private(set) var m04AsymmetricCoverage: AsymmetricCoverageEvaluation?
     @Published private(set) var m04TurntableCoverage: TurntableCoverageSnapshot?
+    /// PL-0535 station mode (fixed phone, the product turns). Entered only by a station
+    /// command from PackLab Studio or by the operator's setting below; ends with the scan.
+    @Published private(set) var stationMode = StationCaptureMode()
+    /// Operator setting "Station mode"; never persisted (every launch starts off).
+    @Published private(set) var stationModeSetting = false
+    static let stationModeEnteredMessage = "Station mode on — fixed phone, the product turns: AR coverage gate off; focus and exposure lock after the first photo"
     private let trackingService: any ARTrackingService
     private let motionService: any MotionService
     private let healthMonitor: DeviceHealthMonitor
@@ -214,6 +220,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         m04TurntableCoverage = m04TurntableModel?.snapshot()
         m04ConsecutiveHighlightBlocks = 0
         m04ReflectionGuidance = []
+        stationMode.end()
         m04QualityRuntime = M04CandidateQualityRuntime(preset: preset)
         m04QualityLogStore = layout.map { QualityCandidateLogStore(layout: $0) }
         m04SessionLayout = layout
@@ -542,7 +549,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         var motionAtCapture = motion
         if motionAtCapture.samples.isEmpty { for sample in await motionService.records() { motionAtCapture.append(sample) } }
         let evidence = AcceptedStillEvidenceBinder.bind(still: still, poses: posesAtCapture, motion: motionAtCapture, bridge: bridge)
-        let manualRecord = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: evidence.pose ?? record.poseBinding, motionBinding: evidence.motion ?? record.motionBinding, passMetadata: record.passMetadata, manualAudit: audit, turntableEvidence: record.turntableEvidence)
+        let manualRecord = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: evidence.pose ?? record.poseBinding, motionBinding: evidence.motion ?? record.motionBinding, passMetadata: record.passMetadata, manualAudit: audit, turntableEvidence: record.turntableEvidence, stationShot: record.stationShot)
         let manualMetadata = (try? JSONEncoder().encode(manualRecord)) ?? metadata
         try await store.storeAcceptedCapture(still: still, record: manualRecord, metadata: manualMetadata, state: state, poses: posesAtCapture, motion: motionAtCapture, bridge: bridge)
         if let photoLayout, let pendingPhoto {
@@ -579,21 +586,49 @@ final class CaptureRuntimeViewModel: ObservableObject {
         return (photo, source)
     }
 
-    func requestManualCapture(captureID: String = UUID().uuidString, monotonicTimestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) async -> (decision: ManualCaptureDecision, still: AcceptedStill?) {
+    /// `station` (PL-0535): the capture station's fields for this shot; they put the phone in
+    /// station mode (announced on screen) and are stored with the photo.
+    func requestManualCapture(captureID: String = UUID().uuidString, monotonicTimestamp: TimeInterval = ProcessInfo.processInfo.systemUptime, station: RemoteStationShot? = nil) async -> (decision: ManualCaptureDecision, still: AcceptedStill?) {
         // One capture at a time: the next one must read the state the previous one committed.
         guard !manualCaptureInFlight else { return (ManualCaptureDecision(allowed: false, warnings: [], blockingReasons: ["capture_in_flight"]), nil) }
         manualCaptureInFlight = true
         defer { manualCaptureInFlight = false }
-        // A just-detected AR world change shows its own reset message instead of a capture toast.
-        if validateObjectCenterWorld() { return (await refuseManual(["object_center_unset"], captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil) }
+        if stationMode.enter(stationCommand: station != nil, operatorSetting: stationModeSetting) {
+            showCaptureToast(CaptureRuntimeViewModel.stationModeEnteredMessage)
+        }
+        // A just-detected AR world change shows its own reset message instead of a capture toast
+        // (not on the station: the phone is fixed and AR coverage is not used there).
+        if validateObjectCenterWorld() && stationMode.appliesARCoverageGate { return (await refuseManual(["object_center_unset"], captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil) }
         let coveredBefore = m04Coverage.capturedSectors.count
-        let outcome = await performManualCapture(captureID: captureID, monotonicTimestamp: monotonicTimestamp)
+        let outcome = await performManualCapture(captureID: captureID, monotonicTimestamp: monotonicTimestamp, station: station)
+        if outcome.still != nil, stationMode.recordAcceptedShot() { lockStationCamera() }
         let coveredAfter = m04Coverage.capturedSectors.count
         let coverage = requiredCoverage
         let observation = m04Coverage.observations.last { $0.captureID == captureID }
         let hint = outcome.decision.blockingReasons.first.map { ContentView.manualBlockHint($0) }
-        showCaptureToast(CaptureToast.text(decision: outcome.decision, saved: outcome.still != nil, observation: observation, newlyCovered: coveredAfter > coveredBefore, capturedCount: coverage.captured, totalCount: coverage.total, blockHint: hint, orbit: m04ActivePreset.id != .turntable))
+        showCaptureToast(CaptureToast.text(decision: outcome.decision, saved: outcome.still != nil, observation: observation, newlyCovered: coveredAfter > coveredBefore, capturedCount: coverage.captured, totalCount: coverage.total, blockHint: hint, orbit: m04ActivePreset.id != .turntable && stationMode.appliesARCoverageGate))
         return outcome
+    }
+
+    /// Operator "Station mode" setting: on enters station mode at the next capture of this
+    /// scan; off ends a mode the setting started (a station-command mode ends with the scan).
+    func setStationModeSetting(_ on: Bool) {
+        stationModeSetting = on
+        let wasActive = stationMode.isActive
+        stationMode.operatorSettingChanged(on && m04CoverageActive)
+        if stationMode.isActive && !wasActive { showCaptureToast(CaptureRuntimeViewModel.stationModeEnteredMessage) }
+    }
+
+    /// Locks focus and exposure where they settled for the first station photo (AVFoundation,
+    /// on the device ARKit drives). Without that device the state is recorded as unavailable.
+    private func lockStationCamera() {
+        #if canImport(AVFoundation)
+        if let composition = cameraControlComposition {
+            stationMode.recordCameraLock(composition.lockForStation())
+            return
+        }
+        #endif
+        stationMode.recordCameraLock(.unavailable)
     }
 
     /// Required-ring wedges only, matching missingSectors (optional rings excluded).
@@ -607,25 +642,29 @@ final class CaptureRuntimeViewModel: ObservableObject {
     var activeScanName: String?
     var activeSessionID: String? { m04SessionLayout?.sessionID }
 
-    private func performManualCapture(captureID: String, monotonicTimestamp: TimeInterval) async -> (decision: ManualCaptureDecision, still: AcceptedStill?) {
+    private func performManualCapture(captureID: String, monotonicTimestamp: TimeInterval, station: RemoteStationShot? = nil) async -> (decision: ManualCaptureDecision, still: AcceptedStill?) {
         guard let layout = m04SessionLayout, let stateData = try? Data(contentsOf: layout.state), let state = try? JSONDecoder().decode(PersistedSessionState.self, from: stateData) else {
             return (publishManualBlock(["session_not_ready"]), nil)
         }
         // Orbit coverage is measured around the object, so it must be set first (not for turntable).
         validateObjectCenterWorld()
-        if m04ObjectCenter == nil && m04ActivePreset.id != .turntable {
+        if m04ObjectCenter == nil && m04ActivePreset.id != .turntable && stationMode.appliesARCoverageGate {
             return (await refuseManual(["object_center_unset"] + (m04Evaluation == nil ? ["live_frame_unavailable"] : []), captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil)
         }
-        guard let evaluation = m04Evaluation else {
+        // Station: judge a preview frame taken now (the platter has just stopped), not the
+        // last ~2 Hz live-loop frame, which may be from mid-turn or the previous stop.
+        let fresh = stationMode.isActive ? await analyzeLiveCandidateFrame() : nil
+        guard let evaluation = fresh ?? m04Evaluation else {
             return (evaluateManualCapture(monotonicTimestamp: monotonicTimestamp, cameraReady: false, sessionReady: false, sourceIntegrityReady: false, metadataReady: false, poseEvidenceReady: false), nil)
         }
         let evidenceAge = monotonicTimestamp - evaluation.input.monotonicTimestamp
-        guard evidenceAge.isFinite, evidenceAge <= CaptureRuntimeViewModel.maximumLiveEvidenceAge else {
+        let maximumAge = stationMode.isActive ? StationCaptureMode.maximumFrameAge : CaptureRuntimeViewModel.maximumLiveEvidenceAge
+        guard evidenceAge.isFinite, evidenceAge <= maximumAge else {
             return (await refuseManual(["live_frame_stale"], captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil)
         }
         // Orbit photos must show the package: refuse when the camera points away from the
         // object center or sits below the table surface (the table would hide the package).
-        if m04ActivePreset.id != .turntable, let center = m04ObjectCenter, let livePose = evaluation.input.pose?.aligned.sample {
+        if m04ActivePreset.id != .turntable, stationMode.appliesARCoverageGate, let center = m04ObjectCenter, let livePose = evaluation.input.pose?.aligned.sample {
             if let angle = OrbitGuidance.viewAngleToCenter(pose: livePose, center: center.position), angle > OrbitGuidance.maximumViewAngleDegrees {
                 return (await refuseManual(["object_not_in_view"], captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil)
             }
@@ -638,10 +677,19 @@ final class CaptureRuntimeViewModel: ObservableObject {
                 return (await refuseManual(["capture_out_of_order"], captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil)
             }
         }
-        let record = AcceptedCaptureRecord(captureID: captureID, sequence: state.nextSequence, sourceFilename: "\(captureID).heic", metadataFilename: "\(captureID).json")
+        // Station: no operator overrides a blurred photo, so the station sharpness band blocks.
+        var stationSharpness: SharpnessMetric?
+        if stationMode.isActive {
+            let metric = SharpnessAnalyzer.analyze(evaluation.input.frame, thresholds: stationMode.sharpnessThresholds)
+            let blocks = stationMode.blockingReasons(sharpness: metric)
+            if !blocks.isEmpty { return (await refuseManual(blocks, captureID: captureID, monotonicTimestamp: monotonicTimestamp), nil) }
+            stationSharpness = metric
+        }
+        let record = AcceptedCaptureRecord(captureID: captureID, sequence: state.nextSequence, sourceFilename: "\(captureID).heic", metadataFilename: "\(captureID).json", stationShot: stationMode.record(shot: station, sharpness: stationSharpness?.normalizedLaplacianVariance, frameTimestamp: stationSharpness == nil ? nil : evaluation.input.monotonicTimestamp))
         // The committed state advances with the accepted capture (same transaction).
         let next = PersistedSessionState(sessionID: state.sessionID, schemaVersion: state.schemaVersion, nextSequence: state.nextSequence + 1, epoch: state.epoch, acceptedIDs: state.acceptedIDs + [captureID], rejectedIDs: state.rejectedIDs, replacementTrace: state.replacementTrace)
-        let poseReady = evaluation.input.pose?.aligned.status == "available" && evaluation.input.pose?.aligned.sample != nil
+        // The station's pose comes from the rig (Studio), not from ARKit.
+        let poseReady = !stationMode.appliesARCoverageGate || (evaluation.input.pose?.aligned.status == "available" && evaluation.input.pose?.aligned.sample != nil)
         let cameraReady = captureAdmissionService != nil && cameraRecoveryState != .denied && cameraRecoveryState != .unavailable && cameraRecoveryState != .failed && cameraRecoveryState != .blocked
         do {
             let nextData = try JSONEncoder().encode(next)
@@ -801,6 +849,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         guard m04SessionLayout?.sessionID == sessionID else { return }
         stopLiveCandidateLoop()
         m04CoverageActive = false
+        stationMode.end()
         m04SessionLayout = nil
         m04QualityLogStore = nil
         m04Evaluation = nil
@@ -858,7 +907,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         guard let observation = observeTurntableAngle(captureID: record.captureID, angleDegrees: angleDegrees) else { return (AutoCaptureDecision(allowed: false, reasons: ["turntable_angle_unavailable"]), nil, nil) }
         let evidence = AcceptedStillEvidenceBinder.bind(still: still, poses: poses, motion: motion, bridge: bridge)
         let motionBinding = evidence.motion?.status == "available" ? evidence.motion : (record.motionBinding ?? evidence.motion)
-        let enriched = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: record.poseBinding, motionBinding: motionBinding, passMetadata: record.passMetadata, manualAudit: record.manualAudit, turntableEvidence: observation)
+        let enriched = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: record.poseBinding, motionBinding: motionBinding, passMetadata: record.passMetadata, manualAudit: record.manualAudit, turntableEvidence: observation, stationShot: record.stationShot)
         let enrichedMetadata = (try? JSONEncoder().encode(enriched)) ?? metadata
         // Turntable angle evidence is an independent coverage source. Preserve
         // caller-provided pose evidence without synthesizing an unavailable AR
@@ -874,7 +923,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         guard case .accepted(let still) = outcome.result else { return (outcome.decision, nil) }
         try await store.storeAcceptedCapture(still: still, record: record, metadata: metadata, state: state, poses: poses, motion: motion, bridge: bridge)
         let evidence = AcceptedStillEvidenceBinder.bind(still: still, poses: poses, motion: motion, bridge: bridge)
-        _ = recordAcceptedCaptureCoverage(AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: evidence.pose ?? record.poseBinding, motionBinding: evidence.motion ?? record.motionBinding, passMetadata: record.passMetadata, manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence))
+        _ = recordAcceptedCaptureCoverage(AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: evidence.pose ?? record.poseBinding, motionBinding: evidence.motion ?? record.motionBinding, passMetadata: record.passMetadata, manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence, stationShot: record.stationShot))
         return (outcome.decision, still)
     }
 
@@ -884,7 +933,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         guard let service = captureAdmissionService else { throw CameraServiceError.failed("capture_backend_unavailable") }
         let result = await service.capture(captureID: captureID)
         guard case .accepted(let still) = result else { return (decision, nil) }
-        let detailRecord = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: poseBinding ?? record.poseBinding, motionBinding: record.motionBinding, passMetadata: decision.metadata, manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence)
+        let detailRecord = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: poseBinding ?? record.poseBinding, motionBinding: record.motionBinding, passMetadata: decision.metadata, manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence, stationShot: record.stationShot)
         let detailMetadata = (try? JSONEncoder().encode(detailRecord)) ?? metadata
         try await store.storeAcceptedCapture(still: still, record: detailRecord, metadata: detailMetadata, state: state, poses: poses, motion: motion, bridge: bridge)
         recordAcceptedCaptureCoverage(detailRecord)
@@ -897,7 +946,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         guard let service = captureAdmissionService else { throw CameraServiceError.failed("capture_backend_unavailable") }
         let result = await service.capture(captureID: captureID)
         guard case .accepted(let still) = result else { return (decision, nil) }
-        let baseRecord = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: poseBinding ?? record.poseBinding, motionBinding: record.motionBinding, passMetadata: CapturePassMetadata(passID: .base, required: false, evidenceStatus: decision.evaluation.status), manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence)
+        let baseRecord = AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: poseBinding ?? record.poseBinding, motionBinding: record.motionBinding, passMetadata: CapturePassMetadata(passID: .base, required: false, evidenceStatus: decision.evaluation.status), manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence, stationShot: record.stationShot)
         let baseMetadata = (try? JSONEncoder().encode(baseRecord)) ?? metadata
         try await store.storeAcceptedCapture(still: still, record: baseRecord, metadata: baseMetadata, state: state, poses: poses, motion: motion, bridge: bridge)
         recordAcceptedCaptureCoverage(baseRecord)
@@ -987,7 +1036,8 @@ final class CaptureRuntimeViewModel: ObservableObject {
 
     /// Focus/exposure/WB are reported from the AVCaptureDevice ARKit itself drives
     /// (configurableCaptureDeviceForPrimaryCamera). They stay in continuous auto mode:
-    /// ARKit manages them for tracking, so no lock is applied while AR runs.
+    /// ARKit manages them for tracking, so no lock is applied while AR runs, except in
+    /// PL-0535 station mode (focus/exposure lock after the first accepted station shot).
     private func configureARCameraControls() {
         #if !targetEnvironment(simulator)
         guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera,
@@ -1006,6 +1056,13 @@ final class CaptureRuntimeViewModel: ObservableObject {
         composition.configureExposure(bias: 0)
         composition.configureWhiteBalance()
         composition.controls.setMessage("ARKit-managed auto focus, exposure and white balance (locks not applied during AR tracking)")
+        // PL-0535: a camera restart mid station run puts focus back on auto: try the lock again
+        // (it usually fails while focus re-settles, which is recorded and retried after the
+        // next accepted shot; the first shot's focus is not restored).
+        if stationMode.cameraLock == .lockApplied {
+            stationMode.recordCameraLock(composition.lockForStation())
+            composition.controls.setMessage("Station mode: focus/exposure lock \(stationMode.cameraLock.rawValue) after a camera restart")
+        }
         #endif
     }
     #endif
@@ -1017,7 +1074,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
     /// settled observable state (the adapter always reports stabilizing), so it is not polled.
     private func observeCameraControlsIfDue() {
         controlObservationTick += 1
-        guard controlObservationTick % 10 == 0, let composition = cameraControlComposition,
+        guard controlObservationTick % 10 == 0, stationMode.cameraLock != .lockApplied, let composition = cameraControlComposition,
               let focus = try? AVFoundationFocusAdapter.observe(driver: composition.coordinator.driver, coordinator: composition.coordinator),
               focus != composition.controls.state.focus else { return }
         composition.controls.setFocus(focus)
@@ -1041,7 +1098,7 @@ final class CaptureRuntimeViewModel: ObservableObject {
         guard case .accepted(let still) = result else { throw CameraServiceError.failed("capture_rejected") }
         try await store.storeAcceptedCapture(still: still, record: record, metadata: metadata, state: state, poses: poses, motion: motion, bridge: bridge)
         let evidence = AcceptedStillEvidenceBinder.bind(still: still, poses: poses, motion: motion, bridge: bridge)
-        _ = recordAcceptedCaptureCoverage(AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: evidence.pose ?? record.poseBinding, motionBinding: evidence.motion ?? record.motionBinding, passMetadata: record.passMetadata, manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence))
+        _ = recordAcceptedCaptureCoverage(AcceptedCaptureRecord(captureID: record.captureID, sequence: record.sequence, sourceFilename: record.sourceFilename, metadataFilename: record.metadataFilename, acceptedAt: record.acceptedAt, poseBinding: evidence.pose ?? record.poseBinding, motionBinding: evidence.motion ?? record.motionBinding, passMetadata: record.passMetadata, manualAudit: record.manualAudit, turntableEvidence: record.turntableEvidence, stationShot: record.stationShot))
         return still
     }
 
@@ -1313,6 +1370,11 @@ struct ContentView: View {
                                 .font(.caption2).buttonStyle(.borderedProminent).tint(.purple)
                                 .accessibilityIdentifier("remoteControlIndicator")
                         }
+                        if let entry = runtime.stationMode.entry {
+                            Text("Station mode (\(entry == .stationCommand ? "PackLab capture station" : "setting")) — AR coverage gate off; focus/exposure: \(runtime.stationMode.cameraLock.rawValue)")
+                                .font(.caption2).padding(4).background(.orange.opacity(0.85), in: RoundedRectangle(cornerRadius: 6)).foregroundStyle(.white)
+                                .accessibilityIdentifier("stationModeIndicator")
+                        }
                         if let manual = runtime.manualCaptureDecision, !manual.blockingReasons.isEmpty {
                             VStack(alignment: .leading, spacing: 2) {
                                 ForEach(manual.blockingReasons, id: \.self) { Text("Manual blocked: \(ContentView.manualBlockHint($0))") }
@@ -1398,6 +1460,13 @@ struct ContentView: View {
                     Menu {
                         // PL-0429: off by default; the paired PackLab may then request captures.
                         Button(remote.enabled ? "Stop PackLab remote capture" : "Allow PackLab to trigger captures", systemImage: "dot.radiowaves.left.and.right") { remote.enabled.toggle() }
+                        // PL-0535: explicit setting for a phone fixed on the capture station.
+                        if runtime.stationMode.entry == .stationCommand {
+                            // Started by PackLab's station run; it ends with the scan.
+                            Button("Station mode on (PackLab capture station)", systemImage: "rotate.3d") {}.disabled(true)
+                        } else {
+                            Button(runtime.stationModeSetting ? "Turn off station mode" : "Station mode (fixed phone, turntable)", systemImage: "rotate.3d") { runtime.setStationModeSetting(!runtime.stationModeSetting) }
+                        }
                         Button("Protocol", systemImage: "list.bullet.rectangle") { showActiveProtocol = true }
                         if ARPreviewFeatureFlag.isEnabled() {
                             Button("AR Preview", systemImage: "arkit") { showARPreview = true }
@@ -1458,8 +1527,10 @@ struct ContentView: View {
             case .capture:
                 // Same admission as the (then disabled) Manual Capture button.
                 guard model.admitCapture() else { return .refused(command, "health_hard_stop", ContentView.manualBlockHint("health_hard_stop")) }
-                let outcome = await model.requestManualCapture()
-                if outcome.still != nil { return RemoteCommandResult(commandID: command.commandID, action: .capture, outcome: .captured, message: "photo accepted") }
+                let captureID = UUID().uuidString
+                let outcome = await model.requestManualCapture(captureID: captureID, station: command.station)
+                // The photo id goes back to Studio only for a station command (PL-0535).
+                if outcome.still != nil { return RemoteCommandResult(commandID: command.commandID, action: .capture, outcome: .captured, message: "photo accepted", photoID: captureID) }
                 let reasons = outcome.decision.blockingReasons
                 return RemoteCommandResult(commandID: command.commandID, action: .capture, outcome: reasons.isEmpty ? .failed : .refused, reasons: reasons, message: reasons.first.map { ContentView.manualBlockHint($0) } ?? "the photo was not saved")
             case .finish:
@@ -1494,6 +1565,8 @@ struct ContentView: View {
         case "object_center_unset": return "aim the crosshair where the package touches the table and tap Set object center (object_center_unset)"
         case "capture_in_flight": return "previous photo is still being saved — wait for it to finish (capture_in_flight)"
         case "capture_out_of_order": return "Out of order — go back to the blue wedge"
+        case "station_sharpness_reject": return "station photo is not sharp enough (provisional station threshold) — check focus and that the platter has stopped (station_sharpness_reject)"
+        case "sharpness_unavailable": return "sharpness could not be measured on this frame (sharpness_unavailable)"
         default: return reason
         }
     }
