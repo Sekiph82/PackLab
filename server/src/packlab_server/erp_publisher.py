@@ -151,12 +151,14 @@ class ErpPublisher:
         sha = artifact.get("content_sha256")
         if not isinstance(sha, str) or sha not in assets:
             raise ErpContractError("erp_spec_artifact_not_an_asset_of_this_revision")
-        uploaded = self.client.upload_artifact(
-            self.store.object_path(sha), str(artifact.get("media_type")), str(artifact.get("kind"))
+        # the store names objects by digest (no extension): announce the revision's own name,
+        # which ERP checks against the media type
+        return self.client.upload_artifact(
+            self.store.object_path(sha),
+            str(artifact.get("media_type")),
+            str(artifact.get("kind")),
+            file_name=str(artifact.get("file_name") or sha),
         )
-        if artifact.get("file_name"):
-            uploaded["file_name"] = str(artifact["file_name"])
-        return uploaded
 
     # --- in-process background loop --------------------------------------------------------
     def start(self) -> None:

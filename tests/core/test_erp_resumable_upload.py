@@ -35,6 +35,12 @@ class FakeErp(ThreadingHTTPServer):
         self.lose_final_answer = False
         self.hide_offset_once = False
         self.max_chunk = 1000
+        self.expire_every_chunk = False  # every link dies after one chunk (a slow uplink)
+        self.stall = False  # 202 without moving the offset
+        self.conflict_without_offset = False
+        self.ready_early = False
+        self.get_status: int | None = None
+        self.redirect_get = False
 
     @property
     def base(self) -> str:
@@ -120,6 +126,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         self._log()
+        if self.server.redirect_get:
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.server.get_status is not None:
+            self._reply(self.server.get_status, {"detail": "refused"})
+            return
         state, valid = self._state()
         if state is None or not valid:
             self._reply(403, {"detail": "link expired"})
@@ -153,12 +168,24 @@ class _Handler(BaseHTTPRequestHandler):
         if len(data) > self.server.max_chunk:
             self._reply(413, {"detail": "chunk too large"})
             return
+        if self.server.conflict_without_offset:
+            self._reply(409, {"detail": "another upload holds the lock"})
+            return
+        if self.server.stall:
+            self._reply(202, {"received_bytes": len(state["received"])}, len(state["received"]))
+            return
+        if self.server.ready_early:
+            self._reply(200, {"artifact_id": state["id"], "status": "READY"})
+            return
         if first != len(state["received"]):
             self._reply(409, {"detail": "wrong offset"}, len(state["received"]))
             return
         state["received"] += data
         state["chunks"] += 1
-        if self.server.expire_link_after_chunks == state["chunks"]:
+        if (
+            self.server.expire_every_chunk
+            or self.server.expire_link_after_chunks == state["chunks"]
+        ):
             state["expired"] = True  # the next call on this link answers 403
         if len(state["received"]) < total:
             self._reply(202, {"received_bytes": len(state["received"])}, len(state["received"]))
@@ -321,3 +348,93 @@ def test_limits_are_checked_before_anything_is_sent(erp: FakeErp, tmp_path: Path
     assert erp_client.MAX_CHUNK_BYTES == 64 * 1024**2
     assert erp_client.ARTIFACT_MAX_BYTES == 1024**3
     assert 8 * 1024**2 <= erp_client.CHUNK_BYTES <= 32 * 1024**2
+
+
+def _fails(server: FakeErp, tmp_path: Path, size: int = 3500) -> ErpRequestError:
+    with pytest.raises(ErpRequestError) as caught:
+        _client(server).upload_artifact(_file(tmp_path, size), "model/gltf-binary", "model")
+    return caught.value
+
+
+def test_a_slow_uplink_takes_as_many_links_as_it_needs_while_each_one_moves(
+    erp: FakeErp, tmp_path: Path
+) -> None:
+    path = _file(tmp_path, 9500)  # ten chunks, every link expires after one of them
+    erp.expire_every_chunk = True
+    _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    assert _stored(erp, path)["stored"]
+    assert erp.grants > erp_client.UPLOAD_IDLE_GRANTS  # progress keeps the call going
+
+
+def test_links_that_move_nothing_end_the_call(erp: FakeErp, tmp_path: Path) -> None:
+    erp.get_status = 403  # every fresh link is refused at once
+    error = _fails(erp, tmp_path)
+    assert error.status == 403 and error.retryable
+    assert erp.grants == erp_client.UPLOAD_IDLE_GRANTS
+
+
+def test_a_server_that_never_moves_the_offset_is_given_up(erp: FakeErp, tmp_path: Path) -> None:
+    erp.stall = True
+    error = _fails(erp, tmp_path)
+    assert error.code == "upload_stalled"
+    assert erp.grants == erp_client.UPLOAD_IDLE_GRANTS  # bounded: no endless loop
+
+
+def test_a_conflict_without_an_offset_asks_for_a_fresh_link(erp: FakeErp, tmp_path: Path) -> None:
+    erp.conflict_without_offset = True
+    error = _fails(erp, tmp_path)
+    assert error.code == "upload_conflict" and erp.grants == erp_client.UPLOAD_IDLE_GRANTS
+
+
+def test_a_chunk_too_large_is_refused_without_retrying(erp: FakeErp, tmp_path: Path) -> None:
+    erp.max_chunk = 500
+    error = _fails(erp, tmp_path)
+    assert error.status == 413 and not error.retryable and erp.grants == 1
+
+
+def test_ready_before_the_last_chunk_is_not_believed(erp: FakeErp, tmp_path: Path) -> None:
+    erp.ready_early = True
+    error = _fails(erp, tmp_path)
+    assert error.code == "upload_ready_early" and not error.retryable
+
+
+def test_a_redirect_on_the_signed_link_is_refused(erp: FakeErp, tmp_path: Path) -> None:
+    erp.redirect_get = True
+    error = _fails(erp, tmp_path)
+    assert error.code == "redirect_refused" and not error.retryable
+    assert not any(c[1] == "/elsewhere" for c in erp.calls)
+
+
+def test_a_file_that_shrinks_while_uploading_stops(
+    erp: FakeErp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _file(tmp_path)
+    real = erp_client._file_digest
+
+    def digest_then_shrink(p: Path) -> tuple[int, str]:
+        answer = real(p)
+        p.write_bytes(p.read_bytes()[:2500])  # cut after the announcement was computed
+        return answer
+
+    monkeypatch.setattr(erp_client, "_file_digest", digest_then_shrink)
+    with pytest.raises(ValueError, match="artifact_changed_while_reading"):
+        _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+
+
+def test_the_announced_name_carries_an_extension_erp_accepts(erp: FakeErp, tmp_path: Path) -> None:
+    digest_named = tmp_path / ("ab" * 32)  # how the server's object store names a file
+    digest_named.write_bytes(b"<svg/>")
+    artifact = _client(erp).upload_artifact(
+        digest_named, "image/svg+xml", "dieline", file_name="case-dieline"
+    )
+    assert artifact["file_name"] == "case-dieline.svg"
+    announced = next(iter(erp.uploads.values()))["doc"]
+    assert announced["file_name"] == "case-dieline.svg"
+    assert erp_client.announced_file_name("Bottle.STP", "model/step") == "Bottle.STP"
+    assert erp_client.announced_file_name("photo.png", "image/jpeg") == "photo.png.jpg"
+    long = erp_client.announced_file_name("x" * 300, "model/stl")
+    assert len(long) == 255 and long.endswith(".stl")
+    with pytest.raises(ValueError, match="media_type_not_allowed"):
+        erp_client.announced_file_name("a.webp", "image/webp")
+    with pytest.raises(ValueError, match="limits_invalid"):
+        ErpClient(erp.base, lambda: "t", allow_loopback_http=True, max_artifact_bytes=2 * 1024**3)
