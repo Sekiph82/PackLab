@@ -184,6 +184,7 @@ class StationMaskEditor(QWidget):
         self._corrected: set[str] = set()
         self._flagged: set[str] = set()  # photos the build could not make a mask for
         self._damaged: str | None = None  # why the saved corrections cannot be read
+        self._run_images: set[str] = set()
         # unsaved strokes are only dropped after a yes (tests replace this)
         self.confirm_discard: Callable[[str], bool] = lambda text: (
             QMessageBox.question(self, tr("Unsaved mask"), text) == QMessageBox.StandardButton.Yes
@@ -266,6 +267,7 @@ class StationMaskEditor(QWidget):
         self._capture_id = capture_id
         self._package_sha256 = package_sha256
         self._masks_in_package = set(run.masked_images)
+        self._run_images = {shot.image_path for shot in run.shots}
         self.title.setText(
             tr("Station masks of scan {scan}: red is ignored by the build.").format(
                 scan=capture_id if len(capture_id) <= 24 else capture_id[:8]
@@ -293,10 +295,14 @@ class StationMaskEditor(QWidget):
         """The scan's saved corrections; a damaged manifest reads as none (and is noted)."""
         self._damaged = None
         try:
-            return load_corrections(self._folder) if self._folder is not None else {}
+            saved = load_corrections(self._folder) if self._folder is not None else {}
         except StationMaskError as error:
             self._damaged = str(error)
             return {}
+        stray = sorted(set(saved) - self._run_images)
+        if stray:  # the build refuses these; only a reset clears them here
+            self._damaged = f"{stray[0]} is not a photo of this run"
+        return saved
 
     def _refresh_labels(self) -> None:
         corrected = self._saved()
@@ -479,6 +485,8 @@ class StationMaskEditor(QWidget):
         if self._folder is None:
             return
         if self._damaged is not None:  # a damaged manifest: start the scan's corrections over
+            if not self.confirm_discard(tr("Remove every saved mask correction of this scan?")):
+                return
             try:
                 reset_corrections(self._folder)
             except OSError as error:

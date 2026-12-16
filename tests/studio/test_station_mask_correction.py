@@ -149,6 +149,8 @@ def test_masks_are_corrected_in_the_window_and_the_next_build_uses_them(
         _pump(app, lambda: not window.job_manager.active_jobs())
         assert list(seen[1]["corrections"]) == [first]
         assert seen[1]["recorded"]["station_mask_corrections"] == 1
+        assert seen[1]["recorded"]["station_masks_to_make"] == 12  # 13 photos, 1 corrected
+        assert seen[1]["recorded"]["station_masks_from_package"] == 0
         assert len(str(seen[1]["recorded"]["station_mask_corrections_sha256"])) == 64
         # a correction changed outside PackLab stops the next build before it starts
         (folder / saved[first].mask_file).write_bytes(b"not the saved mask")
@@ -279,6 +281,16 @@ def test_a_damaged_correction_is_fixed_in_the_editor_and_unsaved_strokes_are_kep
         page = window.route_stack.views[Route.MASK_CORRECTION]
         editor = page.station
         assert page.station.isVisibleTo(page)
+        # the stray entry is shown and cleared here, after a yes
+        assert "not a photo of this run" in editor.status.text()
+        assert editor.remove_button.isEnabled()
+        resets: list[str] = []
+        editor.confirm_discard = lambda text: resets.append(text) or False
+        editor.remove()
+        assert load_corrections(folder) and len(resets) == 1  # a no keeps everything
+        editor.confirm_discard = lambda text: True
+        editor.remove()
+        assert load_corrections(folder) == {}
         first = str(editor.photos.item(0).data(station_mask_editor._ROLE))
         saved = save_correction(
             folder,

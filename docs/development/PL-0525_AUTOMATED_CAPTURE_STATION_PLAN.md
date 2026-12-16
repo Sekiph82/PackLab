@@ -386,8 +386,9 @@ Build; RAW kept beside it if the camera writes both).
   run record keeps `station_mask_corrections`, the manifest's SHA-256 and package/made counts
   net of the corrections. A refusal at build start opens Mask Correction; a correction that no
   longer matches its SHA-256 opens from its origin mask and is replaced by Save or dropped by
-  "Use automatic mask", which also clears a damaged manifest. Unsaved strokes are only dropped
-  (another photo, reopening, Build again) after a yes. Deleting the scan deletes its
+  "Use automatic mask", which also clears (after a yes) a damaged manifest or one naming a
+  photo outside the run. Unsaved strokes are dropped after a yes when another photo or scan is
+  opened or Build again is pressed (not when a pixel-mask session replaces the page). Deleting the scan deletes its
   corrections.
 - Limit: HEIC station photos (the iPhone, PL-0535) cannot be opened in the editor (no HEIF
   decoder in the bundled OpenCV): their masks must come in the package. Their package masks
