@@ -89,6 +89,12 @@ def test_delete_scan_removes_inbox_project_copies_builds_and_combines(
         assert all(path.is_file() for path in inbox_files)
         raw_copy = layout.path("raw", f"captures/{digest}.packscan")
         assert raw_copy.is_file()
+        # PL-0530: corrected station masks of this scan go with it; another scan's stay
+        masks = layout.path("derived", f"station-masks/{digest}")
+        masks.mkdir(parents=True)
+        (masks / "corrections.json").write_text("{}", "utf-8")
+        kept = layout.path("derived", f"station-masks/{'b' * 64}")
+        kept.mkdir(parents=True)
 
         asked: list[str] = []
         window.confirm_scan_delete = lambda text: asked.append(text) or True
@@ -104,6 +110,7 @@ def test_delete_scan_removes_inbox_project_copies_builds_and_combines(
         assert not any(path.exists() for path in inbox_files)
         assert all(r.package_sha256 != digest for r in inbox.session.index_records())
         assert not raw_copy.exists() and not workspace.exists() and not part.exists()
+        assert not masks.exists() and kept.is_dir()
         assert list(manager.part_merges()) == ["closure"] and other.is_file()
         assert manager.scan_part_roles() == {"b" * 64: "closure"}
         provenance = json.loads(layout.path("derived", "provenance.json").read_text("utf-8"))

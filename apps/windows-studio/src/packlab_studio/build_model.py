@@ -66,6 +66,12 @@ from packlab_core.station_build import (
     read_station_run,
     station_match_pairs,
 )
+from packlab_core.station_mask_corrections import (
+    corrections_dir,
+    load_corrections,
+    manifest_sha256,
+    read_corrected_mask,
+)
 from packlab_core.station_masks import METHOD as STATION_MASK_METHOD
 from packlab_core.station_masks import (
     StationMaskError,
@@ -540,7 +546,8 @@ STATION_MATCHING = (
     "the ring above, top-down shot to the top ring)"
 )
 STATION_MASKS = (
-    "object masks from the package; photos without one get a mask made by keying out the "
+    "object masks corrected on the Mask Correction page (project derived/station-masks, "
+    "SHA-256 checked) first, then the package's; photos without one get a mask made by keying out the "
     f"plain backdrop ({STATION_MASK_METHOD}); COLMAP ImageReader.mask_path; undistorted alike "
     "for OpenMVS DensifyPointCloud --mask-path, --ignore-mask-label 0"
 )
@@ -901,8 +908,14 @@ class ColmapOpenMvsBackend:
                 mask_dir.mkdir(parents=True)
                 mask_args = ("--ImageReader.mask_path", str(mask_dir))
             archive = zipfile.ZipFile(str(facts["station_package"])) if mask_of else None
+            corrected_of = cast(
+                dict[str, tuple[str, str]], facts.get("station_corrected_masks") or {}
+            )
             unmaskable: list[str] = []
             made: list[str] = []
+            corrected: list[str] = []
+            unmaskable_keys: list[str] = []
+            facts["station_unmaskable"] = unmaskable_keys
             for position, source in enumerate(sources):
                 suffix = source.suffix.lower()
                 name = f"{position:04d}_{working_image_name(source)}"
@@ -918,6 +931,19 @@ class ColmapOpenMvsBackend:
                     continue
                 target = mask_dir / f"{name}.png"  # COLMAP reads <mask_path>/<image>.png
                 try:
+                    if keys[position] in corrected_of:  # the operator's correction first
+                        file, sha256 = corrected_of[keys[position]]
+                        try:
+                            data = Path(file).read_bytes()
+                        except OSError as error:
+                            raise StationMaskError("the corrected mask is missing") from error
+                        if hashlib.sha256(data).hexdigest() != sha256:
+                            raise StationMaskError("the corrected mask changed since it was saved")
+                        if suffix in COPY_SUFFIXES:
+                            _same_size(data, images / name)
+                        target.write_bytes(data)
+                        corrected.append(f"{name} {sha256}")
+                        continue
                     if archive is not None and keys[position] in mask_of:
                         data = archive.read(mask_of[keys[position]])
                         if suffix in COPY_SUFFIXES:  # HEIC is decoded later; sizes then
@@ -929,6 +955,7 @@ class ColmapOpenMvsBackend:
                     data = write_mask_png(backdrop_mask(read_image(images / name)), target)
                     made.append(f"{name} {hashlib.sha256(data).hexdigest()}")
                 except StationMaskError as error:
+                    unmaskable_keys.append(keys[position])  # Mask Correction opens these
                     unmaskable.append(f"{Path(keys[position]).name} ({tr(str(error))})")
             if archive is not None:
                 archive.close()
@@ -943,7 +970,9 @@ class ColmapOpenMvsBackend:
             if mask_args:
                 digest = hashlib.sha256("\n".join(made).encode("utf-8")).hexdigest()
                 mask_note = (
-                    f"\nStation masks: {len(keys) - len(made)} from the package, {len(made)} "
+                    f"\nStation masks: {len(corrected)} corrected by the operator (sha256 "
+                    f"{hashlib.sha256(chr(10).join(corrected).encode('utf-8')).hexdigest()}), "
+                    f"{len(keys) - len(made) - len(corrected)} from the package, {len(made)} "
                     f"made ({STATION_MASK_METHOD}, sha256 {digest})\n"
                 )
             facts["input_images"] = len(sources)
@@ -1401,6 +1430,8 @@ class BuildModelController(QObject):
         self._queue: list[tuple[str, str, Callable[[], None]]] = []  # FIFO, not yet started
         self._running: set[str] = set()
         self._by_package: dict[str, str] = {}  # package sha256 -> latest job id
+        # PL-0530: corrected station masks checked at start, per job: image -> (file, sha256)
+        self._station_corrections: dict[str, dict[str, tuple[str, str]]] = {}
         self.build_finished.connect(self._on_finished)
 
     def build(
@@ -1429,9 +1460,37 @@ class BuildModelController(QObject):
         except StationBuildError as error:
             text = tr(STATION_REFUSALS.get(error.code, "{detail}")).format(detail=error.detail)
             raise BuildModelError(text, error.code) from error
+        corrections: dict[str, tuple[str, str]] = {}  # image -> (mask file, sha256)
+        if station is not None:  # operator corrections (Mask Correction page) come first
+            folder = corrections_dir(self.projects.layout.path("derived"), package_sha256)
+            try:
+                saved = load_corrections(folder)
+                shots = {shot.image_path for shot in station.shots}
+                for item in saved.values():
+                    if item.image_path not in shots:
+                        raise StationMaskError(f"{item.image_path} is not a photo of this run")
+                    read_corrected_mask(folder, item)
+                    corrections[item.image_path] = (str(folder / item.mask_file), item.mask_sha256)
+            except StationMaskError as error:
+                raise BuildModelError(
+                    tr(STATION_REFUSALS["station_masks_required"]).format(
+                        detail=tr("the corrected masks ({error})").format(error=tr(str(error)))
+                    ),
+                    "station_masks_required",
+                ) from error
+            if saved:
+                # the run record counts what the build will use, corrections first
+                packaged = set(station.masked_images)
+                station_facts["station_masks_from_package"] = len(packaged - set(saved))
+                station_facts["station_masks_to_make"] = len(
+                    set(station.unmasked_images) - set(saved)
+                )
+                station_facts["station_mask_corrections"] = len(saved)
+                station_facts["station_mask_corrections_sha256"] = manifest_sha256(folder)
         backend = self._backend or ColmapOpenMvsBackend.discover()
         source_asset = register_raw_capture(self.projects, package, package_sha256)
         job = self.jobs.create(f"Build model {capture_id[:8]}", "reconstruction")
+        self._station_corrections[job.job_id] = corrections
         token = CancelToken()
 
         def cancel_hook() -> bool:
@@ -1520,6 +1579,7 @@ class BuildModelController(QObject):
         recorded: dict[str, object],
     ) -> None:
         started = time.monotonic()
+        corrections = self._station_corrections.pop(job_id, {})
         jobs = cast(JobManager, _MainThreadJobs(self.jobs, self._invoker))
         workspaces = ReconstructionWorkspaceManager(layout)
         workspace: ReconstructionWorkspace | None = None
@@ -1566,6 +1626,7 @@ class BuildModelController(QObject):
                 facts["station_masks"] = station.masks()
                 facts["station_priors"] = {k: list(v) for k, v in station.priors().items()}
                 facts["station_package"] = str(layout.root / source_asset)
+                facts["station_corrected_masks"] = dict(corrections or {})
             if cancelled():
                 workspaces.cancel(workspace, "cancelled before start")
                 jobs.finish_cancel(job_id)
@@ -1672,6 +1733,8 @@ class BuildModelView(QWidget):
     route_requested = Signal(str)
     build_requested = Signal(str, str)  # capture_id, package_sha256 (F16 scan list)
     delete_requested = Signal(str, str)  # capture_id, package_sha256 (PL-0491)
+    # PL-0530: capture_id, project copy of the station package, photos without a mask
+    station_masks_requested = Signal(str, object, object)
 
     def __init__(self, jobs: JobManager | None = None) -> None:
         super().__init__()
@@ -1696,6 +1759,10 @@ class BuildModelView(QWidget):
         self.cancel_button.setEnabled(False)
         self.open_button = QPushButton("Open model in viewer", self)
         self.open_button.setEnabled(False)
+        self.masks_button = QPushButton("Correct station masks", self)
+        self.masks_button.setObjectName("packlab.reconstruction.station-masks")
+        self.masks_button.setVisible(False)
+        self.masks_button.clicked.connect(self._request_station_masks)
         self.next_steps = QLabel(NEXT_STEPS, self)
         self.next_steps.setWordWrap(True)
         self.next_steps.setVisible(False)
@@ -1716,6 +1783,7 @@ class BuildModelView(QWidget):
         buttons = QHBoxLayout()
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.open_button)
+        buttons.addWidget(self.masks_button)
         buttons.addStretch(1)
         layout = QVBoxLayout(self)
         layout.addWidget(self.title)
@@ -1876,6 +1944,8 @@ class BuildModelView(QWidget):
         self.open_button.setEnabled(succeeded)
         self.next_steps.setVisible(succeeded)
         self.steps_row.setVisible(succeeded)
+        # PL-0530: a station build (failed for a mask or not) can have its masks corrected
+        self.masks_button.setVisible(bool(result.facts.get("station_package")))
         running, queued = self._active_jobs()
         if running or queued:
             self._update_header()
@@ -1886,6 +1956,14 @@ class BuildModelView(QWidget):
         self.status.setToolTip(result.message)  # the technical reason stays available
         if succeeded:
             self.progress.setValue(100)
+
+    def _request_station_masks(self) -> None:
+        result = self.result
+        package = None if result is None else result.facts.get("station_package")
+        if result is None or not package:
+            return
+        flagged = tuple(cast(list[str], result.facts.get("station_unmaskable") or []))
+        self.station_masks_requested.emit(result.capture_id, Path(str(package)), flagged)
 
     def _open(self) -> None:
         if self.result is not None and self.result.model_path is not None:
