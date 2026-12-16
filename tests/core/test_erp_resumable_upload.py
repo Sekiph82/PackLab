@@ -234,7 +234,7 @@ def _client(server: FakeErp, chunk: int = 1000) -> ErpClient:
 
 
 def _file(tmp_path: Path, size: int = 3500) -> Path:
-    path = tmp_path / "bottle.glb"
+    path = tmp_path / "bottle.stl"
     path.write_bytes(bytes((n * 7) % 251 for n in range(size)))
     return path
 
@@ -247,7 +247,7 @@ def test_a_large_file_goes_up_in_ordered_chunks_without_the_bearer(
     erp: FakeErp, tmp_path: Path
 ) -> None:
     path = _file(tmp_path)
-    artifact = _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    artifact = _client(erp).upload_artifact(path, "model/stl", "model")
     state = _stored(erp, path)
     assert state["stored"] and bytes(state["received"]) == path.read_bytes()
     assert artifact["artifact_id"] == state["id"] and artifact["byte_size"] == 3500
@@ -263,13 +263,13 @@ def test_a_large_file_goes_up_in_ordered_chunks_without_the_bearer(
     assert [c[3] for c in erp.calls if c[1].endswith("upload-requests")] == ["Bearer service-token"]
     # again: ERP holds the digest, nothing is sent
     calls = len(erp.calls)
-    assert _client(erp).upload_artifact(path, "model/gltf-binary", "model") == artifact
+    assert _client(erp).upload_artifact(path, "model/stl", "model") == artifact
     assert [c[1] for c in erp.calls[calls:]] == ["/api/v1/ecosystem/artifacts/upload-requests"]
 
 
 def test_a_small_file_keeps_the_single_put(erp: FakeErp, tmp_path: Path) -> None:
     path = _file(tmp_path, 1500)  # below resumable_from_bytes
-    _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    _client(erp).upload_artifact(path, "model/stl", "model")
     assert _stored(erp, path)["stored"]
     assert [(c[0], c[2]) for c in erp.calls] == [("POST", None), ("PUT", None)]
 
@@ -279,7 +279,7 @@ def test_an_expired_link_is_replaced_and_the_upload_carries_on(
 ) -> None:
     path = _file(tmp_path)
     erp.expire_link_after_chunks = 2
-    _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    _client(erp).upload_artifact(path, "model/stl", "model")
     state = _stored(erp, path)
     assert state["stored"] and erp.grants == 2
     puts = [c[2] for c in erp.calls if c[0] == "PUT"]
@@ -307,7 +307,7 @@ def test_a_wrong_offset_continues_from_the_servers_offset(erp: FakeErp, tmp_path
         "chunks": 1,
     }
     erp.hide_offset_once = True  # the GET answer is behind: the client starts at 0
-    _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    _client(erp).upload_artifact(path, "model/stl", "model")
     assert _stored(erp, path)["stored"] and bytes(_stored(erp, path)["received"]) == data
     puts = [c[2] for c in erp.calls if c[0] == "PUT"]
     assert puts[:2] == ["bytes 0-999/3500", "bytes 1000-1999/3500"]  # 409 -> from 1000
@@ -318,7 +318,7 @@ def test_a_lost_final_answer_is_completed_with_the_complete_call(
 ) -> None:
     path = _file(tmp_path)
     erp.lose_final_answer = True
-    artifact = _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    artifact = _client(erp).upload_artifact(path, "model/stl", "model")
     assert _stored(erp, path)["stored"] and artifact["artifact_id"]
     tail = [(c[0], c[1].rsplit("/", 1)[-1]) for c in erp.calls[-3:]]
     # after the lost answer: a fresh grant, GET (offset = size), then /complete
@@ -332,7 +332,7 @@ def test_a_file_changed_after_announcing_is_refused_not_retried(
     real = erp_client._file_digest
     monkeypatch.setattr(erp_client, "_file_digest", lambda p: (real(p)[0], "0" * 64))
     with pytest.raises(ErpRequestError) as refused:
-        _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+        _client(erp).upload_artifact(path, "model/stl", "model")
     assert refused.value.status == 422 and not refused.value.retryable
     assert erp.grants == 1  # not sent again: ERP discarded the bytes and they cannot match
 
@@ -349,7 +349,7 @@ def test_limits_are_checked_before_anything_is_sent(erp: FakeErp, tmp_path: Path
         max_artifact_bytes=3000,
     )
     with pytest.raises(ValueError, match="too_large"):
-        client.upload_artifact(_file(tmp_path), "model/gltf-binary", "model")
+        client.upload_artifact(_file(tmp_path), "model/stl", "model")
     assert erp.calls == []
     assert erp_client.MAX_CHUNK_BYTES == 64 * 1024**2
     assert erp_client.ARTIFACT_MAX_BYTES == 1024**3
@@ -358,7 +358,7 @@ def test_limits_are_checked_before_anything_is_sent(erp: FakeErp, tmp_path: Path
 
 def _fails(server: FakeErp, tmp_path: Path, size: int = 3500) -> ErpRequestError:
     with pytest.raises(ErpRequestError) as caught:
-        _client(server).upload_artifact(_file(tmp_path, size), "model/gltf-binary", "model")
+        _client(server).upload_artifact(_file(tmp_path, size), "model/stl", "model")
     return caught.value
 
 
@@ -367,7 +367,7 @@ def test_a_slow_uplink_takes_as_many_links_as_it_needs_while_each_one_moves(
 ) -> None:
     path = _file(tmp_path, 9500)  # ten chunks, every link expires after one of them
     erp.expire_every_chunk = True
-    _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    _client(erp).upload_artifact(path, "model/stl", "model")
     assert _stored(erp, path)["stored"]
     assert erp.grants > erp_client.UPLOAD_IDLE_GRANTS  # progress keeps the call going
 
@@ -424,7 +424,7 @@ def test_a_file_that_shrinks_while_uploading_stops(
 
     monkeypatch.setattr(erp_client, "_file_digest", digest_then_shrink)
     with pytest.raises(ValueError, match="artifact_changed_while_reading"):
-        _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+        _client(erp).upload_artifact(path, "model/stl", "model")
 
 
 def test_the_announced_name_carries_an_extension_erp_accepts(erp: FakeErp, tmp_path: Path) -> None:
@@ -455,7 +455,7 @@ def test_a_final_answer_that_is_not_ready_is_not_success(erp: FakeErp, tmp_path:
 def test_a_failed_grant_is_asked_for_again(erp: FakeErp, tmp_path: Path) -> None:
     erp.grant_failures = 2  # ERP briefly unavailable
     path = _file(tmp_path)
-    _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    _client(erp).upload_artifact(path, "model/stl", "model")
     assert _stored(erp, path)["stored"]
 
 

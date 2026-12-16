@@ -3,7 +3,45 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Current pin: 1.6.0 (2026-12-09)
+## Current pin: 1.7.0 (2026-12-16)
+
+| Field | Value |
+|---|---|
+| Version | `1.7.0` |
+| content_sha256 | `0f1767cf537d54a2148a60c2fda57f32c2aa3f19127c914cfffeb6ce91fedfef` (recomputed by PackLab's `release_hash` from the vendored files) |
+| Source | `Sekiph82/fmcg-erp-system` 4ce46fc7 |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.7.0/` (`RELEASE.json` and `v1/` from ERP 4ce46fc7 `contracts/` via `git archive`; ERP's `release.py` not vendored; 1.6.0 stays in Git history) |
+
+1.7.0 is additive; every 1.6.x payload and digest stays valid. What PackLab uses:
+
+- `bom.propose_draft` (ERP M60 INT-125): a `packaging_item` line names its spec revision in
+  `source_ref` = the `source.revision_id` of a packaging_spec_release ERP imported and APPROVED
+  for that item (`packaging_bom_proposal` line tuple's optional 5th item; the publisher writes
+  revision ids as `<asset id>:<revision>`). ERP answers `pending_approval`; it checks the spec
+  link only when a person approves. A failed check (`packaging_spec_not_approved`, not a contract
+  error code) is shown to that approver and the proposal stays pending: ERP 4ce46fc7 sends
+  PackLab no reason. PackLab sees `applied` with the DRAFT BOM id as `record_id`, `rejected` (a
+  reviewer refused) or `version_conflict`. Without `source_ref` ERP links the item's latest
+  approved spec. `ErpClient.propose_bom` sends it. Gap raised with ERP: PackLab cannot learn
+  why an approval failed.
+- error code `unit_mismatch` (stock quantity unit not convertible to the ERP stock unit) belongs
+  to the stock commands, which PackLab does not send (raw-material ones wait for a manager:
+  `pending_approval`).
+- feed: `lot` gains retest_date, retest_overdue, qc_status; `stock_balance` gains qc_status. The
+  generic projection stores them; no PackLab view reads them yet. `cursor_expired` (410, also
+  after an ERP restore) already leads to a fresh snapshot (`erp_sync`). The feed ack endpoint is
+  not used.
+- ERP's 3D viewer (frontend `artifact_view.ts` glbCheck, INT-127) shows a GLB only when its
+  header length is the file size, its JSON chunk is at most 4 MB, it uses no Draco/meshopt/KTX2
+  extension and no buffer or image URI other than `data:`; ERP still stores and offers others for
+  download. `glb_view_problems` applies the same rules and `ErpClient.upload_artifact` refuses
+  such a GLB before upload (stricter than ERP, so the release fails instead of carrying an
+  unviewable model); PackLab's own GLB writers (design model, closure thread, Blender export
+  with Draco off and no URIs) write plain GLBs.
+- FormuLab-side entities (product_release_spec, pilot_batch_result, formula_release_decision,
+  coa_result, stability results) are not used by PackLab.
+
+## Pin 1.6.0 (2026-12-09, superseded by 1.7.0)
 
 | Field | Value |
 |---|---|

@@ -417,15 +417,18 @@ def test_raw_gtin_needs_an_explicit_symbology() -> None:
         gs1_symbol(EAN13, symbology="EAN13")
 
 
-def test_pinned_contract_is_1_6_0_with_product_barcode() -> None:
+def test_pinned_contract_is_1_7_0_with_product_barcode() -> None:
     root = ec.contract_root(REPO)
     ec.verify_vendored_contract(REPO)  # PackLab's own recomputation of the release hash
-    assert (ec.CONTRACT_VERSION, root.name) == ("1.6.0", "povu-ecosystem-1.6.0")
+    assert (ec.CONTRACT_VERSION, root.name) == ("1.7.0", "povu-ecosystem-1.7.0")
     assert ec.CONTRACT_CONTENT_SHA256 == (
-        "45ffcb341de84586280cf4bc29d632424fe4276df158f8b2d9a85f4e88a17bd4"
+        "0f1767cf537d54a2148a60c2fda57f32c2aa3f19127c914cfffeb6ce91fedfef"
     )
-    assert "2ce2e06b" in ec.CONTRACT_SOURCE
+    assert "4ce46fc7" in ec.CONTRACT_SOURCE
     release = json.loads((root / "RELEASE.json").read_text("utf-8"))
+    assert {"version": "1.6.0", "released_at": "2026-12-09", "erp_commit": "2ce2e06b",
+            "content_sha256": "45ffcb341de84586280cf4bc29d632424fe4276df158f8b2d9a85f4e88a17bd4",
+            } in release["previous"]  # fmt: skip
     assert {"version": "1.5.0", "released_at": "2026-12-04", "erp_commit": "56b9aba2",
             "content_sha256": "d2995bc87a01092ae4203f42147627faf3407edc8686353c25e01c25361d2a11",
             } in release["previous"]  # fmt: skip
@@ -712,8 +715,8 @@ def test_itf14_wrap_arc_includes_bearer_frame() -> None:
     assert arc.measured == pytest.approx(math.degrees(width / 400.0))  # 10.9 deg, not 10.2
 
 
-def test_pinned_contract_1_6_0_publishes_the_pl0508_entities() -> None:
-    """1.6.0 adds BOM, lot, stock and filling-target projections; no line constraints yet."""
+def test_pinned_contract_publishes_the_pl0508_entities() -> None:
+    """1.6.0 added BOM, lot, stock and filling-target projections (still in 1.7.0)."""
     root = ec.contract_root(REPO)
     entity = json.loads((root / "v1" / "povu-contract.schema.json").read_text("utf-8"))["$defs"][
         "entity"
