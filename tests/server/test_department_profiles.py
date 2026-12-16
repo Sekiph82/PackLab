@@ -278,6 +278,8 @@ def test_outbox_delivers_once_after_erp_comes_back(
     assert stored["stored"] == b"<svg/>"  # uploaded from the server's object store
     assert message["artifacts"][0]["artifact_id"] == stored["id"]
     assert message["artifacts"][0]["file_name"] == "case.svg"
+    # announced under the revision's name, not the store's digest name (ERP checks the extension)
+    assert stored["doc"]["file_name"] == "case.svg"
 
     assert publisher.run_once()["delivered"] == 0  # delivered stays delivered
     store.outbox_mark(queued["release_id"], "pending")  # only a pending entry changes

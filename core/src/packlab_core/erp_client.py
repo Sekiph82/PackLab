@@ -15,6 +15,13 @@ Safety rules:
 Routes (ERP M57.S03): POST /api/v1/ecosystem/packaging-releases (body = packaging_spec_release),
 POST /api/v1/ecosystem/artifacts/upload-requests (artifact_upload_request ->
 artifact_upload_grant), then PUT the bytes to the single-use signed upload URL.
+
+Large files (ERP M60, fmcg-erp-system docs/PACKLAB_ARTIFACT_UPLOAD.md at 6296eef0) go up as a
+resumable chunked upload on the same signed URL: GET it for the server offset, PUT chunks in
+order with ``Content-Range: bytes N-M/T`` (202 per chunk, 200 READY on the last, 409 +
+``Upload-Offset`` on a wrong offset), ask for a fresh grant (same announcement, same artifact)
+when the link expires (403), and ``POST <path>/complete`` when every byte is there but the final
+answer was lost. The file is read chunk by chunk, never whole.
 """
 
 from __future__ import annotations
@@ -52,6 +59,27 @@ UPLOAD_REQUESTS_PATH = "/api/v1/ecosystem/artifacts/upload-requests"
 FEED_PATH = "/api/v1/sync/feed"
 COMMANDS_PATH = "/api/v1/sync/commands"  # service scope commands.write
 SNAPSHOTS_PATH = "/api/v1/sync/snapshots"
+# ERP M60 upload limits (ECOSYSTEM_ARTIFACT_MAX_BYTES, ECOSYSTEM_UPLOAD_MAX_CHUNK_BYTES defaults)
+ARTIFACT_MAX_BYTES = 1024**3
+MAX_CHUNK_BYTES = 64 * 1024**2
+RESUMABLE_FROM_BYTES = 96 * 1024**2  # "about 100 MB": single PUT below, chunks from here
+CHUNK_BYTES = 16 * 1024**2  # ERP recommends 8-32 MB
+UPLOAD_IDLE_GRANTS = 4  # fresh links in a row without progress before one upload gives up
+UPLOAD_MAX_GRANTS = 400  # hard stop for one call (a link lasts 15 minutes)
+# ERP accepts an announcement only when the file name's extension matches the media type
+# (fmcg-erp-system app/core/file_types.py MIME at 6296eef0)
+MEDIA_EXTENSIONS = {
+    "application/pdf": (".pdf",),
+    "image/svg+xml": (".svg",),
+    "image/png": (".png",),
+    "image/jpeg": (".jpg", ".jpeg"),
+    "model/step": (".step", ".stp"),
+    "model/stl": (".stl",),
+    "model/gltf-binary": (".glb",),
+    "model/obj": (".obj",),
+    "image/vnd.dxf": (".dxf",),
+    "application/json": (".json",),
+}
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 _SUCCESS = (200, 201)
 
@@ -210,7 +238,17 @@ class ErpClient:
         opener: Opener = _NO_REDIRECT_OPENER,
         client_version: str = CLIENT_VERSION,
         device_id: str | None = None,
+        resumable_from_bytes: int = RESUMABLE_FROM_BYTES,
+        chunk_bytes: int = CHUNK_BYTES,
+        max_artifact_bytes: int = ARTIFACT_MAX_BYTES,
     ) -> None:
+        if not 0 < chunk_bytes <= MAX_CHUNK_BYTES:
+            raise ErpContractError("erp_upload_chunk_size_invalid")
+        if not 0 < max_artifact_bytes <= ARTIFACT_MAX_BYTES or resumable_from_bytes < 1:
+            raise ErpContractError("erp_upload_limits_invalid")
+        self.resumable_from_bytes = resumable_from_bytes
+        self.chunk_bytes = chunk_bytes
+        self.max_artifact_bytes = max_artifact_bytes
         self.base_url = _check_url(base_url.rstrip("/"), allow_loopback_http=allow_loopback_http)
         self.client_version = client_version
         # contract 7a: a person's desktop calls carry the ERP-registered device of this
@@ -232,13 +270,24 @@ class ErpClient:
         status, answer = self._call("POST", self.base_url + RELEASES_PATH, _json(dict(release)))
         return status == 201, answer
 
-    def upload_artifact(self, path: Path, media_type: str, kind: str) -> dict[str, Any]:
+    def upload_artifact(
+        self, path: Path, media_type: str, kind: str, *, file_name: str | None = None
+    ) -> dict[str, Any]:
         """Announce, then upload one file; returns the contract ``artifact`` with ERP's id.
 
+        ``file_name``: the name announced to ERP (default: the file's own name); an extension
+        that does not fit the media type gets one that does, as ERP refuses a mismatch (415).
         Safe to call again after any failure: the ERP answers ``already_stored`` for a digest it
         holds (also when an earlier upload succeeded but its answer was lost)."""
+        name = announced_file_name(file_name or Path(path).name, media_type)
+        size = Path(path).stat().st_size
+        if size > self.max_artifact_bytes:
+            raise ErpContractError("artifact_too_large_for_erp")
+        if size >= self.resumable_from_bytes:
+            return self._upload_resumable(Path(path), media_type, kind, name)
         data = Path(path).read_bytes()
         artifact = artifact_ref(Path(path), media_type, kind)
+        artifact["file_name"] = name
         if hashlib.sha256(data).hexdigest() != artifact["content_sha256"]:
             raise ErpContractError("artifact_changed_while_reading")
         for attempt in (1, 2):
@@ -349,6 +398,147 @@ class ErpClient:
         source evidence. ``applied`` means logged, never approved."""
         return self.submit_command(_typed(command, "packaging_spec.revision_evidence"))
 
+    def _upload_resumable(
+        self, path: Path, media_type: str, kind: str, name: str
+    ) -> dict[str, Any]:
+        """ERP M60 resumable upload; returns the contract ``artifact`` once ERP holds it."""
+        size, digest = _file_digest(path)
+        if size < 1:
+            raise ErpContractError("artifact_empty")
+        if size > self.max_artifact_bytes:
+            raise ErpContractError("artifact_too_large_for_erp")
+        artifact: dict[str, Any] = {
+            "artifact_id": str(uuid.uuid4()),
+            "media_type": media_type,
+            "byte_size": size,
+            "content_sha256": digest,
+            "file_name": name,
+            "kind": kind,
+        }
+        last: ErpRequestError | None = None
+        idle = 0
+        best = -1  # highest offset ERP has confirmed during this call
+        for _round in range(UPLOAD_MAX_GRANTS):
+            progress = [best]
+            try:
+                grant = self._grant(artifact)  # the same announcement: same artifact, fresh link
+                artifact["artifact_id"] = str(grant["artifact_id"])
+                if grant.get("already_stored") is True:
+                    return artifact
+                url = urllib.parse.urljoin(self.base_url + "/", str(grant.get("upload_url", "")))
+                _check_url(url, allow_loopback_http=self._loopback)
+                if _origin(url) not in self._trusted:
+                    raise ErpContractError("erp_upload_url_host_not_trusted")
+                if self._send_chunks(url, path, size, media_type, progress):
+                    return artifact
+            except ErpRequestError as error:
+                if not error.retryable:
+                    raise
+                last = error  # expired link or lost network: a fresh grant, then go on
+            # only links that moved nothing count towards giving up
+            if progress[0] > best:
+                best, idle = progress[0], 0
+            else:
+                idle += 1
+                if idle >= UPLOAD_IDLE_GRANTS:
+                    break
+        raise last or ErpRequestError(0, "upload_incomplete", "no upload progress", True)
+
+    def _send_chunks(
+        self, url: str, path: Path, size: int, media_type: str, progress: list[int]
+    ) -> bool:
+        """Send what the server lacks on one link; True when ERP answered READY.
+        ``progress[0]`` is raised to every offset ERP confirms for a chunk sent here."""
+        offset = self._server_offset(url, size)
+        stalls = 0
+        completes = 0  # /complete calls on this link: bounded even if offsets keep moving
+        with path.open("rb") as handle:
+            while True:
+                if offset >= size:  # every byte is there: re-run the final check
+                    completes += 1
+                    if completes > 3:
+                        raise ErpRequestError(
+                            409, "upload_stalled", "complete keeps refusing", True
+                        )
+                    status, answer, headers = self._signed("POST", _complete_url(url))
+                    if status in _SUCCESS:
+                        return _ready(status, answer)
+                    if status != 409:
+                        raise _upload_error(status, answer)
+                    offset = _offset_header(headers, size)
+                    if offset >= size:
+                        raise ErpRequestError(
+                            409, "upload_offset_invalid", "complete refused", False
+                        )
+                    continue
+                handle.seek(offset)
+                chunk = handle.read(min(self.chunk_bytes, size - offset))
+                if len(chunk) != min(self.chunk_bytes, size - offset):
+                    raise ErpContractError("artifact_changed_while_reading")
+                end = offset + len(chunk) - 1
+                status, answer, headers = self._signed(
+                    "PUT",
+                    url,
+                    (chunk, media_type),
+                    {"Content-Range": f"bytes {offset}-{end}/{size}"},
+                )
+                if status in _SUCCESS:
+                    if end != size - 1:  # only the chunk that reaches T may store the file
+                        raise ErpRequestError(
+                            status, "upload_ready_early", "READY before end", False
+                        )
+                    return _ready(status, answer)
+                if status == 202:
+                    moved = _offset_header(headers, size, answer)
+                    if moved > offset:
+                        progress[0] = max(progress[0], moved)
+                    if moved <= offset:
+                        stalls += 1
+                        if stalls > 3:
+                            raise ErpRequestError(202, "upload_stalled", "no progress", True)
+                    else:
+                        stalls = 0
+                    offset = moved
+                elif status == 409:  # wrong offset (or another upload): carry on from the server's
+                    if "upload-offset" not in headers:
+                        raise ErpRequestError(409, "upload_conflict", "no Upload-Offset", True)
+                    offset = _offset_header(headers, size)
+                    stalls += 1
+                    if stalls > 3:
+                        raise ErpRequestError(409, "upload_stalled", "offset keeps moving", True)
+                else:
+                    raise _upload_error(status, answer)
+
+    def _server_offset(self, url: str, size: int) -> int:
+        status, answer, headers = self._signed("GET", url)
+        if status not in _SUCCESS:
+            raise _upload_error(status, answer)
+        if isinstance(answer, dict) and answer.get("byte_size") not in (None, size):
+            raise ErpRequestError(status, "upload_size_mismatch", "announced size differs", False)
+        return _offset_header(headers, size, answer)
+
+    def _signed(
+        self,
+        method: str,
+        url: str,
+        body: tuple[bytes, str] | None = None,
+        extra: Mapping[str, str] | None = None,
+    ) -> tuple[int, Any, dict[str, str]]:
+        """One call on the signed upload link: no bearer, no redirects, every status returned."""
+        if _origin(url) not in self._trusted:
+            raise ErpContractError("erp_url_host_not_trusted")
+        headers = {"Accept": "application/json", **dict(extra or {})}
+        if body is not None:
+            headers["Content-Type"] = body[1]
+        if _origin(url) == _origin(self.base_url):
+            headers["X-Client-Version"] = self.client_version
+        request = urllib.request.Request(
+            url, data=None if body is None else body[0], method=method, headers=headers
+        )
+        if 300 <= (result := _exchange_full(self._opener, request, self._timeout))[0] < 400:
+            raise _error(result[0], result[1])
+        return result
+
     def _grant(self, artifact: Mapping[str, Any]) -> dict[str, Any]:
         status, grant = self._call(
             "POST", self.base_url + UPLOAD_REQUESTS_PATH, _json(artifact_upload_request(artifact))
@@ -405,20 +595,94 @@ def _json(body: object) -> tuple[bytes, str]:
 
 
 def _exchange(opener: Opener, request: urllib.request.Request, timeout: float) -> tuple[int, Any]:
+    status, answer, _headers = _exchange_full(opener, request, timeout)
+    return status, answer
+
+
+def _exchange_full(
+    opener: Opener, request: urllib.request.Request, timeout: float
+) -> tuple[int, Any, dict[str, str]]:
+    """Status, decoded JSON body and lower-cased response headers."""
     try:
         with opener(request, timeout=timeout) as response:
             status, raw = int(response.status), response.read()
+            headers = _headers(getattr(response, "headers", None))
     except urllib.error.HTTPError as error:
         try:
             status, raw = int(error.code), error.read()
+            headers = _headers(error.headers)
         finally:
             error.close()
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         raise ErpRequestError(0, "unreachable", type(error).__name__, True) from None
     try:
-        return status, (json.loads(raw) if raw else {})
+        return status, (json.loads(raw) if raw else {}), headers
     except ValueError:
-        return status, {"detail": raw[:200].decode("utf-8", "replace")}
+        return status, {"detail": raw[:200].decode("utf-8", "replace")}, headers
+
+
+def announced_file_name(name: str, media_type: str) -> str:
+    """``name`` with an extension ERP accepts for ``media_type`` (added when it has another)."""
+    allowed = MEDIA_EXTENSIONS.get(media_type)
+    if allowed is None:
+        raise ErpContractError(f"artifact_media_type_not_allowed: {media_type}")
+    name = Path(name).name or "artifact"
+    suffix = Path(name).suffix
+    if suffix.lower() in allowed:
+        return name if len(name) <= 255 else name[: 255 - len(suffix)] + suffix
+    return name[: 255 - len(allowed[0])] + allowed[0]
+
+
+def _ready(status: int, answer: Any) -> bool:
+    """A final answer counts only when ERP says the artifact is READY."""
+    if isinstance(answer, dict) and answer.get("status") not in (None, "READY"):
+        raise ErpRequestError(status, "upload_not_ready", str(answer.get("status")), True)
+    return True
+
+
+def _headers(raw: Any) -> dict[str, str]:
+    """Lower-cased response headers; none when the response carries no header object."""
+    return {str(k).lower(): str(v) for k, v in raw.items()} if raw is not None else {}
+
+
+def _file_digest(path: Path) -> tuple[int, str]:
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as handle:
+        while block := handle.read(4 * 1024**2):
+            digest.update(block)
+            size += len(block)
+    return size, digest.hexdigest()
+
+
+def _complete_url(url: str) -> str:
+    """``<upload path>/complete`` with the same signed query (ERP M60)."""
+    parts = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/complete"))
+
+
+def _offset_header(headers: Mapping[str, str], size: int, answer: Any = None) -> int:
+    """The server's committed offset (``Upload-Offset``, else ``received_bytes``), checked."""
+    value: Any = headers.get("upload-offset")
+    if value is None and isinstance(answer, dict):
+        value = answer.get("received_bytes")
+    try:
+        offset = int(value)
+    except (TypeError, ValueError):
+        raise ErpRequestError(0, "upload_offset_missing", "no server offset", True) from None
+    if not 0 <= offset <= size:
+        raise ErpRequestError(0, "upload_offset_invalid", f"offset {offset} of {size}", False)
+    return offset
+
+
+def _upload_error(status: int, answer: Any) -> ErpRequestError:
+    """Resumable-upload failures: 403 = expired link (a fresh grant continues); 422/415 =
+    ERP discarded the bytes (digest or type), so sending them again cannot help."""
+    error = _error(status, answer)
+    if status == 403:
+        error.retryable = True
+    elif status in (413, 415, 422):
+        error.retryable = False
+    return error
 
 
 def _error(status: int, answer: Any) -> ErpRequestError:
