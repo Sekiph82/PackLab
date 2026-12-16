@@ -451,9 +451,15 @@ class ErpClient:
         ``progress[0]`` is raised to every offset ERP confirms for a chunk sent here."""
         offset = self._server_offset(url, size)
         stalls = 0
+        completes = 0  # /complete calls on this link: bounded even if offsets keep moving
         with path.open("rb") as handle:
             while True:
                 if offset >= size:  # every byte is there: re-run the final check
+                    completes += 1
+                    if completes > 3:
+                        raise ErpRequestError(
+                            409, "upload_stalled", "complete keeps refusing", True
+                        )
                     status, answer, headers = self._signed("POST", _complete_url(url))
                     if status in _SUCCESS:
                         return _ready(status, answer)
@@ -621,8 +627,9 @@ def announced_file_name(name: str, media_type: str) -> str:
     if allowed is None:
         raise ErpContractError(f"artifact_media_type_not_allowed: {media_type}")
     name = Path(name).name or "artifact"
-    if Path(name).suffix.lower() in allowed:
-        return name
+    suffix = Path(name).suffix
+    if suffix.lower() in allowed:
+        return name if len(name) <= 255 else name[: 255 - len(suffix)] + suffix
     return name[: 255 - len(allowed[0])] + allowed[0]
 
 

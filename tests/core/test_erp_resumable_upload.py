@@ -41,6 +41,8 @@ class FakeErp(ThreadingHTTPServer):
         self.ready_early = False
         self.get_status: int | None = None
         self.redirect_get = False
+        self.final_status = "READY"
+        self.grant_failures = 0  # upload-requests answers 503 this many times first
 
     @property
     def base(self) -> str:
@@ -86,6 +88,10 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/v1/ecosystem/artifacts/upload-requests":
+            if self.server.grant_failures:
+                self.server.grant_failures -= 1
+                self._reply(503, {"detail": "unavailable"})
+                return
             doc = json.loads(body)
             state = self.server.uploads.setdefault(
                 doc["content_sha256"],
@@ -113,14 +119,14 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         if path.endswith("/complete"):
-            state, valid = self._state()
-            if state is None or not valid:
+            found, valid = self._state()
+            if found is None or not valid:
                 self._reply(403, {"detail": "link expired"})
                 return
-            if len(state["received"]) < state["doc"]["byte_size"]:
-                self._reply(409, {"detail": "bytes missing"}, len(state["received"]))
+            if len(found["received"]) < found["doc"]["byte_size"]:
+                self._reply(409, {"detail": "bytes missing"}, len(found["received"]))
                 return
-            self._finish(state)
+            self._finish(found)
             return
         self._reply(404, {})
 
@@ -201,8 +207,8 @@ class _Handler(BaseHTTPRequestHandler):
             state["received"] = bytearray()  # ERP discards the partial data
             self._reply(422, {"detail": {"code": "artifact_digest_mismatch", "message": "differs"}})
             return
-        state["stored"] = True
-        self._reply(200, {"artifact_id": state["id"], "status": "READY"})
+        state["stored"] = self.server.final_status == "READY"
+        self._reply(200, {"artifact_id": state["id"], "status": self.server.final_status})
 
 
 @pytest.fixture()
@@ -438,3 +444,21 @@ def test_the_announced_name_carries_an_extension_erp_accepts(erp: FakeErp, tmp_p
         erp_client.announced_file_name("a.webp", "image/webp")
     with pytest.raises(ValueError, match="limits_invalid"):
         ErpClient(erp.base, lambda: "t", allow_loopback_http=True, max_artifact_bytes=2 * 1024**3)
+
+
+def test_a_final_answer_that_is_not_ready_is_not_success(erp: FakeErp, tmp_path: Path) -> None:
+    erp.final_status = "QUARANTINED"
+    error = _fails(erp, tmp_path)
+    assert error.code == "upload_not_ready"
+
+
+def test_a_failed_grant_is_asked_for_again(erp: FakeErp, tmp_path: Path) -> None:
+    erp.grant_failures = 2  # ERP briefly unavailable
+    path = _file(tmp_path)
+    _client(erp).upload_artifact(path, "model/gltf-binary", "model")
+    assert _stored(erp, path)["stored"]
+
+
+def test_a_long_name_with_a_valid_extension_is_shortened() -> None:
+    name = erp_client.announced_file_name("y" * 300 + ".step", "model/step")
+    assert len(name) == 255 and name.endswith(".step")
