@@ -394,12 +394,14 @@ class ErpClient:
         return result
 
     def propose_bom(self, command: Mapping[str, Any]) -> dict[str, Any]:
-        """``bom.propose_draft``: ERP answers ``pending_approval``. When a person approves it,
-        ERP creates a DRAFT BOM and the stored result turns ``applied`` with its id as
-        ``record_id``; a reviewer's refusal reads ``rejected``. ERP checks the packaging lines'
-        spec revisions (``source_ref``) only at that approval: a failed check is shown to the
-        approver (``packaging_spec_not_approved``) and the proposal stays pending; ERP 4ce46fc7
-        sends PackLab no reason for it."""
+        """``bom.propose_draft`` (contract 1.8.0). ERP runs an approver's checks when the
+        proposal arrives: one no approver could approve raises ErpCommandRejected at once (not
+        retryable) with ``packaging_spec_not_approved`` (a packaging line's spec revision is not
+        ERP-approved), ``validation_failed``, ``not_found`` or ``unit_mismatch``. Otherwise the
+        answer is ``pending_approval``; send the same command again (same idempotency key) to
+        read the stored result: ``applied`` with the DRAFT BOM id as ``record_id``, or
+        ``rejected`` (a reviewer refused, or the spec stopped being approved meanwhile:
+        ``packaging_spec_not_approved``)."""
         return self.submit_command(_typed(command, "bom.propose_draft"))
 
     def send_qc_result(self, command: Mapping[str, Any]) -> dict[str, Any]:

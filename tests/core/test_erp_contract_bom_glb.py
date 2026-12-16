@@ -1,7 +1,7 @@
-"""ERP contract 1.7.0 additions PackLab uses (ERP 4ce46fc7, M60). All values are SYNTHETIC.
+"""ERP contract 1.7.0/1.8.0 additions PackLab uses (ERP 4ce46fc7, 846fba0c). All SYNTHETIC.
 
 * a packaging BOM line names its approved spec revision in ``source_ref``;
-* a BOM proposal waits for a person in ERP; its stored result is what PackLab sees;
+* a BOM proposal no approver could approve is rejected at once with its code (1.8.0);
 * lot / stock_balance carry the QC status; ERP's 3D viewer takes plain GLBs only.
 """
 
@@ -128,9 +128,33 @@ def test_what_packlab_sees_of_an_approved_or_refused_proposal() -> None:
     assert (early.value.status, early.value.code) == (409, "version_conflict")
 
 
+@pytest.mark.parametrize(
+    "code", ["packaging_spec_not_approved", "validation_failed", "not_found", "unit_mismatch"]
+)
+def test_a_proposal_no_approver_could_approve_is_rejected_at_once(code: str) -> None:
+    """1.8.0: ERP 846fba0c runs the approver's checks on arrival and stores a rejected result."""
+    command = _command()
+    rejected = {
+        "command_id": command["command_id"],
+        "status": "rejected",
+        "error": {
+            "error": "proposal_refused",
+            "code": code,
+            "detail": "SYNTHETIC refusal",
+            "retryable": False,
+            "correlation_id": "synthetic-correlation-1",
+        },
+    }
+    assert _valid("command_result", rejected)
+    with pytest.raises(ErpCommandRejected) as caught:
+        _client((200, rejected))[0].propose_bom(command)
+    assert (caught.value.code, caught.value.retryable) == (code, False)
+
+
 def test_contract_1_7_0_additions_packlab_reads() -> None:
     defs = _schema()
-    assert "unit_mismatch" in defs["error"]["properties"]["code"]["enum"]
+    codes = defs["error"]["properties"]["code"]["enum"]
+    assert {"unit_mismatch", "packaging_spec_not_approved"} <= set(codes)  # 1.7.0, 1.8.0
     assert "source_ref" in defs["bom_line_proposal"]["properties"]
     text = defs["entity"]["description"]
     for field in ("retest_date", "retest_overdue", "qc_status"):
