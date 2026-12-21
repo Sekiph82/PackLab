@@ -47,6 +47,12 @@ class MockErp(ThreadingHTTPServer):
         self.step_up_fresh = False  # whether the person's token carries a fresh second factor
         self.load_paths: list[str] = []
         self.device_requests: list[dict[str, Any]] = []
+        self.completed: list[str] = []
+        self.acks: list[dict[str, Any]] = []
+        self.erp_1_8 = False  # an ERP before contract 1.9.0: no complete route, ack without checks
+        self.ack_strict = False  # contract 1.9.0: set once a client acks with a cursor or completes
+        self.epoch = ""  # cursors are c<epoch>.<sequence>; a restore changes the epoch
+        self.refuse_next_ack = False
 
     @property
     def base(self) -> str:
@@ -175,9 +181,50 @@ class _Handler(BaseHTTPRequestHandler):
                     ],
                 },
             )
+        elif path.startswith("/api/v1/sync/snapshots/") and path.endswith("/complete"):
+            if self.server.erp_1_8:  # the path only matches the GET page route there
+                self._reply(405, {"detail": "Method Not Allowed"})
+                return
+            snapshot_id = path.split("/")[-2]
+            self.server.completed.append(snapshot_id)
+            self.server.ack_strict = True
+            high = len(self.server.feed_events)
+            self._reply(
+                200,
+                {
+                    "snapshot_id": snapshot_id,
+                    "as_of_sequence": high,
+                    "resume_cursor": f"c{self.server.epoch}.{high}",
+                },
+            )
+        elif path == "/api/v1/sync/feed/ack":
+            cursor = doc.get("cursor")
+            if self.server.refuse_next_ack:
+                self.server.refuse_next_ack = False
+                self._reply(410, {"code": "cursor_expired", "detail": "feed restored"})
+                return
+            if not self.server.erp_1_8:  # ERP INT-N010 rules (ecosystem_feed.ack)
+                if self.server.ack_strict and not cursor:
+                    self._reply(422, {"code": "validation_failed", "detail": "send the cursor"})
+                    return
+                if cursor:
+                    epoch, _, seq = str(cursor)[1:].partition(".")
+                    if epoch != self.server.epoch:
+                        self._reply(410, {"code": "cursor_expired", "detail": "feed restored"})
+                        return
+                    if int(doc["sequence"]) > int(seq):
+                        self._reply(422, {"code": "validation_failed", "detail": "past the cursor"})
+                        return
+                    self.server.ack_strict = True
+            self.server.acks.append(doc)
+            self._reply(
+                200,
+                {"acked_sequence": doc["sequence"], "high_watermark": len(self.server.feed_events)},
+            )
         elif path == "/api/v1/sync/snapshots":
             entities = sorted({e["entity"] for e in self.server.feed_events})
             high = len(self.server.feed_events)
+            epoch = self.server.epoch
             self._reply(
                 201,
                 {
@@ -185,7 +232,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "snapshot_id": "snap-1",
                     "as_of_sequence": high,
                     "entities": [{"entity": e, "count": 1, "pages": 1} for e in entities],
-                    "resume_cursor": f"c.{high}",
+                    "resume_cursor": f"c{epoch}.{high}",
                     "expires_at": "2026-12-01T10:00:00Z",
                 },
             )
@@ -231,6 +278,9 @@ class _Handler(BaseHTTPRequestHandler):
                 )
                 return
             cursor = query.get("cursor", [""])[0]
+            if cursor and cursor[1:].partition(".")[0] != self.server.epoch:
+                self._reply(410, {"code": "cursor_expired", "detail": "feed restored"})
+                return
             after = int(cursor.split(".")[1]) if cursor else 0
             rows = [e for e in events if e["sequence"] > after][: int(query["limit"][0])]
             last = rows[-1]["sequence"] if rows else after
@@ -239,7 +289,7 @@ class _Handler(BaseHTTPRequestHandler):
                 {
                     "company_id": COMPANY,
                     "events": rows,
-                    "next_cursor": f"c.{last}",
+                    "next_cursor": f"c{self.server.epoch}.{last}",
                     "has_more": last < len(events),
                     "high_watermark": len(events),
                 },
@@ -439,14 +489,42 @@ def test_feed_and_snapshot_calls_drive_a_sync_over_http(erp: MockErp, tmp_path: 
     path = tmp_path / "erp.json"
     report = sync(client, load_projection(path, COMPANY), path)
     assert report.snapshots_taken == 1 and report.lag == 0
+    # contract 1.9.0 (ERP INT-N010): the saved snapshot is confirmed, the pass is acknowledged with its cursor
+    assert erp.completed == ["snap-1"] and report.snapshots_confirmed == 1
+    assert erp.acks[-1] == {"sequence": 2, "cursor": "c.2"} and report.acked == 2
     erp.feed_events.append(_event(3, "packaging_item", "p2", "CAP-28"))
     assert sync(client, load_projection(path, COMPANY), path).events_applied == 1
+    assert erp.acks[-1] == {"sequence": 3, "cursor": "c.3"}
     erp.feed_expired = True  # ERP answers 410 cursor_expired once
     erp.feed_events.append(_event(4, "material", "m1", "LBL"))
     report = sync(client, load_projection(path, COMPANY), path)
     assert report.snapshots_taken == 1
     codes = [r["code"] for r in records_of(load_projection(path, COMPANY), "packaging_item")]
     assert codes == ["BTL-1L", "CAP-28"]
+    # an ERP restore (new feed epoch): the old cursor is refused, PackLab rebuilds and acks the new one
+    erp.epoch = "2"
+    report = sync(client, load_projection(path, COMPANY), path)
+    assert report.snapshots_taken == 1 and report.confirm_errors == ()
+    assert erp.acks[-1] == {"sequence": 4, "cursor": "c2.4"}
+    # an ERP before 1.9.0: no complete route, the ack is taken without checks; the sync still succeeds
+    erp.erp_1_8 = True
+    erp.feed_expired = True
+    erp.feed_events.append(_event(5, "material", "m2", "LBL-2"))
+    report = sync(client, load_projection(path, COMPANY), path)
+    assert report.snapshots_taken == 1 and report.lag == 0 and report.acked == 5
+    assert report.snapshots_confirmed == 0 and len(report.confirm_errors) == 1
+    assert report.confirm_errors[0].startswith("complete_snapshot:")
+
+
+def test_a_refused_ack_is_recorded_and_never_raised(erp: MockErp, tmp_path: Path) -> None:
+    client, _ = _client(erp)
+    erp.feed_events = [_event(1, "packaging_item", "p1", "BTL-1L")]
+    path = tmp_path / "erp.json"
+    assert sync(client, load_projection(path, COMPANY), path).acked == 1
+    erp.refuse_next_ack = True  # e.g. ERP restored between the page read and the ack
+    report = sync(client, load_projection(path, COMPANY), path)
+    assert report.acked is None and report.confirm_errors == ("ack_feed: cursor_expired",)
+    assert load_projection(path, COMPANY).last_sequence == 1  # the saved data is untouched
 
 
 def test_load_plan_goes_to_the_erp_optimizer_and_comes_back_checked(erp: MockErp) -> None:

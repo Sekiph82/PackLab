@@ -417,15 +417,18 @@ def test_raw_gtin_needs_an_explicit_symbology() -> None:
         gs1_symbol(EAN13, symbology="EAN13")
 
 
-def test_pinned_contract_is_1_8_0_with_product_barcode() -> None:
+def test_pinned_contract_is_1_9_0_with_product_barcode() -> None:
     root = ec.contract_root(REPO)
     ec.verify_vendored_contract(REPO)  # PackLab's own recomputation of the release hash
-    assert (ec.CONTRACT_VERSION, root.name) == ("1.8.0", "povu-ecosystem-1.8.0")
+    assert (ec.CONTRACT_VERSION, root.name) == ("1.9.0", "povu-ecosystem-1.9.0")
     assert ec.CONTRACT_CONTENT_SHA256 == (
-        "b730ae4c286458564ce699a0a0c54e675483cdec0f3dc3784a6bcf10efe452a2"
+        "fd73d513f68b925dd533623c065f9acdcfac1b20d10278b1b204f69a4ed1871e"
     )
-    assert "846fba0c" in ec.CONTRACT_SOURCE
+    assert "239b4985" in ec.CONTRACT_SOURCE
     release = json.loads((root / "RELEASE.json").read_text("utf-8"))
+    assert {"version": "1.8.0", "released_at": "2026-12-16", "erp_commit": "846fba0c",
+            "content_sha256": "b730ae4c286458564ce699a0a0c54e675483cdec0f3dc3784a6bcf10efe452a2",
+            } in release["previous"]  # fmt: skip
     assert {"version": "1.7.0", "released_at": "2026-12-16", "erp_commit": "a0a8d0b8",
             "content_sha256": "0f1767cf537d54a2148a60c2fda57f32c2aa3f19127c914cfffeb6ce91fedfef",
             } in release["previous"]  # fmt: skip
