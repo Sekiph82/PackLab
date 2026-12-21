@@ -8,7 +8,8 @@ fx_rate and crosswalk records. PackLab follows ERP's commit-ordered change feed:
 2. otherwise read feed pages after the stored cursor until ``has_more`` is false.
 3. contract 1.9.0 (ERP INT-N010): after a snapshot is saved PackLab confirms it complete, and
    after the pass is saved it acknowledges the last applied sequence with its cursor (the
-   cursor carries ERP's feed epoch). Both are best effort: an older ERP lacks them.
+   cursor carries ERP's feed epoch). Both are best effort: an ERP before 1.9.0 has no complete
+   route and accepts the ack without checking the cursor.
 
 The projection is saved atomically after every applied page, so a crash or a lost network
 never loses or repeats an applied event (applying is idempotent on sequence and version).
@@ -52,7 +53,9 @@ class SyncReport:
     lag: int
     finished_at: float
     snapshots_confirmed: int = 0  # contract 1.9.0: snapshots ERP confirmed as completely loaded
-    acked: int | None = None  # the sequence ERP accepted as applied
+    acked: int | None = (
+        None  # the sequence PackLab acknowledged (ERP keeps the highest it was sent)
+    )
     confirm_errors: tuple[str, ...] = ()  # what ERP answered when a confirmation failed
 
 
@@ -183,7 +186,8 @@ def sync(source: FeedSource, projection: FeedProjection, path: Path) -> SyncRepo
 
 def _confirm(source: FeedSource, method: str, args: tuple[Any, ...], errors: list[str]) -> int:
     """Call an optional contract 1.9.0 confirmation; 1 when ERP accepted it. Best effort: the data
-    is already saved, and an ERP before 1.9.0 answers 404, so a refusal is recorded, not raised."""
+    is already saved, and an ERP before 1.9.0 refuses the complete call (no such route), so a
+    refusal is recorded, not raised."""
     call = getattr(source, method, None)
     if call is None:
         return 0

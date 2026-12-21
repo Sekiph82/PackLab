@@ -21,8 +21,9 @@ the pass is saved it sends `ErpClient.ack_feed` (`POST /api/v1/sync/feed/ack`,
 carries ERP's feed epoch, so an acknowledgement from before an ERP restore is refused instead
 of being taken for the new feed. Before 1.9.0 PackLab never acknowledged. Once PackLab did
 either, ERP treats its service account as strict (an ack without cursor is refused). Both
-calls are best effort: the projection is already saved, and an ERP before 1.9.0 answers 404,
-which `SyncReport.confirm_errors` records without failing the sync.
+calls are best effort: the projection is already saved. An ERP before 1.9.0 has no complete
+route (the call is refused and `SyncReport.confirm_errors` records it without failing the sync)
+and accepts the acknowledgement without checking the cursor.
 
 ## Pin 1.8.0 (2026-12-16, superseded by 1.9.0)
 
