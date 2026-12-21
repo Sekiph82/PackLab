@@ -47,6 +47,9 @@ class MockErp(ThreadingHTTPServer):
         self.step_up_fresh = False  # whether the person's token carries a fresh second factor
         self.load_paths: list[str] = []
         self.device_requests: list[dict[str, Any]] = []
+        self.completed: list[str] = []
+        self.acks: list[dict[str, Any]] = []
+        self.confirmations_missing = False  # an ERP before contract 1.9.0
 
     @property
     def base(self) -> str:
@@ -174,6 +177,26 @@ class _Handler(BaseHTTPRequestHandler):
                         {"bin_id": space["id"], "copies": 1, "weight_kg": 1.0, "items": placed}
                     ],
                 },
+            )
+        elif path.startswith("/api/v1/sync/snapshots/") and path.endswith("/complete"):
+            if self.server.confirmations_missing:
+                self._reply(404, {"detail": "Not Found"})
+                return
+            snapshot_id = path.split("/")[-2]
+            self.server.completed.append(snapshot_id)
+            high = len(self.server.feed_events)
+            self._reply(
+                200,
+                {"snapshot_id": snapshot_id, "as_of_sequence": high, "resume_cursor": f"c.{high}"},
+            )
+        elif path == "/api/v1/sync/feed/ack":
+            if self.server.confirmations_missing:
+                self._reply(404, {"detail": "Not Found"})
+                return
+            self.server.acks.append(doc)
+            self._reply(
+                200,
+                {"acked_sequence": doc["sequence"], "high_watermark": len(self.server.feed_events)},
             )
         elif path == "/api/v1/sync/snapshots":
             entities = sorted({e["entity"] for e in self.server.feed_events})
@@ -439,14 +462,25 @@ def test_feed_and_snapshot_calls_drive_a_sync_over_http(erp: MockErp, tmp_path: 
     path = tmp_path / "erp.json"
     report = sync(client, load_projection(path, COMPANY), path)
     assert report.snapshots_taken == 1 and report.lag == 0
+    # contract 1.9.0 (ERP INT-N010): the saved snapshot is confirmed, the pass is acknowledged with its cursor
+    assert erp.completed == ["snap-1"] and report.snapshots_confirmed == 1
+    assert erp.acks[-1] == {"sequence": 2, "cursor": "c.2"} and report.acked == 2
     erp.feed_events.append(_event(3, "packaging_item", "p2", "CAP-28"))
     assert sync(client, load_projection(path, COMPANY), path).events_applied == 1
+    assert erp.acks[-1] == {"sequence": 3, "cursor": "c.3"}
     erp.feed_expired = True  # ERP answers 410 cursor_expired once
     erp.feed_events.append(_event(4, "material", "m1", "LBL"))
     report = sync(client, load_projection(path, COMPANY), path)
     assert report.snapshots_taken == 1
     codes = [r["code"] for r in records_of(load_projection(path, COMPANY), "packaging_item")]
     assert codes == ["BTL-1L", "CAP-28"]
+    # an ERP before 1.9.0 has neither endpoint: the sync still succeeds and records the refusals
+    erp.confirmations_missing = True
+    erp.feed_expired = True
+    erp.feed_events.append(_event(5, "material", "m2", "LBL-2"))
+    report = sync(client, load_projection(path, COMPANY), path)
+    assert report.snapshots_taken == 1 and report.lag == 0 and report.acked is None
+    assert report.snapshots_confirmed == 0 and len(report.confirm_errors) == 2
 
 
 def test_load_plan_goes_to_the_erp_optimizer_and_comes_back_checked(erp: MockErp) -> None:

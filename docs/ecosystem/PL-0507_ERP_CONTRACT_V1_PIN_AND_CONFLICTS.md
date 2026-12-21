@@ -3,14 +3,34 @@
 Status: contract part implemented, 2026-11-30. Authentication parts stay BLOCKED by ERP gate E3
 (M57.S03.T003). This is PackLab's handoff evidence for ERP M57.S02.T002 / gate E2.
 
-## Current pin: 1.8.0 (2026-12-16)
+## Current pin: 1.9.0 (2026-12-21)
+
+| Field | Value |
+|---|---|
+| Version | `1.9.0` |
+| content_sha256 | `fd73d513f68b925dd533623c065f9acdcfac1b20d10278b1b204f69a4ed1871e` (recomputed by PackLab's `release_hash` from the vendored files) |
+| Source | `Sekiph82/fmcg-erp-system` 239b4985 (1.9.0 released in ecb447ad; 239b4985 only adds 1.8.0 to RELEASE.json `previous`) |
+| Vendored copy | `contracts/erp/povu-ecosystem-1.9.0/` (`RELEASE.json` and `v1/` from ERP 239b4985 `contracts/` via `git archive`; 1.8.0 stays in Git history) |
+
+1.9.0 is additive (ERP third integrator audit INT-N010, owner decision 2026-12-21, option A).
+PackLab now tells ERP what it holds: after a snapshot is loaded and saved, `erp_sync.sync`
+calls `ErpClient.complete_snapshot` (`POST /api/v1/sync/snapshots/{id}/complete`,
+`snapshot_complete_result`); only then does ERP count the snapshot as handed to PackLab. After
+the pass is saved it sends `ErpClient.ack_feed` (`POST /api/v1/sync/feed/ack`,
+`feed_ack_request`) with the last applied sequence and the cursor saved with it; the cursor
+carries ERP's feed epoch, so an acknowledgement from before an ERP restore is refused instead
+of being taken for the new feed. Before 1.9.0 PackLab never acknowledged. Once PackLab did
+either, ERP treats its service account as strict (an ack without cursor is refused). Both
+calls are best effort: the projection is already saved, and an ERP before 1.9.0 answers 404,
+which `SyncReport.confirm_errors` records without failing the sync.
+
+## Pin 1.8.0 (2026-12-16, superseded by 1.9.0)
 
 | Field | Value |
 |---|---|
 | Version | `1.8.0` |
-| content_sha256 | `b730ae4c286458564ce699a0a0c54e675483cdec0f3dc3784a6bcf10efe452a2` (recomputed by PackLab's `release_hash` from the vendored files) |
+| content_sha256 | `b730ae4c286458564ce699a0a0c54e675483cdec0f3dc3784a6bcf10efe452a2` |
 | Source | `Sekiph82/fmcg-erp-system` 846fba0c |
-| Vendored copy | `contracts/erp/povu-ecosystem-1.8.0/` (`RELEASE.json` and `v1/` from ERP 846fba0c `contracts/` via `git archive`; 1.7.0 stays in Git history) |
 
 1.8.0 is additive and closes the gap PackLab raised on 1.7.0: ERP now runs an approver's checks
 when a `bom.propose_draft` arrives (no writes). A proposal no approver could approve gets

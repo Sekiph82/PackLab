@@ -6,10 +6,13 @@ fx_rate and crosswalk records. PackLab follows ERP's commit-ordered change feed:
 1. no cursor yet, or ERP answers ``cursor_expired`` (410), or a gap is seen: take a consistent
    snapshot, load every page, then follow the feed from the snapshot's ``resume_cursor``;
 2. otherwise read feed pages after the stored cursor until ``has_more`` is false.
+3. contract 1.9.0 (ERP INT-N010): after a snapshot is saved PackLab confirms it complete, and
+   after the pass is saved it acknowledges the last applied sequence with its cursor (the
+   cursor carries ERP's feed epoch). Both are best effort: an older ERP lacks them.
 
 The projection is saved atomically after every applied page, so a crash or a lost network
 never loses or repeats an applied event (applying is idempotent on sequence and version).
-Nothing here writes to ERP.
+Nothing here writes ERP data; the two confirmations above only tell ERP what PackLab holds.
 """
 
 from __future__ import annotations
@@ -37,6 +40,8 @@ class FeedSource(Protocol):
 
     def snapshot_events(self, manifest: dict[str, Any]) -> list[dict[str, Any]]: ...
 
+    # optional (contract 1.9.0): complete_snapshot(snapshot_id) and ack_feed(sequence, cursor)
+
 
 @dataclass(frozen=True, slots=True)
 class SyncReport:
@@ -46,6 +51,9 @@ class SyncReport:
     high_watermark: int
     lag: int
     finished_at: float
+    snapshots_confirmed: int = 0  # contract 1.9.0: snapshots ERP confirmed as completely loaded
+    acked: int | None = None  # the sequence ERP accepted as applied
+    confirm_errors: tuple[str, ...] = ()  # what ERP answered when a confirmation failed
 
 
 def save_projection(projection: FeedProjection, path: Path, high_watermark: int = 0) -> None:
@@ -115,7 +123,8 @@ def sync(source: FeedSource, projection: FeedProjection, path: Path) -> SyncRepo
     at the end; whatever was saved is a consistent (cursor, records) pair. A pass that reaches
     MAX_PAGES_PER_SYNC returns with lag > 0 instead of failing."""
     with _single_writer(Path(path)):
-        snapshots = applied = 0
+        snapshots = applied = confirmed = 0
+        errors: list[str] = []
         high = projection.last_sequence
         pages = unsaved = 0
         while pages < MAX_PAGES_PER_SYNC:
@@ -124,13 +133,14 @@ def sync(source: FeedSource, projection: FeedProjection, path: Path) -> SyncRepo
                     raise ErpContractError("erp_sync_snapshot_budget_used")
                 snapshots += 1
                 try:
-                    high = _load_snapshot(source, projection)
+                    high, snapshot_id = _load_snapshot(source, projection)
                 except ErpContractError as error:
                     if getattr(error, "code", "") == "cursor_expired":  # snapshot expired
                         continue
                     raise
                 save_projection(projection, path, high)
                 unsaved = 0
+                confirmed += _confirm(source, "complete_snapshot", (snapshot_id,), errors)
             try:
                 page = source.feed_page(projection.cursor)
             except ErpContractError as error:
@@ -154,6 +164,10 @@ def sync(source: FeedSource, projection: FeedProjection, path: Path) -> SyncRepo
                 break
         if unsaved:
             save_projection(projection, path, high)
+        acked = None
+        if projection.cursor and projection.last_sequence > 0:
+            if _confirm(source, "ack_feed", (projection.last_sequence, projection.cursor), errors):
+                acked = projection.last_sequence
     return SyncReport(
         snapshots_taken=snapshots,
         events_applied=applied,
@@ -161,10 +175,27 @@ def sync(source: FeedSource, projection: FeedProjection, path: Path) -> SyncRepo
         high_watermark=high,
         lag=max(0, high - projection.last_sequence),
         finished_at=time.time(),
+        snapshots_confirmed=confirmed,
+        acked=acked,
+        confirm_errors=tuple(errors),
     )
 
 
-def _load_snapshot(source: FeedSource, projection: FeedProjection) -> int:
+def _confirm(source: FeedSource, method: str, args: tuple[Any, ...], errors: list[str]) -> int:
+    """Call an optional contract 1.9.0 confirmation; 1 when ERP accepted it. Best effort: the data
+    is already saved, and an ERP before 1.9.0 answers 404, so a refusal is recorded, not raised."""
+    call = getattr(source, method, None)
+    if call is None:
+        return 0
+    try:
+        call(*args)
+    except ErpContractError as error:
+        errors.append(f"{method}: {getattr(error, 'code', '') or error}")
+        return 0
+    return 1
+
+
+def _load_snapshot(source: FeedSource, projection: FeedProjection) -> tuple[int, str]:
     manifest = source.create_snapshot()
     records = [e for e in source.snapshot_events(manifest) if e.get("op", "upsert") == "upsert"]
     projection.load_snapshot(
@@ -173,7 +204,7 @@ def _load_snapshot(source: FeedSource, projection: FeedProjection) -> int:
         records,
         str(manifest["resume_cursor"]),
     )
-    return int(manifest["as_of_sequence"])
+    return int(manifest["as_of_sequence"]), str(manifest["snapshot_id"])
 
 
 class _single_writer:  # noqa: N801 - used as a context manager

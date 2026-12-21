@@ -58,6 +58,7 @@ STEP_UP_MAX_AGE_S = 300
 RELEASES_PATH = "/api/v1/ecosystem/packaging-releases"
 UPLOAD_REQUESTS_PATH = "/api/v1/ecosystem/artifacts/upload-requests"
 FEED_PATH = "/api/v1/sync/feed"
+FEED_ACK_PATH = "/api/v1/sync/feed/ack"  # contract 1.7.0; cursor since 1.9.0 (ERP INT-N010)
 COMMANDS_PATH = "/api/v1/sync/commands"  # service scope commands.write
 SNAPSHOTS_PATH = "/api/v1/sync/snapshots"
 # ERP M60 upload limits (ECOSYSTEM_ARTIFACT_MAX_BYTES, ECOSYSTEM_UPLOAD_MAX_CHUNK_BYTES defaults)
@@ -339,6 +340,33 @@ class ErpClient:
         if not isinstance(manifest, dict) or not manifest.get("snapshot_id"):
             raise ErpRequestError(201, "snapshot_invalid", "not a snapshot_manifest", False)
         return manifest
+
+    def complete_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        """Contract 1.9.0 (ERP INT-N010): every page of the snapshot is applied and saved. Only
+        then does ERP count the snapshot as handed to PackLab (``snapshot_complete_result``);
+        410 ``cursor_expired`` when it expired or a restore closed it."""
+        sid = urllib.parse.quote(str(snapshot_id), safe="")
+        _status, body = self._call(
+            "POST", f"{self.base_url}{SNAPSHOTS_PATH}/{sid}/complete", _json({})
+        )
+        if not isinstance(body, dict):
+            raise ErpRequestError(
+                200, "snapshot_complete_invalid", "not a snapshot_complete_result", False
+            )
+        return body
+
+    def ack_feed(self, sequence: int, cursor: str) -> dict[str, Any]:
+        """``feed_ack_request``: PackLab applied (and saved) every change up to ``sequence``.
+        ``cursor`` is the cursor saved with it; it carries ERP's feed epoch, so an ack from
+        before an ERP restore is refused (410) instead of being taken for the new feed."""
+        _status, body = self._call(
+            "POST",
+            self.base_url + FEED_ACK_PATH,
+            _json({"sequence": int(sequence), "cursor": cursor}),
+        )
+        if not isinstance(body, dict):
+            raise ErpRequestError(200, "feed_ack_invalid", "not an acknowledgement", False)
+        return body
 
     def snapshot_events(self, manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Every record of the snapshot, as ``change_event`` upserts, all entities and pages."""
@@ -794,6 +822,7 @@ __all__ = [
     "ErpClient",
     "ErpCommandRejected",
     "ErpRequestError",
+    "FEED_ACK_PATH",
     "FEED_PATH",
     "MFA_ACR",
     "PERSON_LOAD_PLAN_PATH",
